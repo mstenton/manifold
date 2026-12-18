@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Open Manifold in rofi (needs the rofi-blocks plugin). Bind this to a key.
+#
+#   MANIFOLD=/path/to/manifold scripts/manifold-rofi   # a binary not on PATH
+#
+# Keys: Return runs the default action, Alt+Return lists the item's actions,
+# Escape closes. The script sets Alt+Return as rofi's custom key 1 itself
+# (rofi's own default for it is Alt+1) and warns if another binding in your
+# rofi config already uses Alt+Return.
+set -u
+
+manifold=${MANIFOLD:-manifold}
+key="Alt+Return"
+
+command -v rofi >/dev/null 2>&1 || { echo "manifold-rofi: rofi is not installed" >&2; exit 1; }
+command -v "$manifold" >/dev/null 2>&1 || {
+    echo "manifold-rofi: '$manifold' not found (put it on PATH or set MANIFOLD)" >&2
+    exit 1
+}
+[ -e /usr/lib/rofi/blocks.so ] || [ -e /usr/local/lib/rofi/blocks.so ] \
+    || echo "manifold-rofi: rofi-blocks not found in the usual places; rofi will say if it is missing" >&2
+
+# Does any other keybinding (rofi's defaults and your config) use the key?
+# `rofi -dump-config` prints defaults commented out and your changes plain.
+clash=$(rofi -dump-config 2>/dev/null \
+    | sed -E 's:^[[:space:]]*(/\*)?[[:space:]]*::; s:[[:space:]]*\*/$::' \
+    | grep -E '^kb-' | grep -v '^kb-custom-1:' \
+    | grep -iE "(\"|,)${key//+/\\+}(,|\")" || true)
+if [ -n "$clash" ]; then
+    echo "manifold-rofi: $key is also bound in your rofi config, so it will do both:" >&2
+    echo "$clash" | sed 's/^/  /' >&2
+fi
+
+# rofi-blocks makes rofi print a harmless "does not have a type set" notice;
+# drop only that line and keep everything else.
+exec rofi -modi blocks -show blocks \
+    -blocks-wrap "$(printf '%q rofi' "$manifold")" \
+    -kb-custom-1 "$key" \
+    2> >(grep -v "does not have a type set" >&2)

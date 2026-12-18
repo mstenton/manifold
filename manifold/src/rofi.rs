@@ -1,0 +1,773 @@
+//! `manifold rofi`: the rofi-blocks frontend.
+//!
+//! rofi starts this process (`-blocks-wrap 'manifold rofi'`). We read rofi's
+//! events on stdin, one JSON object per line, and answer with whole pages on
+//! stdout. The daemon is an ordinary client connection. Nothing here knows
+//! what an app or a file is: it shows items, runs the default action on
+//! Enter, and offers an item's own actions on Alt+Return.
+//!
+//! [`Frontend`] is the whole behaviour as a plain state machine: events and
+//! daemon replies in, requests and pages out, no I/O. [`run`] only moves
+//! lines between rofi, the machine and the daemon, so the behaviour is
+//! testable without rofi.
+//!
+//! rofi-blocks' page and event shapes are a third party's contract; see
+//! `docs/slices/01-apps-and-files.org` (milestone 5) for what was verified.
+
+use crate::connect;
+use manifold_core::Item;
+use manifold_core::protocol::{Request, Response};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::sync::mpsc;
+
+/// How rofi reports an event to us. `data` is the `data` of the row it is
+/// about; we set that to the row's index, so we never depend on label text.
+const EVENT_FORMAT: &str =
+    r#"{"name":"{{name_escaped}}","value":"{{value_escaped}}","data":"{{data_escaped}}"}"#;
+const PROMPT: &str = "manifold";
+
+/// What rofi told us.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The text in the entry box changed.
+    Input(String),
+    /// Enter on a row (`None` if rofi didn't say which).
+    Select(Option<usize>),
+    /// The highlighted row changed.
+    Active(usize),
+    /// A custom key (`kb-custom-N`) was pressed, with the row it applies to.
+    Key(u32, Option<usize>),
+}
+
+/// Read one line of rofi's event JSON. Unknown events are ignored.
+pub fn parse_event(line: &str) -> Option<Event> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let row = text("data").parse::<usize>().ok();
+    match text("name").as_str() {
+        "input change" => Some(Event::Input(text("value"))),
+        "select entry" => Some(Event::Select(row)),
+        "active entry" => Some(Event::Active(row?)),
+        "custom key" => Some(Event::Key(text("value").parse().ok()?, row)),
+        _ => None,
+    }
+}
+
+/// What the machine wants done.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    Send(Request),
+    Page(Value),
+    Exit,
+}
+
+/// What a row does when chosen.
+#[derive(Debug, Clone, PartialEq)]
+enum Row {
+    /// An item: Enter runs its default action.
+    Item(usize),
+    /// ".." in a folder: look in this item (or go back to search).
+    Up(Option<String>),
+    /// One of the open item's actions (by index into its list).
+    Action(usize),
+    /// The first row of the actions page.
+    Back,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum View {
+    /// Everything, or what matches the text.
+    Search,
+    /// Inside a folder (the item id to look in).
+    Inside(String),
+    /// The actions of one item, over the view it came from.
+    Actions { item: Box<Item>, from: Box<View> },
+}
+
+pub struct Frontend {
+    view: View,
+    text: String,
+    generation: u64,
+    next_request: u64,
+    /// Results of the current query so far.
+    items: Vec<Item>,
+    /// Nothing has arrived for the current query yet, so the old page stays.
+    waiting: bool,
+    /// The current query has finished (so `parent` is known).
+    finished: bool,
+    partial: bool,
+    parent: Option<String>,
+    rows: Vec<Row>,
+    active: Option<usize>,
+    message: Option<String>,
+    /// The item and action an `act` in flight is for.
+    acting: Option<(u64, Box<Item>)>,
+}
+
+impl Default for Frontend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Frontend {
+    pub fn new() -> Self {
+        Frontend {
+            view: View::Search,
+            text: String::new(),
+            generation: 0,
+            next_request: 1,
+            items: Vec::new(),
+            waiting: false,
+            finished: false,
+            partial: false,
+            parent: None,
+            rows: Vec::new(),
+            active: None,
+            message: None,
+            acting: None,
+        }
+    }
+
+    /// What to do before rofi has said anything: show everything.
+    pub fn start(&mut self) -> Vec<Out> {
+        let mut out = vec![Out::Page(self.page(None))];
+        out.push(self.query());
+        out
+    }
+
+    fn query(&mut self) -> Out {
+        self.generation += 1;
+        self.waiting = true;
+        self.finished = false;
+        let scope = match &self.view {
+            View::Inside(scope) => Some(scope.clone()),
+            _ => None,
+        };
+        Out::Send(Request::Query {
+            generation: self.generation,
+            text: self.text.clone(),
+            domain: None,
+            scope,
+        })
+    }
+
+    pub fn event(&mut self, event: Event) -> Vec<Out> {
+        match event {
+            Event::Input(text) => {
+                if text == self.text || matches!(self.view, View::Actions { .. }) {
+                    return Vec::new();
+                }
+                self.text = text;
+                self.message = None;
+                vec![self.query()]
+            }
+            Event::Active(row) => {
+                self.active = Some(row);
+                Vec::new()
+            }
+            Event::Select(row) => match self.row(row) {
+                Some(Row::Item(i)) => self.act(self.items[i].clone(), None),
+                Some(Row::Action(a)) => match &self.view {
+                    View::Actions { item, .. } => {
+                        let (item, action) = ((**item).clone(), item.actions[a].id.clone());
+                        self.act(item, Some(action))
+                    }
+                    _ => Vec::new(),
+                },
+                Some(Row::Up(to)) => {
+                    self.view = to.map_or(View::Search, View::Inside);
+                    self.reset_text()
+                }
+                Some(Row::Back) => {
+                    if let View::Actions { from, .. } = &self.view {
+                        self.view = (**from).clone();
+                    }
+                    self.reset_text()
+                }
+                None => Vec::new(),
+            },
+            Event::Key(1, row) => match self.row(row) {
+                Some(Row::Item(i)) => {
+                    let item = self.items[i].clone();
+                    if item.actions.is_empty() {
+                        self.message = Some(format!("{} has no actions", item.label));
+                        return vec![Out::Page(self.page(None))];
+                    }
+                    let from = Box::new(self.view.clone());
+                    self.view = View::Actions {
+                        item: Box::new(item),
+                        from,
+                    };
+                    self.message = None;
+                    vec![Out::Page(self.page(None))]
+                }
+                _ => Vec::new(),
+            },
+            Event::Key(..) => Vec::new(),
+        }
+    }
+
+    /// The row an event is about: the one rofi named, else the highlighted one.
+    fn row(&self, named: Option<usize>) -> Option<Row> {
+        self.rows.get(named.or(self.active)?).cloned()
+    }
+
+    /// Start over in the current view with an empty entry box.
+    fn reset_text(&mut self) -> Vec<Out> {
+        self.text.clear();
+        self.message = None;
+        self.parent = None;
+        self.items.clear();
+        let q = self.query();
+        vec![Out::Page(self.page(Some(""))), q]
+    }
+
+    fn act(&mut self, item: Item, action: Option<String>) -> Vec<Out> {
+        let id = self.next_request;
+        self.next_request += 1;
+        let request = Request::Act {
+            id,
+            item: item.id.clone(),
+            action,
+        };
+        self.acting = Some((id, Box::new(item)));
+        vec![Out::Send(request)]
+    }
+
+    pub fn daemon(&mut self, response: Response) -> Vec<Out> {
+        match response {
+            Response::Results {
+                generation,
+                items,
+                partial,
+                done,
+                parent,
+            } if generation == self.generation => {
+                if self.waiting && (!items.is_empty() || done) {
+                    self.items.clear();
+                    self.waiting = false;
+                }
+                self.items.extend(items);
+                if done {
+                    self.finished = true;
+                    self.partial = partial;
+                    self.parent = parent;
+                }
+                if matches!(self.view, View::Actions { .. }) {
+                    return Vec::new();
+                }
+                vec![Out::Page(self.page(None))]
+            }
+            Response::ActResult {
+                id,
+                ok,
+                error,
+                browse,
+            } if self.acting.as_ref().is_some_and(|(a, _)| *a == id) => {
+                self.acting = None;
+                match (ok, browse) {
+                    (true, Some(path)) => {
+                        self.view = View::Inside(path);
+                        self.reset_text()
+                    }
+                    (true, None) => vec![Out::Exit],
+                    (false, _) => {
+                        self.message = Some(error.unwrap_or_else(|| "failed".into()));
+                        vec![Out::Page(self.page(None))]
+                    }
+                }
+            }
+            Response::Error { message, .. } => {
+                self.message = Some(message);
+                vec![Out::Page(self.page(None))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Build the page for the current view, and remember what each row is.
+    /// `input`, when given, replaces what is typed in rofi's entry box.
+    fn page(&mut self, input: Option<&str>) -> Value {
+        let mut lines = Vec::new();
+        self.rows.clear();
+        let mut note = self.message.clone();
+        let prompt = match &self.view {
+            View::Search => PROMPT.to_string(),
+            View::Inside(scope) => scope.clone(),
+            View::Actions { item, .. } => item.label.clone(),
+        };
+        match &self.view {
+            View::Actions { item, .. } => {
+                lines.push(line("← back", None, self.rows.len()));
+                self.rows.push(Row::Back);
+                for (n, action) in item.actions.iter().enumerate() {
+                    lines.push(line(&action.label, None, self.rows.len()));
+                    self.rows.push(Row::Action(n));
+                }
+            }
+            view => {
+                for (n, item) in self.items.iter().enumerate() {
+                    lines.push(line(&item.label, item.detail.as_deref(), self.rows.len()));
+                    self.rows.push(Row::Item(n));
+                }
+                // The way up is only known when the query has finished.
+                if matches!(view, View::Inside(_)) && self.finished {
+                    let up = self.parent.clone();
+                    let label = if up.is_some() { ".." } else { "← search" };
+                    lines.push(line(label, None, self.rows.len()));
+                    self.rows.push(Row::Up(up));
+                }
+                if note.is_none() && self.partial {
+                    note = Some("still indexing files; results may be incomplete".into());
+                }
+            }
+        }
+        let mut page = json!({
+            "prompt": prompt,
+            "input action": "send",
+            "event format": EVENT_FORMAT,
+            "lines": lines,
+        });
+        if let Some(note) = note {
+            page["message"] = Value::String(escape(&note));
+        }
+        if let Some(input) = input {
+            page["input"] = Value::String(input.into());
+        }
+        page
+    }
+}
+
+/// One row. `data` is its index, which events echo back to us.
+fn line(label: &str, detail: Option<&str>, index: usize) -> Value {
+    let mut text = escape(label);
+    if let Some(detail) = detail.filter(|d| !d.is_empty()) {
+        text.push_str(&format!(
+            "  <span alpha=\"55%\" size=\"small\">{}</span>",
+            escape(detail)
+        ));
+    }
+    json!({"text": text, "markup": true, "data": index.to_string()})
+}
+
+/// Escape text for Pango markup, which rofi uses for rows and messages.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if c.is_control() && c != '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+enum Message {
+    Rofi(Event),
+    RofiClosed,
+    Daemon(Response),
+    DaemonLost(String),
+}
+
+/// Run until rofi closes, the action is done, or the daemon goes away.
+pub fn run() -> Result<(), String> {
+    let (mut reader, mut writer) = connect::connect()?.split();
+    let (tx, rx) = mpsc::channel();
+
+    let events = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(event) = parse_event(&line) {
+                let _ = events.send(Message::Rofi(event));
+            }
+        }
+        let _ = events.send(Message::RofiClosed);
+    });
+    std::thread::spawn(move || {
+        loop {
+            match reader.recv() {
+                Ok(response) => {
+                    let _ = tx.send(Message::Daemon(response));
+                }
+                Err(e) => {
+                    let _ = tx.send(Message::DaemonLost(e.to_string()));
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut frontend = Frontend::new();
+    let mut outs = frontend.start();
+    let mut stdout = std::io::stdout();
+    loop {
+        for out in outs {
+            match out {
+                Out::Page(page) => {
+                    writeln!(stdout, "{page}")
+                        .and_then(|()| stdout.flush())
+                        .map_err(|e| format!("cannot write to rofi: {e}"))?;
+                }
+                Out::Send(request) => writer
+                    .send(&request)
+                    .map_err(|e| format!("lost the daemon: {e}"))?,
+                Out::Exit => return Ok(()),
+            }
+        }
+        outs = match rx.recv() {
+            Ok(Message::Rofi(event)) => frontend.event(event),
+            Ok(Message::Daemon(response)) => frontend.daemon(response),
+            Ok(Message::RofiClosed) | Err(_) => return Ok(()),
+            Ok(Message::DaemonLost(e)) => return Err(format!("lost the daemon: {e}")),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_core::Action;
+
+    fn item(id: &str, label: &str) -> Item {
+        let mut item = Item::new(id, "apps", "app", label);
+        item.actions = vec![
+            Action::new("launch", "Launch").as_default(),
+            Action::new("action:new", "New window"),
+        ];
+        item
+    }
+
+    fn results(generation: u64, items: Vec<Item>, done: bool, parent: Option<&str>) -> Response {
+        Response::Results {
+            generation,
+            items,
+            partial: false,
+            done,
+            parent: parent.map(Into::into),
+        }
+    }
+
+    fn page(outs: &[Out]) -> &Value {
+        outs.iter()
+            .rev()
+            .find_map(|o| match o {
+                Out::Page(p) => Some(p),
+                _ => None,
+            })
+            .expect("a page")
+    }
+
+    fn query(outs: &[Out]) -> (u64, String, Option<String>) {
+        outs.iter()
+            .find_map(|o| match o {
+                Out::Send(Request::Query {
+                    generation,
+                    text,
+                    scope,
+                    ..
+                }) => Some((*generation, text.clone(), scope.clone())),
+                _ => None,
+            })
+            .expect("a query")
+    }
+
+    fn act(outs: &[Out]) -> (u64, String, Option<String>) {
+        outs.iter()
+            .find_map(|o| match o {
+                Out::Send(Request::Act { id, item, action }) => {
+                    Some((*id, item.clone(), action.clone()))
+                }
+                _ => None,
+            })
+            .expect("an act")
+    }
+
+    fn texts(page: &Value) -> Vec<String> {
+        page["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["text"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A frontend that has shown two apps.
+    fn shown() -> Frontend {
+        let mut f = Frontend::new();
+        f.start();
+        f.daemon(results(
+            1,
+            vec![item("a.desktop", "Alpha"), item("b.desktop", "Beta")],
+            true,
+            None,
+        ));
+        f
+    }
+
+    #[test]
+    fn rofi_events_are_read_from_its_json() {
+        let line = |name: &str, value: &str, data: &str| {
+            json!({"name": name, "value": value, "data": data}).to_string()
+        };
+        assert_eq!(
+            parse_event(&line("input change", "hy\"pr", "")),
+            Some(Event::Input("hy\"pr".into()))
+        );
+        assert_eq!(
+            parse_event(&line("select entry", "x", "3")),
+            Some(Event::Select(Some(3)))
+        );
+        assert_eq!(
+            parse_event(&line("select entry", "x", "")),
+            Some(Event::Select(None))
+        );
+        assert_eq!(
+            parse_event(&line("active entry", "x", "2")),
+            Some(Event::Active(2))
+        );
+        assert_eq!(
+            parse_event(&line("custom key", "1", "4")),
+            Some(Event::Key(1, Some(4)))
+        );
+        assert_eq!(parse_event(&line("delete entry", "", "")), None);
+        assert_eq!(parse_event("not json"), None);
+    }
+
+    #[test]
+    fn it_starts_by_asking_for_everything_and_telling_rofi_how_to_report() {
+        let outs = Frontend::new().start();
+        let first = page(&outs);
+        assert_eq!(first["input action"], "send");
+        assert_eq!(first["event format"], EVENT_FORMAT);
+        assert_eq!(query(&outs), (1, String::new(), None));
+    }
+
+    #[test]
+    fn rows_show_label_and_detail_escaped_with_their_index_as_data() {
+        let mut f = Frontend::new();
+        f.start();
+        let mut tricky = item("t", "R&D <b> \"x\"");
+        tricky.detail = Some("~/a&b".into());
+        let outs = f.daemon(results(1, vec![tricky, item("b", "Beta")], true, None));
+        let p = page(&outs);
+        assert_eq!(
+            texts(p)[0],
+            "R&amp;D &lt;b&gt; &quot;x&quot;  <span alpha=\"55%\" size=\"small\">~/a&amp;b</span>"
+        );
+        assert_eq!(texts(p)[1], "Beta");
+        assert_eq!(p["lines"][1]["data"], "1");
+        assert_eq!(p["lines"][0]["markup"], true);
+    }
+
+    #[test]
+    fn typing_supersedes_the_query_and_stale_results_are_dropped() {
+        let mut f = shown();
+        let outs = f.event(Event::Input("al".into()));
+        assert_eq!(query(&outs), (2, "al".into(), None));
+        // The old page stays until something for the new query arrives.
+        assert!(!outs.iter().any(|o| matches!(o, Out::Page(_))));
+        // A late answer to generation 1 changes nothing.
+        assert!(
+            f.daemon(results(1, vec![item("z", "Zed")], true, None))
+                .is_empty()
+        );
+        let outs = f.event(Event::Input("alp".into()));
+        assert_eq!(query(&outs).0, 3);
+        let outs = f.daemon(results(3, vec![item("a.desktop", "Alpha")], true, None));
+        assert_eq!(
+            texts(page(&outs)),
+            ["Alpha"],
+            "old rows are replaced, not mixed in"
+        );
+        // The same text again is not a new question.
+        assert!(f.event(Event::Input("alp".into())).is_empty());
+    }
+
+    #[test]
+    fn batches_add_to_the_page_as_they_arrive_and_partial_is_said() {
+        let mut f = Frontend::new();
+        f.start();
+        let outs = f.daemon(results(1, vec![item("a", "Alpha")], false, None));
+        assert_eq!(texts(page(&outs)), ["Alpha"]);
+        let outs = f.daemon(results(1, vec![item("f", "File")], false, None));
+        assert_eq!(texts(page(&outs)), ["Alpha", "File"]);
+        let outs = f.daemon(Response::Results {
+            generation: 1,
+            items: vec![],
+            partial: true,
+            done: true,
+            parent: None,
+        });
+        assert!(
+            page(&outs)["message"]
+                .as_str()
+                .unwrap()
+                .contains("indexing")
+        );
+    }
+
+    #[test]
+    fn enter_runs_the_default_action_and_closes_when_it_is_done() {
+        let mut f = shown();
+        let outs = f.event(Event::Select(Some(1)));
+        let (id, item, action) = act(&outs);
+        assert_eq!((item.as_str(), action), ("b.desktop", None));
+        let outs = f.daemon(Response::ActResult {
+            id,
+            ok: true,
+            error: None,
+            browse: None,
+        });
+        assert_eq!(outs, [Out::Exit]);
+    }
+
+    #[test]
+    fn enter_uses_the_highlighted_row_when_rofi_names_none() {
+        let mut f = shown();
+        f.event(Event::Active(1));
+        assert_eq!(act(&f.event(Event::Select(None))).1, "b.desktop");
+    }
+
+    #[test]
+    fn a_failed_action_is_shown_not_fatal() {
+        let mut f = shown();
+        let (id, ..) = act(&f.event(Event::Select(Some(0))));
+        let outs = f.daemon(Response::ActResult {
+            id,
+            ok: false,
+            error: Some("nothing can carry out 'launch' right now".into()),
+            browse: None,
+        });
+        assert!(!outs.contains(&Out::Exit));
+        assert!(
+            page(&outs)["message"]
+                .as_str()
+                .unwrap()
+                .contains("nothing can carry out")
+        );
+        assert_eq!(texts(page(&outs)).len(), 2, "the list is still there");
+    }
+
+    fn enter_folder(f: &mut Frontend) {
+        let (id, ..) = act(&f.event(Event::Select(Some(0))));
+        let outs = f.daemon(Response::ActResult {
+            id,
+            ok: true,
+            error: None,
+            browse: Some("/home/me/Projects".into()),
+        });
+        assert_eq!(
+            query(&outs),
+            (2, String::new(), Some("/home/me/Projects".into()))
+        );
+        let p = page(&outs);
+        assert_eq!(p["prompt"], "/home/me/Projects");
+        assert_eq!(p["input"], "", "the entry box is cleared");
+    }
+
+    #[test]
+    fn entering_a_folder_browses_it_and_dot_dot_goes_up() {
+        let mut f = shown();
+        enter_folder(&mut f);
+        // Until the query finishes there is no way up to show.
+        let outs = f.daemon(results(
+            2,
+            vec![item("/home/me/Projects/x", "x")],
+            false,
+            None,
+        ));
+        assert_eq!(texts(page(&outs)), ["x"]);
+        let outs = f.daemon(results(2, vec![], true, Some("/home/me")));
+        assert_eq!(texts(page(&outs)), ["x", ".."]);
+        // Typing filters inside the folder.
+        assert_eq!(
+            query(&f.event(Event::Input("x".into()))),
+            (3, "x".into(), Some("/home/me/Projects".into()))
+        );
+        f.daemon(results(
+            3,
+            vec![item("/home/me/Projects/x", "x")],
+            true,
+            Some("/home/me"),
+        ));
+        // Enter on ".." looks in the parent.
+        let outs = f.event(Event::Select(Some(1)));
+        assert_eq!(query(&outs).2.as_deref(), Some("/home/me"));
+        assert_eq!(page(&outs)["prompt"], "/home/me");
+    }
+
+    #[test]
+    fn with_no_parent_the_last_row_goes_back_to_search() {
+        let mut f = shown();
+        enter_folder(&mut f);
+        let outs = f.daemon(results(2, vec![], true, None));
+        assert_eq!(texts(page(&outs)), ["← search"]);
+        let outs = f.event(Event::Select(Some(0)));
+        assert_eq!(query(&outs).2, None);
+        assert_eq!(page(&outs)["prompt"], PROMPT);
+    }
+
+    #[test]
+    fn alt_return_lists_the_items_actions_and_choosing_one_runs_it() {
+        let mut f = shown();
+        let outs = f.event(Event::Key(1, Some(1)));
+        let p = page(&outs);
+        assert_eq!(p["prompt"], "Beta");
+        assert_eq!(texts(p), ["← back", "Launch", "New window"]);
+        // Typing here changes nothing: it is not a search box now.
+        assert!(f.event(Event::Input("zzz".into())).is_empty());
+        let (_, item, action) = act(&f.event(Event::Select(Some(2))));
+        assert_eq!(
+            (item.as_str(), action.as_deref()),
+            ("b.desktop", Some("action:new"))
+        );
+    }
+
+    #[test]
+    fn back_from_the_actions_page_returns_to_the_list() {
+        let mut f = shown();
+        f.event(Event::Key(1, Some(0)));
+        let outs = f.event(Event::Select(Some(0)));
+        assert_eq!(query(&outs), (2, String::new(), None));
+        let outs = f.daemon(results(2, vec![item("a.desktop", "Alpha")], true, None));
+        assert_eq!(texts(page(&outs)), ["Alpha"]);
+    }
+
+    #[test]
+    fn other_custom_keys_and_unknown_rows_do_nothing() {
+        let mut f = shown();
+        assert!(f.event(Event::Key(2, Some(0))).is_empty());
+        assert!(f.event(Event::Select(Some(99))).is_empty());
+        let mut none = Item::new("n", "x", "y", "No actions");
+        none.actions.clear();
+        let mut g = Frontend::new();
+        g.start();
+        g.daemon(results(1, vec![none], true, None));
+        let outs = g.event(Event::Key(1, Some(0)));
+        assert!(
+            page(&outs)["message"]
+                .as_str()
+                .unwrap()
+                .contains("no actions")
+        );
+    }
+
+    #[test]
+    fn a_daemon_error_is_shown_on_the_page() {
+        let mut f = shown();
+        let outs = f.daemon(Response::Error {
+            id: None,
+            generation: Some(1),
+            message: "bad <thing>".into(),
+        });
+        assert_eq!(page(&outs)["message"], "bad &lt;thing&gt;");
+    }
+}

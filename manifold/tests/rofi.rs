@@ -1,0 +1,225 @@
+//! `manifold rofi` through the real binary: a private home and daemon, with
+//! this test playing rofi (events in on stdin, pages out on stdout).
+
+use manifold_core::Client;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let w = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for d in ["run", "state", "data/applications", "bin", "config"] {
+            std::fs::create_dir_all(w.p(d)).unwrap();
+        }
+        for f in ["home/Projects/manifold/main.rs", "home/zeta.txt"] {
+            std::fs::create_dir_all(w.p(f).parent().unwrap()).unwrap();
+            std::fs::write(w.p(f), "").unwrap();
+        }
+        let opener = w.p("bin/xdg-open");
+        std::fs::write(
+            &opener,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n",
+                w.p("opened").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        w
+    }
+
+    fn p(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_manifold"));
+        c.env("XDG_RUNTIME_DIR", self.p("run"))
+            .env("XDG_CONFIG_HOME", self.p("config"))
+            .env("XDG_DATA_HOME", self.p("nothing-here"))
+            .env("XDG_DATA_DIRS", self.p("data"))
+            .env("XDG_STATE_HOME", self.p("state"))
+            .env("HOME", self.p("home"))
+            .env("PATH", self.p("bin"));
+        c
+    }
+
+    /// Start `manifold rofi` with its output read on another thread.
+    fn rofi(&self) -> Rofi {
+        let mut child = self
+            .command()
+            .arg("rofi")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, pages) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str::<Value>(&line).expect("a page is JSON"));
+            }
+        });
+        let stdin = child.stdin.take().unwrap();
+        Rofi {
+            child,
+            stdin,
+            pages,
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if let Ok(mut c) = Client::connect(&self.p("run/manifold/manifold.sock"))
+            && c.hello("test", 0).is_ok()
+        {
+            let _ = c.shutdown();
+        }
+    }
+}
+
+struct Rofi {
+    child: Child,
+    stdin: ChildStdin,
+    pages: Receiver<Value>,
+}
+
+impl Rofi {
+    fn send(&mut self, name: &str, value: &str, data: &str) {
+        let event = json!({"name": name, "value": value, "data": data});
+        writeln!(self.stdin, "{event}").unwrap();
+    }
+
+    /// Read pages until one satisfies `want`; fail after a few seconds.
+    fn page_where(&mut self, what: &str, want: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.pages.recv_timeout(left) {
+                Ok(page) if want(&page) => return page,
+                Ok(_) => {}
+                Err(_) => panic!("no page showed {what}"),
+            }
+        }
+    }
+
+    fn wait_exit(&mut self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = self.child.kill();
+        false
+    }
+}
+
+fn texts(page: &Value) -> Vec<String> {
+    page["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn row_of(page: &Value, label: &str) -> String {
+    let lines = page["lines"].as_array().unwrap();
+    lines
+        .iter()
+        .find(|l| l["text"].as_str().unwrap().starts_with(label))
+        .unwrap_or_else(|| panic!("no row {label} in {:?}", texts(page)))["data"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn searching_browsing_and_opening_through_the_rofi_protocol() {
+    let w = World::new();
+    let mut rofi = w.rofi();
+
+    // The first page tells rofi how to report, and shows the top of home.
+    let first = rofi.page_where("the top of home", |p| texts(p).len() >= 2);
+    assert_eq!(first["input action"], "send");
+    assert!(
+        first["event format"]
+            .as_str()
+            .unwrap()
+            .contains("data_escaped")
+    );
+    assert!(texts(&first)[0].starts_with("Projects"));
+
+    // Typing narrows the list (the walk may still be running: wait for it).
+    rofi.send("input change", "zeta", "");
+    let narrowed = rofi.page_where("only zeta.txt", |p| {
+        texts(p).len() == 1 && texts(p)[0].starts_with("zeta.txt")
+    });
+
+    // Alt+Return shows that file's actions; "Open" runs xdg-open and closes.
+    rofi.send("custom key", "1", &row_of(&narrowed, "zeta.txt"));
+    let actions = rofi.page_where("the actions", |p| {
+        texts(p).first().is_some_and(|t| t == "← back")
+    });
+    assert_eq!(texts(&actions), ["← back", "Open"]);
+    rofi.send("select entry", "Open", &row_of(&actions, "Open"));
+    assert!(rofi.wait_exit(), "rofi closes once the action is done");
+    let opened = std::fs::read_to_string(w.p("opened")).unwrap();
+    assert_eq!(opened, format!("{}\n", w.p("home/zeta.txt").display()));
+}
+
+#[test]
+fn enter_on_a_folder_browses_it_and_dot_dot_comes_back() {
+    let w = World::new();
+    let mut rofi = w.rofi();
+    let first = rofi.page_where("the top of home", |p| texts(p).len() >= 2);
+
+    rofi.send("select entry", "Projects", &row_of(&first, "Projects"));
+    let projects = w.p("home/Projects").display().to_string();
+    let inside = rofi.page_where("the folder's contents and a way up", |p| {
+        p["prompt"] == projects.as_str() && texts(p).len() == 2
+    });
+    assert!(texts(&inside)[0].starts_with("manifold"));
+    assert_eq!(texts(&inside)[1], "..");
+
+    // Enter on ".." lists the parent (the home folder) again.
+    rofi.send("select entry", "..", &row_of(&inside, ".."));
+    let home = w.p("home").display().to_string();
+    rofi.page_where("the parent folder", |p| {
+        p["prompt"] == home.as_str() && texts(p).iter().any(|t| t.starts_with("Projects"))
+    });
+    // Closing rofi (stdin ends) ends the process cleanly.
+    drop(rofi.stdin);
+    assert!(rofi.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_failing_action_is_a_message_not_a_crash() {
+    let w = World::new();
+    // No xdg-open on PATH: files have no actions, so acting on one fails.
+    std::fs::remove_file(w.p("bin/xdg-open")).unwrap();
+    let mut rofi = w.rofi();
+    let first = rofi.page_where("a file", |p| {
+        texts(p).iter().any(|t| t.starts_with("zeta.txt"))
+    });
+    rofi.send("select entry", "zeta.txt", &row_of(&first, "zeta.txt"));
+    let shown = rofi.page_where("the error", |p| p["message"].as_str().is_some());
+    assert!(shown["message"].as_str().unwrap().contains("zeta.txt"));
+    assert!(rofi.child.try_wait().unwrap().is_none(), "still running");
+    let _ = rofi.child.kill();
+}

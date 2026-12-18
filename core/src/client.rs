@@ -150,6 +150,21 @@ impl Client {
         }
     }
 
+    /// Take the connection apart so one thread can wait for replies while
+    /// another sends requests (a frontend that must react to both a user and
+    /// the daemon). The caller then picks its own query generations and
+    /// request ids.
+    pub fn split(self) -> (Reader, Writer) {
+        (
+            Reader {
+                reader: self.reader,
+            },
+            Writer {
+                writer: self.writer,
+            },
+        )
+    }
+
     pub fn shutdown(&mut self) -> io::Result<()> {
         let id = self.id();
         self.send(&Request::Shutdown { id })?;
@@ -231,5 +246,34 @@ impl Client {
                 _ => {}
             }
         }
+    }
+}
+
+/// The receiving half of a [`Client`] taken apart with [`Client::split`].
+pub struct Reader {
+    reader: BufReader<UnixStream>,
+}
+
+impl Reader {
+    /// The next message from the daemon; an error when the connection ends.
+    pub fn recv(&mut self) -> io::Result<Response> {
+        let mut line = String::new();
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        serde_json::from_str(&line).map_err(io::Error::other)
+    }
+}
+
+/// The sending half of a [`Client`] taken apart with [`Client::split`].
+pub struct Writer {
+    writer: UnixStream,
+}
+
+impl Writer {
+    pub fn send(&mut self, request: &Request) -> io::Result<()> {
+        let mut line = serde_json::to_vec(request).map_err(io::Error::other)?;
+        line.push(b'\n');
+        self.writer.write_all(&line)
     }
 }

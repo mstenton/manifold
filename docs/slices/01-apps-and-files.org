@@ -6,7 +6,7 @@ A journal, not rules. A later slice may overturn anything here; if it does,
 it says so. This slice is release 0.1.0: a launcher for apps and files,
 searched and opened from rofi through rofi-blocks, with Lua for config.
 
-Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua, with the follow-up below). Milestone 5 is planned, not built. The rest of this document is added as each
+Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua, with the follow-up below). Milestone 5 (rofi) is built; see its section. The rest of this document is added as each
 milestone finishes.
 
 * Goal
@@ -564,11 +564,13 @@ through the binary.
 ** Proposed changes to FOUNDATION.org
 None.
 
-* Milestone 5: the rofi-blocks frontend (PLAN, not built; waiting for a yes)
-Plans live here, in the slice doc, from now on (Marcus). This one adds a
-contract (a CLI subcommand and a script others will bind keys to), so it waits.
+* Milestone 5: the rofi-blocks frontend
+Plans live here, in the slice doc, from now on (Marcus). The plan below was
+approved as written, with the answers under "Decisions"; what was built and
+what differs follows it.
 
-** What I'll build
+** The plan (as approved)
+*** What I'll build
 - =manifold rofi=: a long-running *client* that rofi's =blocks= mode starts and
   talks to over stdin/stdout. It translates between rofi-blocks' JSON and the
   daemon's socket, and nothing else; no logic about apps or files.
@@ -629,6 +631,94 @@ install step beyond the README, and any edit to your Hyprland or rofi config.
 2. Alt+Enter (=kb-custom-1=) for the actions page: OK, or another key?
 3. May I run =cargo install --path manifold= (after the name check), so the
    script has a binary to run?
+
+** Proposed changes to FOUNDATION.org
+None.
+
+** What was built
+See [[file:../../OVERVIEW.org][OVERVIEW.org]] ("The rofi frontend").
+- =manifold rofi= (=manifold/src/rofi.rs=): =Frontend=, a pure state machine
+  (rofi events and daemon replies in; requests and pages out), and =run=, which
+  only moves lines between rofi, the machine and the daemon.
+- =Client::split= in core: a connection taken apart into a reader and a writer,
+  so one thread waits on the daemon while another waits on rofi. No protocol
+  change.
+- =scripts/manifold-rofi=: sets =-kb-custom-1 Alt+Return=, checks your rofi
+  config for another use of Alt+Return, and drops only rofi's "does not have a
+  type set" notice.
+- Tests: 14 unit tests on =Frontend= and 3 end-to-end tests that play rofi
+  against the real binary and a private daemon (search, actions page and open;
+  browse and ".."; a failing action). 162 tests in total, stable across three
+  runs.
+
+** Decisions and why
+- *Apps then files for 0.1 (Marcus).* Cross-domain ranking is a core feature,
+  not the client's: the core would have to put scores on the wire and merge
+  providers' results. *For the roadmap (Marcus's notebook; I don't edit it):*
+  scores on the wire, ranking decided in core. The rofi client keeps showing
+  batches in the order the daemon sends them.
+- *Alt+Return, set by the script (Marcus).* rofi's own =kb-custom-1= default is
+  Alt+1. Your rofi config does not exist, so nothing clashed; the script
+  checks at every start and warns by naming the clashing binding. The check
+  reads =rofi -dump-config= (defaults are commented out in it, your own
+  settings are not), and was tested with a config that binds Alt+Return.
+- *The process exits to close rofi.* Verified: when the wrapped command exits,
+  rofi closes. So "action done" is simply =Exit=.
+- *Rows carry their index in =data=, not an id.* The page and the machine's
+  =rows= list are built together, so an event's =data= names exactly the row
+  that was on screen when it was pressed.
+- *The way up is shown only when known.* A listing's parent arrives with its
+  final message. Showing ".." early would flicker, and a "back to search" row
+  first would be pressed by habit.
+
+** What differs from the plan
+- *".." is the last row, not the first.* A first row would be the one Enter
+  chooses straight after typing a filter. =..= goes to the parent; when the
+  folder has none (=/=), the row says "← search".
+- *Escape does not go "back" from the actions page; it closes rofi.* rofi
+  handles Escape itself. The actions page therefore has a first row,
+  "← back".
+- *Input is ignored on the actions page.* It isn't a search box there.
+- *A lost daemon is not retried.* The plan said once; the frontend exits with
+  a message instead, and the next key press restarts everything (the script
+  starts the daemon like any client). Less code, same recovery for a user.
+
+** What we learned
+- rofi-blocks closes rofi when the wrapped process exits, and exits when rofi
+  does (stdin ends), so neither side needs a special "close" message.
+- =-filter= does not produce an =input change= event, so it can't stand in
+  for typing in a test. Layer-shell windows such as rofi are not in
+  =hyprctl clients= and cannot be sent keys with =sendshortcut=, so I could not
+  drive the real rofi by key from outside.
+- A real rofi run (private runtime, state and home, fixture files, started and
+  stopped by me): the page rendered with the prompt =manifold:=, an app and
+  three home entries with their dimmed ~ detail, "4/4", markup working (an
+  unescaped =&= in my first experiment made Pango warn, which is why every
+  label is escaped).
+- A =println!= on a closed pipe panics (=manifold status | head -4=). Not new
+  and not fixed here; it affects every subcommand.
+
+** Not verified
+- *The shape of rofi's real key events.* The page format was checked against a
+  real rofi. The events (=select entry=, =custom key=, =active entry= and what
+  =data= and =value= hold) come from the plugin's strings and from what I
+  know of rofi-blocks, and are exercised by my tests as I expect rofi to send
+  them. Nothing in this session could press keys in a real rofi. The first
+  real use is the check: if Return or Alt+Return does nothing, that is the
+  place to look (=parse_event= in =rofi.rs=). The frontend also falls back to
+  the highlighted row (=active entry=) when an event names no row.
+- Real key bindings, and anything run against your real data.
+
+** Install (waiting for you)
+=cargo install --path manifold= would *overwrite your v2 =manifold= binary* in
+=~/.cargo/bin= (v2's CLI has the same name; =cargo install --list= shows it
+from =crates/bin/manifold=). The v2 daemon units
+(=manifold-daemon.service= and its socket, =manifold-shell.service=) are
+running. I did not stop them or install anything.
+
+** Left out on purpose (ideas, not built)
+Icons, previews, multi-select, a key map in Lua, retrying a lost daemon
+connection (the frontend exits with a message), cross-domain ranking.
 
 ** Proposed changes to FOUNDATION.org
 None.

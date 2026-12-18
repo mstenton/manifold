@@ -8,7 +8,7 @@ them. It is written in Rust. See [[file:OVERVIEW.org][OVERVIEW.org]] for how it 
 
 *Status:* early. Apps can be listed, searched and launched from the command
 line, and files can be listed, searched and opened. =init.lua= can add
-settings, items and actions. The rofi frontend is not built yet. The wire
+settings, items and actions, and there is a rofi frontend. The wire
 protocol, JSON output and Lua surface are unstable until 1.0.
 
 * Build
@@ -52,6 +52,17 @@ Apps that need a terminal use =$TERMINAL=, then =xdg-terminal-exec=, then the
 first of kitty, alacritty, foot, wezterm, gnome-terminal, konsole,
 xfce4-terminal, xterm that is installed. If none is, those apps can't be
 launched and =manifold doctor= says so.
+
+* Use it from rofi
+You need rofi and the rofi-blocks plugin. Then run =scripts/manifold-rofi=
+(with =MANIFOLD=/path/to/manifold= if the binary isn't on =PATH=) and bind it
+to a key. Example for Hyprland:
+#+begin_src conf
+bind = SUPER, space, exec, /path/to/manifold/scripts/manifold-rofi
+#+end_src
+Type to search apps and files. Return does the default thing (launch, open,
+or enter a folder). Alt+Return lists what else you can do with the selected
+item. Escape closes.
 
 * Configure
 Everything works with no config. To change something, write

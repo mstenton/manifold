@@ -6,9 +6,9 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: slice 01, milestone 4. Apps and files can be listed, searched, opened
-and (for folders) browsed from the CLI, and =init.lua= can add settings, items
-and actions. The rofi frontend is not built yet; see the end.
+Status: slice 01, milestone 5. Apps and files can be listed, searched, opened
+and (for folders) browsed from the CLI and from rofi, and =init.lua= can add
+settings, items and actions.
 
 * The shape
 One binary, =manifold=, plays two parts:
@@ -44,8 +44,8 @@ every =--json= output are *unstable* until 1.0.
   items and action rules. It provides the declared items (a provider) and
   offers the rules' actions (an adapter). It depends on core and domains
   only; which plugin a setting reaches is the binary's decision.
-- =manifold/= (the binary): the CLI, the daemon's start-up, and the
-  auto-start and version handshake. It is the only place that decides what
+- =manifold/= (the binary): the CLI, the rofi frontend (=rofi.rs=), the
+  daemon's start-up, and the auto-start and version handshake. It is the only place that decides what
   gets registered (=manifold/src/daemon.rs=).
 
 A test (=manifold/tests/layout.rs=) reads the real dependency graph and fails
@@ -308,6 +308,36 @@ manifold.action{                     -- a rule: offered on every matching item
   may run for 2 seconds and use 64 MB. Lua 5.4 is built in, so the system's
   Lua doesn't matter.
 
+* The rofi frontend
+=scripts/manifold-rofi= opens rofi with the rofi-blocks plugin and
+=-blocks-wrap 'manifold rofi'=, so rofi starts =manifold rofi= and talks to it
+over stdin and stdout: rofi sends one JSON event per line, we answer with
+whole pages. =manifold rofi= is an ordinary client of the daemon. It has no
+idea what an app or a file is.
+- Start: it shows everything (an empty query, so most used first).
+- Typing sends a new query, which cancels the previous one; each batch of
+  results re-sends the page so the first rows appear while a slow search
+  continues. Results for an old query are dropped. While nothing has arrived
+  for the new query the old page stays. A partial result adds a line:
+  "still indexing files; results may be incomplete". Apps come first, then
+  files, as in =manifold search=.
+- Rows show the label, with the detail dimmed after it. Text is markup-escaped.
+  Each row's =data= is its index; rofi echoes it back in events, so nothing
+  depends on label text.
+- Return runs the item's default action. Done: rofi closes (the process
+  exits, which closes rofi). Failed: the error shows as the page's message
+  and rofi stays. A =browse= outcome (a folder) shows that folder: the prompt
+  becomes its path, the entry box is cleared, typing filters inside it, and
+  the last row, =..=, goes to the parent (taken from the =parent= the daemon
+  sends; it appears once the listing is complete).
+- Alt+Return (rofi's custom key 1, which the script sets) shows the item's own
+  actions, with =← back= first; choosing one runs it. Escape always closes
+  rofi (rofi handles it, not us).
+- If the daemon connection is lost the frontend exits with a message.
+The script sets =-kb-custom-1 Alt+Return= itself (rofi's default is Alt+1)
+and warns if another binding in your rofi config already uses Alt+Return.
+=MANIFOLD=/path/to/manifold= runs a binary that is not on =PATH=.
+
 * The command line
 All take =--json= (the same objects the daemon sends; unstable).
 - =manifold list <domain> [--in <folder>]=: everything in a domain, best
@@ -319,6 +349,7 @@ All take =--json= (the same objects the daemon sends; unstable).
   silent on success, except that entering a folder prints =browse: <path>=;
   failure prints a message and exits 1. =--json= gives =ok=, and =browse=
   when there is one.
+- =manifold rofi=: the rofi frontend above; rofi starts it, you don't.
 - =manifold reload=: re-read =init.lua= and rebuild; prints =reloaded=, or
   the reason and exit 1 (the old setup keeps running). =--json= gives =ok=
   and, on failure, =error=.
@@ -361,9 +392,11 @@ there is none, or that the last reload failed and why).
 - How the daemon is started or replaced: =manifold/src/connect.rs=.
 
 * Not built yet
-The rofi-blocks frontend, icon lookup, MIME types, and any way to stop the
+Icons in rofi (item =icon= values are unused), previews, multi-select, a key
+map in Lua, icon lookup, MIME types, and any way to stop the
 daemon from the CLI. There is no log file. Apps and files are not merged into
-one ranked list. Lua cannot answer queries or decide actions per keystroke (a
+one ranked list (scores are not on the wire; the core would have to rank
+across domains). Lua cannot answer queries or decide actions per keystroke (a
 calculator provider, say); that needs its own plan. Reload does not reuse a
 finished file walk, and the daemon does not watch =init.lua= (run
 =manifold reload=).

@@ -6,6 +6,7 @@ mod daemon;
 mod identity;
 mod output;
 mod paths;
+mod rofi;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -29,6 +30,8 @@ enum Command {
     Daemon,
     /// What is running.
     Status,
+    /// The rofi-blocks frontend. rofi starts this; see scripts/manifold-rofi.
+    Rofi,
     /// Re-read init.lua and rebuild without restarting the daemon.
     Reload,
     /// What was found, what is missing, and what that costs.
@@ -81,6 +84,7 @@ fn run(cli: Cli) -> Result<(), String> {
             output::doctor(&checks, cli.json);
             Ok(())
         }
+        Command::Rofi => rofi::run(),
         Command::Reload => {
             let result = connect::connect()?.reload().map_err(|e| e.to_string())?;
             output::reloaded(&result, cli.json);
