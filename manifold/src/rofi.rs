@@ -172,6 +172,8 @@ impl Frontend {
             explain: false,
             // A launcher wants the ranked list; a bare query gets the stable one.
             order: manifold_core::Order::Ranked,
+            // rofi types a prefix on purpose: the daemon expands it.
+            literal: false,
         })
     }
 

@@ -77,6 +77,12 @@ enum Command {
         /// are in each item's `rank`.
         #[arg(long)]
         explain: bool,
+        /// Match the words exactly as typed: a prefix such as `>` at the start
+        /// is not expanded into a scope. (`search '>echo hi'` and
+        /// `search --scope <prompt> 'echo hi'` are the same query; this is the
+        /// third: the characters `>echo hi`.)
+        #[arg(long)]
+        literal: bool,
     },
     /// One item by id, with its actions.
     Item {
@@ -185,10 +191,12 @@ fn run(cli: Cli) -> Result<(), String> {
             domain,
             order,
             explain,
+            literal,
         } => {
             let mut client = connect::connect()?;
             client.set_order(order.into());
             client.set_explain(explain);
+            client.set_literal(literal);
             let result = client
                 .query_with(domain.as_deref(), scope.as_deref(), &query.join(" "))
                 .map_err(|e| e.to_string())?;

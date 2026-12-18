@@ -197,6 +197,7 @@ fn old_generations_are_refused() {
             scope: None,
             explain: false,
             order: manifold_core::Order::Stable,
+            literal: false,
         })
         .unwrap();
     }
@@ -594,6 +595,57 @@ impl Provider for Prompted {
             Item::new("p:prompt", "pd", "prompt", "Prompt"),
             Item::new("p:other", "pd", "thing", "Standing"),
         ]
+    }
+}
+
+/// A provider with a `>` prefix whose one result is labelled with the text it
+/// was asked about, so a test sees what the prefix did to it.
+struct Echo;
+
+impl Provider for Echo {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn query(&self, q: &Query, _: &Cancel, sink: &mut Sink) {
+        sink.emit(vec![Item::new(
+            format!("e:{}", q.text),
+            "ed",
+            "thing",
+            q.text.clone(),
+        )]);
+    }
+
+    fn resolve(&self, id: &str) -> Option<Item> {
+        (id == "e:prompt").then(|| Item::new(id, "ed", "prompt", "Prompt"))
+    }
+
+    fn prefixes(&self) -> Vec<manifold_core::Prefix> {
+        vec![manifold_core::Prefix::new("run", ">", "e:prompt")]
+    }
+}
+
+#[test]
+fn literal_text_is_matched_as_typed_and_a_prefix_is_expanded_otherwise() {
+    let (_d, socket) = start(Registry::new().provider(Arc::new(Echo)).unwrap());
+    for order in [manifold_core::Order::Stable, manifold_core::Order::Ranked] {
+        let mut c = raw_client(&socket);
+        c.set_order(order);
+        // Without `literal`: the prefix is expanded into the scope.
+        let expanded = c.query(">hi").unwrap();
+        assert_eq!(labels(&expanded.items), ["hi"], "{order:?}");
+        assert_eq!(expanded.scope.as_ref().unwrap().id, "e:prompt");
+        // With it: the characters `>hi`, and no scope.
+        c.set_literal(true);
+        let literal = c.query(">hi").unwrap();
+        assert_eq!(labels(&literal.items), [">hi"], "{order:?}");
+        assert!(literal.scope.is_none(), "{:?}", literal.scope);
+        // A query that already has a domain never expanded a prefix, so
+        // `literal` changes nothing about it.
+        let in_domain = c.query_in(Some("ed"), ">hi").unwrap();
+        c.set_literal(false);
+        let still = c.query_in(Some("ed"), ">hi").unwrap();
+        assert_eq!(labels(&in_domain.items), labels(&still.items));
     }
 }
 

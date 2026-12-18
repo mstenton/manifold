@@ -10,7 +10,7 @@ use crate::model::{Context, Item};
 use serde::{Deserialize, Serialize};
 
 /// Protocol name and stability marker, exchanged in every hello.
-pub const PROTOCOL: &str = "0-unstable.3";
+pub const PROTOCOL: &str = "0-unstable.4";
 
 /// Sent by both sides first. The daemon fills in `pid`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +48,12 @@ pub enum Request {
         /// [`Order`](crate::rank::Order). Ranks are sent only for `ranked`.
         #[serde(default)]
         order: crate::rank::Order,
+        /// Match `text` exactly as typed: a prefix at its start (`>`) is not
+        /// expanded into a scope. The same effect as the prefix has, asked for
+        /// by name in the other direction; it changes nothing when the query
+        /// has a `scope` or a `domain`, which never expand a prefix.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        literal: bool,
     },
     /// `action` defaults to the item's first action.
     Act {
@@ -336,8 +342,24 @@ mod tests {
                 scope: None,
                 explain: false,
                 order: crate::rank::Order::Stable,
+                literal: false,
             }
         );
+        // `literal` is absent unless true, and read as false when absent.
+        let sent = |literal| {
+            serde_json::to_value(Request::Query {
+                generation: 1,
+                text: ">x".into(),
+                domain: None,
+                scope: None,
+                explain: false,
+                order: crate::rank::Order::Stable,
+                literal,
+            })
+            .unwrap()
+        };
+        assert!(sent(false).get("literal").is_none(), "{}", sent(false));
+        assert_eq!(sent(true)["literal"], true);
         let a: Request = serde_json::from_str(r#"{"type":"act","id":3,"item":"x"}"#).unwrap();
         assert!(matches!(a, Request::Act { action: None, .. }));
 

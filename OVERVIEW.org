@@ -110,6 +110,11 @@ the CLI and every frontend behave the same, and none parses prefixes.
   build of the engine (a failed reload keeps the old one). =doctor= lists every
   prefix in force.
 - The final =results= message of a scoped query carries =scope: {id, label}=.
+- *Literal text.* The other direction is explicit too: a =query= with
+  =literal: true= (=manifold search --literal=) is matched as typed, and a
+  leading =>= is just a character. It changes nothing for a query that has a
+  =scope= or a =domain=, which never expand a prefix. rofi does not use it: it
+  types a prefix on purpose.
 - *A prefix is a convention; a scope is the capability.* Everything a prefix does
   is reachable without it: =manifold search --scope <id> <words>= (or the wire's
   =scope= field) is the same query as the prefixed text, with the same items and

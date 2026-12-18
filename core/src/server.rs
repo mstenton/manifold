@@ -331,6 +331,7 @@ fn handle_request(
             scope,
             explain,
             order,
+            literal,
         } => {
             if explain && order != crate::rank::Order::Ranked {
                 return writer.send(&error(
@@ -360,6 +361,7 @@ fn handle_request(
                     scope: scope.as_deref(),
                     explain,
                     order,
+                    literal,
                 };
                 run_query(&shared, &writer, generation, &target, &cancel);
             });
@@ -475,6 +477,8 @@ struct QueryTarget<'a> {
     scope: Option<&'a str>,
     explain: bool,
     order: crate::rank::Order,
+    /// Do not expand a prefix in `text`.
+    literal: bool,
 }
 
 /// The daemon's version, as `doctor` shows it. Clients and the daemon are the
@@ -545,11 +549,12 @@ fn run_query(
             }
         });
         let ranked = target.order == crate::rank::Order::Ranked;
-        let outcome = shared.engine().query_ordered(
+        let outcome = shared.engine().query_text(
             target.text,
             target.domain,
             target.scope,
             target.order,
+            !target.literal,
             cancel,
             &|snapshot| {
                 if !cancel.is_cancelled() {

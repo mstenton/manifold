@@ -27,6 +27,7 @@ pub struct Client {
     next_id: u64,
     next_gen: u64,
     explain: bool,
+    literal: bool,
     order: Order,
 }
 
@@ -65,6 +66,7 @@ impl Client {
             next_id: 1,
             next_gen: 1,
             explain: false,
+            literal: false,
             order: Order::default(),
         })
     }
@@ -275,6 +277,12 @@ impl Client {
         self.start_query_with(domain, None, text)
     }
 
+    /// Send the text of the queries that follow as typed: a prefix is not
+    /// expanded (see `Request::Query::literal`).
+    pub fn set_literal(&mut self, on: bool) {
+        self.literal = on;
+    }
+
     /// Ask for every score's parts (`--explain`) in the queries that follow.
     pub fn set_explain(&mut self, on: bool) {
         self.explain = on;
@@ -303,6 +311,7 @@ impl Client {
             scope: scope.map(Into::into),
             explain: self.explain,
             order: self.order,
+            literal: self.literal,
         })?;
         Ok(generation)
     }

@@ -60,6 +60,9 @@ Everything Manifold can do is reachable from the CLI, with machine-readable
 output. A frontend presents and invokes what the core offers; it never holds
 logic the core depends on.
 
+Every interaction shorthand has an explicit request with the same effect.
+Clients can submit literal text.
+
 ** Items keep their meaning                                       :invariant:
 An action applies to an item because of what the item is (its type and
 properties), not because of which provider produced it.

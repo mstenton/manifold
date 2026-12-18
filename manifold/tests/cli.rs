@@ -112,6 +112,15 @@ fn with_sh(w: &World, args: &[&str]) -> Output {
 }
 
 #[test]
+fn search_literal_matches_the_typed_characters_and_never_expands_a_prefix() {
+    let w = World::new();
+    let expanded = text(&with_sh(&w, &["search", ">echo hi"]));
+    assert!(expanded.contains("command:echo hi"), "{expanded}");
+    let literal = text(&with_sh(&w, &["search", "--literal", ">echo hi"]));
+    assert!(!literal.contains("command:"), "{literal}");
+}
+
+#[test]
 fn a_prefix_turns_a_search_into_a_command_that_runs_and_is_listed() {
     let w = World::new();
     let mark = w.p("home/mark");

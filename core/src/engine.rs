@@ -352,6 +352,25 @@ impl Engine {
         cancel: &Cancel,
         emit: &(dyn Fn(Snapshot) + Sync),
     ) -> QueryOutcome {
+        self.query_text(text, domain, scope, by, true, cancel, emit)
+    }
+
+    /// [`query_ordered`](Self::query_ordered), saying whether a prefix at the
+    /// start of `text` is expanded (`expand_prefixes`). With `false` the text is
+    /// matched as typed: `>echo` is the characters `>echo`, not the commands
+    /// prompt. It changes nothing for a query that already has a `scope` or a
+    /// `domain`, which never expand a prefix.
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_text(
+        &self,
+        text: &str,
+        domain: Option<&str>,
+        scope: Option<&str>,
+        by: Order,
+        expand_prefixes: bool,
+        cancel: &Cancel,
+        emit: &(dyn Fn(Snapshot) + Sync),
+    ) -> QueryOutcome {
         let mut domain = domain.map(String::from);
         let mut parent = None;
         let mut scope_ref = None;
@@ -359,7 +378,7 @@ impl Engine {
         // match wins, so `>>` beats `>` without depending on any order.
         let mut via_prefix = None;
         let (text, scope) = match (scope, &domain) {
-            (None, None) => match self.strip_prefix(text) {
+            (None, None) if expand_prefixes => match self.strip_prefix(text) {
                 Some((rest, scope, prefix)) => {
                     via_prefix = Some(prefix);
                     (rest, Some(scope))
