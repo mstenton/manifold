@@ -716,3 +716,41 @@ fn the_root_is_an_item_and_an_unreadable_folder_is_an_error_not_an_empty_list() 
         text(&out)
     );
 }
+
+#[test]
+fn a_run_id_survives_a_reload_but_not_a_new_daemon() {
+    let w = World::new();
+    let shown = with_sh(&w, &["act", "command:echo hi", "show"]);
+    let out = String::from_utf8_lossy(&shown.stdout).into_owned();
+    let id = out
+        .trim()
+        .strip_prefix("browse: ")
+        .unwrap_or_else(|| panic!("{}", text(&shown)))
+        .to_string();
+    assert!(id.starts_with("run:"), "{id}");
+    assert!(with_sh(&w, &["item", &id]).status.success());
+    // Reload rebuilds the engine but the store is shared: the same run.
+    assert!(w.manifold(&["reload"]).status.success());
+    assert!(
+        with_sh(&w, &["item", &id]).status.success(),
+        "{id} after reload"
+    );
+    // A new daemon is a new incarnation: the old id names nothing, and a saved
+    // `stop` or `rerun` on it cannot hit another command.
+    assert!(w.manifold(&["shutdown"]).status.success());
+    let again = with_sh(&w, &["item", &id]);
+    assert!(
+        !again.status.success(),
+        "the old id must not resolve: {}",
+        text(&again)
+    );
+    let rerun = with_sh(&w, &["act", &id, "rerun"]);
+    assert!(!rerun.status.success());
+    let second = with_sh(&w, &["act", "command:echo hi", "show"]);
+    let second = String::from_utf8_lossy(&second.stdout)
+        .trim()
+        .strip_prefix("browse: ")
+        .unwrap()
+        .to_string();
+    assert_ne!(second, id, "the first run of a new daemon has its own id");
+}

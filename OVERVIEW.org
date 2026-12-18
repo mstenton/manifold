@@ -211,7 +211,11 @@ rofi) and then a shell command line. Without the prefix a query never becomes a
 command.
 - *Items* (domain =commands=). A =command= is a whole command line, arguments
   included (id =command:<line>=, so one line is one item). An =invocation= is
-  one run of a command (id =run:<start>-<n>=; properties =command=, =state=
+  one run of a command (id =run:<incarnation>-<n>=, where the incarnation is 64 random bits chosen when
+  the daemon starts: an id names one run of one daemon, forever, and after a
+  restart an old id names nothing (a saved =stop= or =rerun= cannot reach another
+  command); a reload keeps the store, so ids survive it. Treat ids as opaque;
+  properties =command=, =state=
   =running|exited|failed|stopped=, =exit_code=, =pid=, =started=, =ended=). The
   =prompt= (=commands:prompt=) is what the prefix scopes to.
 - *Actions on a command:* =run= (the default; fire and forget), =show= (run it

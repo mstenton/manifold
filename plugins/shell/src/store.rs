@@ -36,8 +36,10 @@ pub struct Run {
 }
 
 pub struct Store {
-    /// Distinguishes this daemon's ids from an earlier daemon's.
-    epoch: u64,
+    /// Names this store, and so this daemon's runs: random, never reused by
+    /// another store even when it starts in the same second. Part of every run
+    /// id, which clients must treat as opaque.
+    incarnation: String,
     inner: Mutex<Inner>,
     history: History,
 }
@@ -60,6 +62,28 @@ impl Inner {
             }
         }
     }
+}
+
+/// 64 random bits (from the system, else from the clock, the process and an
+/// address) mixed with the clock, as sixteen hex digits.
+fn incarnation(clock: u64) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut bytes = [0u8; 8];
+    let from_system = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    let mut mixer = std::collections::hash_map::RandomState::new().build_hasher();
+    mixer.write_u64(clock);
+    mixer.write_u32(std::process::id());
+    mixer.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    if from_system {
+        mixer.write(&bytes);
+    }
+    format!("{:016x}", mixer.finish())
 }
 
 pub fn now() -> u64 {
@@ -85,8 +109,20 @@ impl Store {
     }
 
     fn with_history(history: History) -> Self {
+        Self::with_clock(history, now())
+    }
+
+    /// A store that believes it is second `clock`. Whatever the clock says, the
+    /// incarnation differs from every other store's (a test can hold the clock
+    /// still and show that two daemon starts in one second do not share ids).
+    #[doc(hidden)]
+    pub fn at_clock(clock: u64) -> Self {
+        Self::with_clock(History::in_memory(), clock)
+    }
+
+    fn with_clock(history: History, clock: u64) -> Self {
         Store {
-            epoch: now(),
+            incarnation: incarnation(clock),
             inner: Mutex::default(),
             history,
         }
@@ -106,7 +142,7 @@ impl Store {
         let mut inner = self.lock();
         inner.next += 1;
         let n = inner.next;
-        let id = format!("run:{}-{n}", self.epoch);
+        let id = format!("run:{}-{n}", self.incarnation);
         inner.runs.push(Run {
             id: id.clone(),
             n,
@@ -275,5 +311,27 @@ mod tests {
             (get(&killed).state, get(&killed).exit_code),
             ("failed", None)
         );
+    }
+}
+
+#[cfg(test)]
+mod incarnation_tests {
+    use super::*;
+
+    #[test]
+    fn two_stores_with_the_same_clock_share_no_run_ids() {
+        let (a, b) = (Store::at_clock(1_000), Store::at_clock(1_000));
+        let (first_a, first_b) = (
+            a.start("echo a", "run", 1, None),
+            b.start("echo b", "run", 1, None),
+        );
+        assert_ne!(
+            first_a, first_b,
+            "the counter and the clock agree; the incarnation does not"
+        );
+        assert!(a.get(&first_b).is_none() && b.get(&first_a).is_none());
+        assert_eq!(a.get(&first_a).unwrap().line, "echo a");
+        // Still opaque and shaped like a run id.
+        assert!(first_a.starts_with("run:") && first_a.ends_with("-1"));
     }
 }
