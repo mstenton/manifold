@@ -51,6 +51,10 @@ enum Command {
         /// What to look for; several words are joined.
         #[arg(required = true)]
         query: Vec<String>,
+        /// Say why each result is where it is: its match class and the parts
+        /// of its score. With `--json`, the parts are in each item's `rank`.
+        #[arg(long)]
+        explain: bool,
     },
     /// Carry out an action on an item. Without an action, the item's default one.
     Act {
@@ -114,14 +118,14 @@ fn run(cli: Cli) -> Result<(), String> {
             let result = connect::connect()?
                 .query_with(Some(&domain), scope.as_deref(), "")
                 .map_err(|e| e.to_string())?;
-            output::items(&result, cli.json);
+            output::items(&result, cli.json, false);
             Ok(())
         }
-        Command::Search { query } => {
-            let result = connect::connect()?
-                .query(&query.join(" "))
-                .map_err(|e| e.to_string())?;
-            output::items(&result, cli.json);
+        Command::Search { query, explain } => {
+            let mut client = connect::connect()?;
+            client.set_explain(explain);
+            let result = client.query(&query.join(" ")).map_err(|e| e.to_string())?;
+            output::items(&result, cli.json, explain);
             Ok(())
         }
         Command::Act { item, action } => {

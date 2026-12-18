@@ -341,3 +341,34 @@ fn an_output_page_keeps_the_order_of_the_output_while_the_query_filters_it() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn explain_says_the_class_and_the_parts_of_every_score() {
+    let w = World::new();
+    // The plain form: a line of why under each result.
+    let plain = w.command(&["search", "hypr", "--explain"]);
+    let text = String::from_utf8_lossy(&plain.stdout).to_string();
+    assert!(
+        text.contains("class 1: the name is the query; score ")
+            && text.contains("quality +99")
+            && text.contains("depth +0")
+            && text.contains("class 3: the name starts with the query"),
+        "{text}"
+    );
+    // JSON: a `rank` on each item, in the order the daemon ranked them; the
+    // parts only when asked.
+    let json = w.command(&["search", "hypr", "--json", "--explain"]);
+    let v: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let items = v["items"].as_array().unwrap();
+    assert!(v.get("ranks").is_none());
+    let classes: Vec<u64> = items
+        .iter()
+        .map(|i| i["rank"]["class"].as_u64().unwrap())
+        .collect();
+    assert!(classes.windows(2).all(|c| c[0] <= c[1]), "{classes:?}");
+    assert!(items[0]["rank"]["parts"].as_array().unwrap().len() >= 3);
+    let quiet = w.command(&["search", "hypr", "--json"]);
+    let q: Value = serde_json::from_slice(&quiet.stdout).unwrap();
+    assert!(q["items"][0]["rank"]["score"].is_i64());
+    assert!(q["items"][0]["rank"].get("parts").is_none());
+}

@@ -2,7 +2,7 @@
 //! this; nothing here is special to one of them.
 
 use crate::model::{Context, Item};
-use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, ScopeRef, StatusInfo};
+use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, ScopeRef, StatusInfo, WireRank};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -22,12 +22,16 @@ pub struct Client {
     writer: UnixStream,
     next_id: u64,
     next_gen: u64,
+    explain: bool,
 }
 
 /// The finished answer to one query.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct QueryResult {
+    /// The final ranked list, best first.
     pub items: Vec<Item>,
+    /// Where each item stands, in step with `items`.
+    pub ranks: Vec<WireRank>,
     pub partial: bool,
     /// For a scoped query: the id of the scope's parent, if it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,6 +59,7 @@ impl Client {
             writer,
             next_id: 1,
             next_gen: 1,
+            explain: false,
         })
     }
 
@@ -228,6 +233,11 @@ impl Client {
         self.start_query_with(domain, None, text)
     }
 
+    /// Ask for every score's parts (`--explain`) in the queries that follow.
+    pub fn set_explain(&mut self, on: bool) {
+        self.explain = on;
+    }
+
     /// The general form: optionally limited to a domain and/or looking inside
     /// the item `scope`.
     pub fn start_query_with(
@@ -243,6 +253,7 @@ impl Client {
             text: text.into(),
             domain: domain.map(Into::into),
             scope: scope.map(Into::into),
+            explain: self.explain,
         })?;
         Ok(generation)
     }
@@ -266,20 +277,32 @@ impl Client {
     ) -> io::Result<QueryResult> {
         let generation = self.start_query_with(domain, scope, text)?;
         let mut items = Vec::new();
+        let mut ranks = Vec::new();
         loop {
             match self.recv()? {
                 Response::Results {
                     generation: g,
-                    items: batch,
+                    items: snapshot,
+                    ranks: snapshot_ranks,
                     partial,
                     done,
                     parent,
                     scope,
                 } if g == generation => {
-                    items.extend(batch);
+                    // A snapshot replaces the list; no `items` leaves it as it was.
+                    if let Some(list) = snapshot {
+                        if snapshot_ranks.len() != list.len() {
+                            return Err(io::Error::other(
+                                "the daemon sent a list and ranks of different lengths",
+                            ));
+                        }
+                        items = list;
+                        ranks = snapshot_ranks;
+                    }
                     if done {
                         return Ok(QueryResult {
                             items,
+                            ranks,
                             partial,
                             parent,
                             scope,

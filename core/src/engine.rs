@@ -5,7 +5,9 @@
 use crate::model::{Action, Context, Item};
 use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
 use crate::protocol::{Check, Component, ScopeRef};
-use crate::rank::{Candidate, Rank, Ranked, Scorer, order, use_points};
+use std::time::{Duration, Instant};
+
+use crate::rank::{Candidate, Rank, Ranked, Rating, Scorer, order, use_points};
 
 pub struct Engine {
     registry: Registry,
@@ -25,6 +27,100 @@ pub struct QueryOutcome {
     /// Set when the query could not be asked at all (the scope is unknown or
     /// ambiguous). The message names the scope; there are no results.
     pub error: Option<String>,
+}
+
+/// The first snapshot of a query goes out when every provider has answered,
+/// or after this long, whichever is first (a quick query is one stable list).
+pub const FIRST_SNAPSHOT: Duration = Duration::from_millis(60);
+/// Later snapshots of a slow query go out at most this often.
+pub const SNAPSHOT_EVERY: Duration = Duration::from_millis(100);
+/// The most results one query keeps (the rest are cut, and the query is partial).
+pub const MAX_RESULTS: usize = 5000;
+
+/// The whole ranked list at one moment: `items` and `ranks` run in parallel.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    pub items: Vec<Item>,
+    pub ranks: Vec<Rank>,
+}
+
+/// The list being built, and when to tell the client about it.
+struct Merged<'a> {
+    ranked: Vec<Ranked>,
+    emit: &'a (dyn Fn(Snapshot) + Sync),
+    started: Instant,
+    last_sent: Option<Instant>,
+    /// What was last sent, to see whether anything changed.
+    sent: Vec<(String, Rank)>,
+    dirty: bool,
+    cut: bool,
+    decorated: std::collections::HashSet<String>,
+}
+
+impl<'a> Merged<'a> {
+    fn new(emit: &'a (dyn Fn(Snapshot) + Sync)) -> Self {
+        Merged {
+            ranked: Vec::new(),
+            emit,
+            started: Instant::now(),
+            last_sent: None,
+            sent: Vec::new(),
+            dirty: false,
+            cut: false,
+            decorated: Default::default(),
+        }
+    }
+
+    /// Add a batch (already ordered); decorate what stays in the list.
+    fn merge(&mut self, batch: Vec<Ranked>, scoped: bool, mut decorate: impl FnMut(&mut Item)) {
+        if batch.is_empty() {
+            return;
+        }
+        self.ranked.extend(batch);
+        self.ranked.sort_by(|a, b| order(a, b, scoped));
+        if self.ranked.len() > MAX_RESULTS {
+            self.ranked.truncate(MAX_RESULTS);
+            self.cut = true;
+        }
+        for r in &mut self.ranked {
+            if self.decorated.insert(r.item.id.clone()) {
+                decorate(&mut r.item);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn send_if_due(&mut self) {
+        let due = match self.last_sent {
+            None => self.started.elapsed() >= FIRST_SNAPSHOT,
+            Some(at) => at.elapsed() >= SNAPSHOT_EVERY,
+        };
+        if self.dirty && due {
+            self.send_now();
+        }
+    }
+
+    /// Send the list if it differs from what the client has.
+    fn send_now(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let now: Vec<(String, Rank)> = self
+            .ranked
+            .iter()
+            .map(|r| (r.item.id.clone(), r.rank.clone()))
+            .collect();
+        if now == self.sent {
+            return;
+        }
+        self.last_sent = Some(Instant::now());
+        self.sent = now;
+        (self.emit)(Snapshot {
+            items: self.ranked.iter().map(|r| r.item.clone()).collect(),
+            ranks: self.ranked.iter().map(|r| r.rank.clone()).collect(),
+        });
+    }
 }
 
 impl Engine {
@@ -155,7 +251,11 @@ impl Engine {
         let mut ranked: Vec<Ranked> = offered
             .into_iter()
             .filter_map(|c| {
-                let rating = scorer.rate_candidate(&c)?;
+                let rating = if c.pinned {
+                    Rating::NONE
+                } else {
+                    scorer.rate_candidate(&c)?
+                };
                 let used = use_points(self.registry.usage.count(&c.item.id));
                 let rank = Rank::new(c.group, rating, c.depth, used, 0);
                 Some(Ranked::new(c, rank))
@@ -165,17 +265,23 @@ impl Engine {
         ranked
     }
 
-    /// Ask every provider that serves `domain` in turn, streaming batches
-    /// through `emit`. Each batch is rated and ordered by the core (see
-    /// [`rank`](crate::rank)). With a `scope` (an item id), only providers serving
-    /// that item's domain are asked, and the scope's parent is reported.
-    pub fn query(
+    /// Ask every provider that serves `domain` in turn and keep one merged,
+    /// ranked list (see [`rank`](crate::rank)). Each time the list has changed
+    /// and it is time (see [`FIRST_SNAPSHOT`] and [`SNAPSHOT_EVERY`]), `emit`
+    /// gets the *whole* list, which replaces the one before; when every provider
+    /// has answered, a last snapshot goes out if the list changed since the
+    /// previous one. With a `scope` (an item id), only providers serving that
+    /// item's domain are asked, and the scope's parent is reported.
+    ///
+    /// A query with a `scope` or a `domain` counts as scoped: explicit groups
+    /// order its results. A plain search ignores them.
+    pub fn query_ranked(
         &self,
         text: &str,
         domain: Option<&str>,
         scope: Option<&str>,
         cancel: &Cancel,
-        emit: &mut dyn FnMut(Vec<Item>),
+        emit: &(dyn Fn(Snapshot) + Sync),
     ) -> QueryOutcome {
         let mut domain = domain.map(String::from);
         let mut parent = None;
@@ -227,31 +333,70 @@ impl Engine {
             scope: scope.map(Into::into),
         };
         let mut partial = false;
+        let scoped = query.scope.is_some() || query.domain.is_some();
         let mut scorer = Scorer::new(&query.text);
-        for provider in &self.registry.providers {
-            if cancel.is_cancelled() {
-                break;
-            }
-            if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
-                continue;
-            }
-            let mut decorated = |offered: Vec<Candidate>| {
-                let mut ranked = self.rank(&mut scorer, offered, query.scope.is_some());
-                for r in &mut ranked {
-                    self.decorate_or_note(&mut r.item);
+        let list = std::sync::Mutex::new(Merged::new(emit));
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            // A slow provider must not keep what the others found waiting: this
+            // thread sends the list when it is due, whether or not a batch arrived.
+            threads.spawn(|| {
+                while !finished.load(std::sync::atomic::Ordering::Relaxed) && !cancel.is_cancelled()
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                    list.lock().unwrap_or_else(|e| e.into_inner()).send_if_due();
                 }
-                emit(ranked.into_iter().map(|r| r.item).collect());
-            };
-            let mut sink = Sink::new(&mut decorated);
-            provider.query(&query, cancel, &mut sink);
-            partial |= sink.is_partial();
+            });
+            for provider in &self.registry.providers {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
+                    continue;
+                }
+                let mut take = |offered: Vec<Candidate>| {
+                    let ranked = self.rank(&mut scorer, offered, scoped);
+                    let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+                    list.merge(ranked, scoped, |item| self.decorate_or_note(item));
+                    list.send_if_due();
+                };
+                let mut sink = Sink::new(&mut take);
+                provider.query(&query, cancel, &mut sink);
+                partial |= sink.is_partial();
+            }
+            finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let mut list = list.into_inner().unwrap_or_else(|e| e.into_inner());
+        if !cancel.is_cancelled() {
+            list.send_now();
         }
         QueryOutcome {
-            partial,
+            partial: partial || list.cut,
             parent,
             scope: scope_ref,
             error: None,
         }
+    }
+
+    /// [`query_ranked`](Self::query_ranked), collected: the final list, sent
+    /// once, as items only.
+    pub fn query(
+        &self,
+        text: &str,
+        domain: Option<&str>,
+        scope: Option<&str>,
+        cancel: &Cancel,
+        emit: &mut dyn FnMut(Vec<Item>),
+    ) -> QueryOutcome {
+        let last = std::sync::Mutex::new(Vec::new());
+        let outcome = self.query_ranked(text, domain, scope, cancel, &|s| {
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = s.items;
+        });
+        let last = last.into_inner().unwrap_or_else(|e| e.into_inner());
+        if !last.is_empty() {
+            emit(last);
+        }
+        outcome
     }
 
     /// If `text` starts with a bound prefix: the rest (one separating space

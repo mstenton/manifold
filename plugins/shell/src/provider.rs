@@ -115,11 +115,9 @@ impl Commands {
     /// The page for a run: its status, a note if output was dropped or hidden
     /// or never kept, then one row per line, in order.
     /// The page for a run, in output order. The status and note rows are part
-    /// of the page whatever is typed, so they carry the query as a name of
-    /// their own (an always-matching layout row) while the output lines carry
-    /// only their text.
-    fn page(&self, run: &Run, query: &str) -> Vec<Candidate> {
-        let pinned = |item: Item, group: u32| Candidate::new(item).alias(query).group(group);
+    /// of the page whatever is typed (pinned); the output lines match.
+    fn page(&self, run: &Run) -> Vec<Candidate> {
+        let pinned = |item: Item, group: u32| Candidate::new(item).pinned().group(group);
         let mut rows = vec![pinned(
             row(
                 run,
@@ -180,7 +178,7 @@ impl Commands {
     /// The output page for `scope`: waits for the run to end (so the page
     /// comes back whole), stopping early if the query is cancelled. A run
     /// whose output was not captured is shown at once.
-    fn output_page(&self, scope: &str, text: &str, cancel: &Cancel, sink: &mut Sink) {
+    fn output_page(&self, scope: &str, cancel: &Cancel, sink: &mut Sink) {
         let capture = self.store.capture(scope);
         let mut ended_at: Option<Instant> = None;
         let run = loop {
@@ -203,7 +201,7 @@ impl Commands {
             }
             std::thread::sleep(Duration::from_millis(30));
         };
-        sink.offer(self.page(&run, text.trim()));
+        sink.offer(self.page(&run));
     }
 }
 
@@ -224,7 +222,7 @@ impl Provider for Commands {
             .as_deref()
             .filter(|s| self.store.get(s).is_some())
         {
-            return self.output_page(scope, &query.text, cancel, sink);
+            return self.output_page(scope, cancel, sink);
         }
         let in_prompt = query.scope.as_deref() == Some(cmd::PROMPT_ID);
         let listing = query.scope.is_none() && query.domain.as_deref() == Some(cmd::DOMAIN);
@@ -284,7 +282,7 @@ impl Provider for Commands {
         if let Some((run_id, _)) = id.split_once('#') {
             let run = self.store.get(run_id)?;
             return self
-                .page(&run, "")
+                .page(&run)
                 .into_iter()
                 .map(|c| c.item)
                 .find(|i| i.id == id);

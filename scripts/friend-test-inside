@@ -185,14 +185,27 @@ ok "a closed pipe is quiet and the daemon survives"
 # the next command starts a fresh one.
 pid=$(manifold status --json | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')
 [ -n "$pid" ] || fail "could not find the daemon's pid"
+t0=$(date +%s.%N)
 kill -TERM "$pid"
 # (In a container nothing reaps orphans, so an exited daemon can stay a zombie:
 # that counts as exited.)
 running() { [ -r "/proc/$1/stat" ] && ! grep -q ') Z ' "/proc/$1/stat"; }
-for _ in $(seq 40); do running "$pid" || break; sleep 0.25; done
-running "$pid" && fail "the daemon did not exit on SIGTERM"
+for _ in $(seq 400); do running "$pid" || break; sleep 0.025; done
+took=$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.2f", b - a }')
+if running "$pid"; then
+    # Say what it was doing, so a failure names its cause.
+    {
+        echo "daemon $pid after 10 s:"
+        grep -E '^(State|Threads)' "/proc/$pid/status" || true
+        for t in /proc/$pid/task/*; do
+            printf '  thread %s: %s, waiting in %s\n' "${t##*/}" "$(cut -d' ' -f3 "$t/stat" 2>/dev/null)" "$(cat "$t/wchan" 2>/dev/null)"
+        done
+        ps -o pid,ppid,stat,wchan:20,args --ppid "$pid" 2>/dev/null || true
+    } >&2
+    fail "the daemon did not exit on SIGTERM within 10 s"
+fi
 [ ! -e "$XDG_RUNTIME_DIR/manifold/manifold.sock" ] || fail "the daemon left its socket behind"
 manifold status >/dev/null || fail "no fresh daemon after SIGTERM"
-ok "SIGTERM shuts the daemon down cleanly and the next command starts a new one"
+ok "SIGTERM shuts the daemon down cleanly (in ${took} s) and the next command starts a new one"
 
 echo "FRIEND TEST PASSED on: $distro"

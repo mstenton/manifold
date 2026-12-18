@@ -8,7 +8,7 @@
 
 use crate::engine::Engine;
 use crate::plugin::{Cancel, Outcome, Registry};
-use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, StatusInfo};
+use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, StatusInfo, WireRank};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -260,6 +260,7 @@ fn handle_request(
             text,
             domain,
             scope,
+            explain,
         } => {
             if generation <= state.latest_gen {
                 return writer.send(&error(
@@ -280,6 +281,7 @@ fn handle_request(
                     text: &text,
                     domain: domain.as_deref(),
                     scope: scope.as_deref(),
+                    explain,
                 };
                 run_query(&shared, &writer, generation, &target, &cancel);
             });
@@ -371,6 +373,7 @@ struct QueryTarget<'a> {
     text: &'a str,
     domain: Option<&'a str>,
     scope: Option<&'a str>,
+    explain: bool,
 }
 
 /// The daemon's version, as `doctor` shows it. Clients and the daemon are the
@@ -430,7 +433,8 @@ fn run_query(
                 if timeout.timed_out() {
                     writer.send(&Response::Results {
                         generation,
-                        items: Vec::new(),
+                        items: None,
+                        ranks: Vec::new(),
                         partial: false,
                         done: false,
                         parent: None,
@@ -439,16 +443,21 @@ fn run_query(
                 }
             }
         });
-        let outcome = shared.engine().query(
+        let outcome = shared.engine().query_ranked(
             target.text,
             target.domain,
             target.scope,
             cancel,
-            &mut |items| {
+            &|snapshot| {
                 if !cancel.is_cancelled() {
                     writer.send(&Response::Results {
                         generation,
-                        items,
+                        items: Some(snapshot.items),
+                        ranks: snapshot
+                            .ranks
+                            .iter()
+                            .map(|r| WireRank::from_rank(r, target.explain))
+                            .collect(),
                         partial: false,
                         done: false,
                         parent: None,
@@ -466,7 +475,8 @@ fn run_query(
             } else {
                 writer.send(&Response::Results {
                     generation,
-                    items: Vec::new(),
+                    items: None,
+                    ranks: Vec::new(),
                     partial: outcome.partial,
                     done: true,
                     parent: outcome.parent,

@@ -33,6 +33,10 @@ pub struct Candidate {
     /// An explicit section number. In a scoped query lower groups come first
     /// and ranking happens inside each group; in a plain query it is ignored.
     pub group: u32,
+    /// Part of a layout, kept whatever the query (an output page's status
+    /// row): it is never dropped for not matching, and ranks as if nothing
+    /// was typed.
+    pub pinned: bool,
     /// When it was last used or happened, as any number that grows with time:
     /// breaks ties, newest first.
     pub when: Option<u64>,
@@ -48,6 +52,7 @@ impl Candidate {
             context: None,
             depth: 0,
             group: 0,
+            pinned: false,
             when: None,
         }
     }
@@ -74,6 +79,11 @@ impl Candidate {
 
     pub fn group(mut self, group: u32) -> Self {
         self.group = group;
+        self
+    }
+
+    pub fn pinned(mut self) -> Self {
+        self.pinned = true;
         self
     }
 
@@ -412,7 +422,11 @@ pub struct Rank {
     /// `quality + use - depth cost + domain weight`; compared only between
     /// results of the same class.
     pub score: i32,
-    pub parts: Vec<Part>,
+    quality: i32,
+    used: i32,
+    depth: u32,
+    depth_cost: i32,
+    weight: i32,
 }
 
 /// The most use can add to a score.
@@ -422,6 +436,7 @@ pub const MAX_USE: i32 = 60;
 pub fn use_points(n: u64) -> i32 {
     ((12.0 * (1.0 + n as f64).ln()).round() as i32).min(MAX_USE)
 }
+
 /// What each level below the first costs, and the most it can cost.
 const DEPTH_STEP: i32 = 4;
 const DEPTH_MAX: i32 = 40;
@@ -432,35 +447,44 @@ impl Rank {
         let depth_cost = (DEPTH_STEP * depth.saturating_sub(1) as i32).min(DEPTH_MAX);
         let quality = rating.quality as i32;
         let used = used.clamp(0, MAX_USE);
+        Rank {
+            group,
+            class: rating.class,
+            score: quality + used - depth_cost + weight,
+            quality,
+            used,
+            depth,
+            depth_cost,
+            weight,
+        }
+    }
+
+    /// The parts of the score, for `--explain`. They add up to `score`.
+    pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();
-        if rating.class != Class::NONE {
+        if self.class != Class::NONE {
             parts.push(Part {
                 what: "quality",
-                points: quality,
+                points: self.quality,
                 note: "how much of the matched text the query covers".into(),
             });
         }
         parts.push(Part {
             what: "use",
-            points: used,
+            points: self.used,
             note: "how much and how recently it was used".into(),
         });
         parts.push(Part {
             what: "depth",
-            points: -depth_cost,
-            note: format!("{depth} level(s) below its root"),
+            points: -self.depth_cost,
+            note: format!("{} level(s) below its root", self.depth),
         });
         parts.push(Part {
             what: "domain weight",
-            points: weight,
+            points: self.weight,
             note: "set in init.lua (0 by default)".into(),
         });
-        Rank {
-            group,
-            class: rating.class,
-            score: quality + used - depth_cost + weight,
-            parts,
-        }
+        parts
     }
 }
 
@@ -745,7 +769,7 @@ mod tests {
         };
         let rank = Rank::new(0, r, 3, 500, 5);
         assert_eq!(rank.score, 57 + MAX_USE - 8 + 5);
-        let sum: i32 = rank.parts.iter().map(|p| p.points).sum();
+        let sum: i32 = rank.parts().iter().map(|p| p.points).sum();
         assert_eq!(sum, rank.score);
     }
 }

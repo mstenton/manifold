@@ -10,7 +10,7 @@ use crate::model::{Context, Item};
 use serde::{Deserialize, Serialize};
 
 /// Protocol name and stability marker, exchanged in every hello.
-pub const PROTOCOL: &str = "0-unstable";
+pub const PROTOCOL: &str = "0-unstable.2";
 
 /// Sent by both sides first. The daemon fills in `pid`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,9 @@ pub enum Request {
         /// Look inside the item with this id (a folder).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
+        /// Also say how each score was made up (`parts` in each rank).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        explain: bool,
     },
     /// `action` defaults to the item's first action.
     Act {
@@ -73,13 +76,21 @@ pub enum Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Hello(Hello),
-    /// A batch of results. `done` ends the generation; the final message has
-    /// no items and says whether results were `partial` (more existed, the
-    /// search was cut short).
+    /// The results of a query. `items`, when present, is the *whole* ranked
+    /// list, best first, and replaces whatever the client held for this
+    /// generation: a client shows it as sent and never sorts or merges. `ranks`
+    /// runs in parallel with `items` (same length). A message without `items`
+    /// (a heartbeat, or the end of a query whose list did not change since the
+    /// last snapshot) leaves the list as it is. `done` ends the generation and
+    /// says whether results were `partial` (more existed, the search was cut
+    /// short).
     Results {
         #[serde(rename = "gen")]
         generation: u64,
-        items: Vec<Item>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<Item>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ranks: Vec<WireRank>,
         partial: bool,
         done: bool,
         /// On the final message of a scoped query: the scope's parent.
@@ -117,6 +128,51 @@ pub enum Response {
         generation: Option<u64>,
         message: String,
     },
+}
+
+/// Where one result stands, as sent with a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireRank {
+    /// Explicit section number; counts only for a scoped query.
+    pub group: u32,
+    /// How the query matched, 1 (the name is the query) and up; 0 when
+    /// nothing was typed. Compared before the score.
+    pub class: u8,
+    /// Compared between results of the same class.
+    pub score: i32,
+    /// What the score is made of; only when the query asked to `explain`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<WirePart>,
+}
+
+/// One part of a score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePart {
+    pub what: String,
+    pub points: i32,
+    pub note: String,
+}
+
+impl WireRank {
+    pub fn from_rank(rank: &crate::rank::Rank, explain: bool) -> Self {
+        WireRank {
+            group: rank.group,
+            class: rank.class.0,
+            score: rank.score,
+            parts: if explain {
+                rank.parts()
+                    .into_iter()
+                    .map(|p| WirePart {
+                        what: p.what.into(),
+                        points: p.points,
+                        note: p.note,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
 }
 
 /// The id and label of the item a query was scoped to.
@@ -199,7 +255,8 @@ mod tests {
                 generation: 7,
                 text: "fire".into(),
                 domain: None,
-                scope: None
+                scope: None,
+                explain: false,
             }
         );
         let a: Request = serde_json::from_str(r#"{"type":"act","id":3,"item":"x"}"#).unwrap();

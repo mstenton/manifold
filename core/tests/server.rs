@@ -161,7 +161,7 @@ fn a_newer_query_cancels_the_older_one() {
                 done,
                 ..
             } => {
-                seen.push((generation, items.len()));
+                seen.push((generation, items.map_or(0, |i| i.len())));
                 if generation == fast && done {
                     break;
                 }
@@ -186,6 +186,7 @@ fn old_generations_are_refused() {
             text: text.into(),
             domain: None,
             scope: None,
+            explain: false,
         })
         .unwrap();
     }
@@ -221,7 +222,7 @@ fn clients_do_not_affect_each_other() {
         } = a.recv().unwrap()
             && generation == a_gen
         {
-            got_item |= !items.is_empty();
+            got_item |= items.is_some_and(|i| !i.is_empty());
             if done {
                 break;
             }
@@ -516,4 +517,38 @@ fn entering_a_folder_says_where_to_browse_and_does_not_count_as_use() {
         .collect::<Vec<_>>();
     assert_eq!(before, after);
     assert_eq!(before, ["f", "sub"]);
+}
+
+#[test]
+fn a_results_message_carries_the_whole_list_with_ranks_and_the_end_adds_none() {
+    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)).unwrap());
+    let mut c = client(&socket);
+    c.set_explain(true);
+    let generation = c.start_query("fast").unwrap();
+    let (mut lists, mut ended) = (0, false);
+    while !ended {
+        if let Response::Results {
+            generation: g,
+            items,
+            ranks,
+            done,
+            ..
+        } = c.recv().unwrap()
+            && g == generation
+        {
+            match items {
+                Some(items) => {
+                    lists += 1;
+                    assert_eq!(items.len(), ranks.len(), "ranks run with the items");
+                    assert!(!ranks[0].parts.is_empty(), "explain asked for the parts");
+                }
+                None => assert!(ranks.is_empty()),
+            }
+            if done {
+                // One list came before the end; the end itself carries none.
+                assert_eq!(lists, 1);
+                ended = true;
+            }
+        }
+    }
 }

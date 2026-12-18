@@ -29,7 +29,8 @@ pub fn display(path: &Path, home: Option<&Path>) -> String {
 
 /// What is directly inside `dir`, for the core to match against `text`.
 /// Hidden entries are left out unless the text starts with a dot. With no
-/// text, folders are group 0 and files group 1, so inside an entered folder
+/// text, folders are group 1 and files group 2 (group 0 is left for what a
+/// user declared, which lists first), so inside an entered folder
 /// folders come first (the core ignores groups when nothing is scoped).
 pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) -> Vec<Candidate> {
     let Ok(read) = std::fs::read_dir(dir) else {
@@ -56,7 +57,11 @@ pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) ->
             continue;
         }
         if let Some(item) = item_for(&path, is_dir, home) {
-            let group = u32::from(text.trim().is_empty() && !is_dir);
+            let group = if text.trim().is_empty() {
+                1 + u32::from(!is_dir)
+            } else {
+                0
+            };
             out.push(Candidate::new(item).group(group));
         }
     }

@@ -9,15 +9,14 @@ Steam => app:Steam
 .config => folder:.config@~
 org => folder:org@~
 emacs => app:Emacs | folder:emacs@~/.config
-# Still pending: the app and the folders come in separate batches until M3 merges them.
-pending: hypr => folder:hypr@~/.config
+hypr => folder:hypr@~/.config
 qute => app:qutebrowser
 #
 # --- Rules in conflict
 # An app and a folder with the same name: the shallower, the app.
 kitty => app:Kitty | folder:kitty@~/.config
 # Exact folders (shallower first) beat a prefix match in another domain.
-pending: hypr => folder:hypr@~/.config | folder:hypr@~/Projects/dotfiles/.config | app:Hyprland
+hypr => folder:hypr@~/.config | folder:hypr@~/Projects/dotfiles/.config | app:Hyprland
 # Half typed: an app and a file with the same start.
 firef => app:Firefox | file:firefox-notes.txt@~/Documents
 # An alias (the generic name) beats a name that merely contains the word.

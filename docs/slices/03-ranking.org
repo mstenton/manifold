@@ -245,7 +245,7 @@ container friend test (Arch, Debian) is run at the end (M5).
   the cross-domain fixture cases pass, a client never sorts (a test feeds a scrambled
   list and expects it shown as sent), and a slow provider does not make the list jump
   (a test with a delayed provider counts snapshots).
-- *M4: frecency and use.* Usage v2 with decay and migration, =counts_as_use=, the
+- *M4: frecency and use.* (Marcus, M3: with an empty query the list is ordered by use, then recency, and alphabetical only breaks ties, so the root listing shows what you use most. This falls out of the order: no query means class 0 for everything, so score decides, and score is use minus depth. Frecency feeds that; a test pins it.) Usage v2 with decay and migration, =counts_as_use=, the
   =show= fix, the private-command exclusion kept. Works when old files load, a run
   shown counts, an invocation's =stop= does not, decayed use stops outranking
   recent use (a test with injected time), and a file written by 0.2.1 migrates.
@@ -373,6 +373,72 @@ None.
 - The =friend-test local= failed once on "the daemon did not exit on SIGTERM"
   right after the heavy test run, and passed on three reruns. I think it was
   machine load; I have not changed any daemon shutdown code. I will watch it.
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* M3: one merged list, on the wire, in the clients (built)
+** Decisions from you, applied
+- =Candidate::pinned()= added (the status and note rows of an output page).
+  The alias trick is gone from the shell provider.
+- A query with a =domain= counts as scoped, like one with a scope: =list
+  commands= puts running first again, =list files= puts folders first. A plain
+  =search= still ignores groups. Declared Lua items are group 0, so they list
+  before the folders (group 1) and files (group 2) of a folder listing.
+- M4 covers "empty query, ordered by use" (see M4 above).
+
+** What was built
+- *Engine:* =Engine::query_ranked= keeps one merged list (rated, ordered,
+  decorated once per id) and hands out snapshots: whole list, parallel ranks.
+  A ticker thread sends the first one 60 ms in even if a slow provider has not
+  answered (=FIRST_SNAPSHOT=), then at most every 100 ms (=SNAPSHOT_EVERY=); a
+  last one goes out when every provider is done. A snapshot equal to the last
+  one sent (ids and ranks) is not sent. =Engine::query= (collected, final list
+  only) stays for tests and the Lua helper.
+- *Wire* (=PROTOCOL= is now =0-unstable.2=, so an old daemon or client is seen as
+  a different build and replaced): =query= gains =explain=; =results.items= is
+  optional: present means "this is the whole list, replace yours", absent (a
+  heartbeat, or the end of a query whose list did not change) means "keep what
+  you have". =ranks= runs in parallel (=group=, =class=, =score=, and =parts= only
+  when asked). The client checks the lengths match.
+- *CLI:* =search --explain= prints a line under each result ("class 3: the name
+  starts with the query; score 83 = quality +56, use +12, depth +0, domain
+  weight +0"); =--json= puts a =rank= object on each item (no top-level =ranks=)
+  and prints items in the order the daemon sent.
+- *rofi:* takes snapshots as sent (no sorting), rows carry the item *id* in
+  =data= (=item:<id>=; =action:<n>=, =up=, =back= for the others) so a click
+  acts on the item the user saw even if the list moved, and an id that is gone
+  does nothing. A dim type tag ("app", "folder · ~/Projects") follows each row
+  of a merged search; inside a folder or an output page, where kinds do not
+  mix, only the detail is shown. No headings.
+- *Cap:* the merged list keeps 5000 results (a run's output page may have 2000
+  lines); beyond that it is cut and the query is =partial=.
+
+** Tests
+- =core/tests/merging.rs=: two domains are one list ordered by match, not by
+  provider; a slow provider gives two snapshots (an early list and the settled
+  one), never one per batch; an empty late answer sends nothing; groups order a
+  domain listing but not a plain search; a pinned row stays.
+- =core/tests/server.rs=: the wire message carries items, ranks of the same
+  length, parts when asked, and the closing message carries none.
+- rofi unit tests: a scrambled list is shown exactly as sent; a row acts by id
+  after the list moved; an id that is gone is ignored; type tags.
+- Fixture: =hypr= (both cases) now passes, so *every case in =queries= is green
+  with no =pending:= left*. =manifold search --explain= has a test in the
+  fixture (plain and JSON).
+
+** The SIGTERM check in the friend test (your request)
+The one failure waited the full 10 s (40 x 0.25 s) for the daemon to exit.
+I measured shutdown 40 times: 20 straight after a full test run, and 20 while
+three full test runs ran at the same time. It took 0.00 to 0.03 s every time. I
+could *not* reproduce the slow case, so I do not have a cause, and I have not
+changed any shutdown code. What I did instead: the check now polls every 25 ms,
+prints how long shutdown took in the success line, and on a timeout prints the
+daemon's state, its threads and what each waits in, and its children, so a
+recurrence names its cause. The paths that can wait are bounded: the daemon
+asks itself over its socket (20 tries, 100 ms apart, then exits), then stops
+runs that show output (up to =GRACE=). Treat this as *open* until it either
+recurs with that output or 20 more clean runs happen before the release.
 
 ** Proposed changes to FOUNDATION.org
 None.

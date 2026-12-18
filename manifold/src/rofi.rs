@@ -22,7 +22,9 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 
 /// How rofi reports an event to us. `data` is the `data` of the row it is
-/// about; we set that to the row's index, so we never depend on label text.
+/// about; we set that to a key naming what the row is (an item's *id*, an
+/// action's number), so we never depend on label text or on where a row is
+/// in a list that may have changed since the user looked at it.
 const EVENT_FORMAT: &str =
     r#"{"name":"{{name_escaped}}","value":"{{value_escaped}}","data":"{{data_escaped}}"}"#;
 const PROMPT: &str = "manifold";
@@ -32,19 +34,19 @@ const PROMPT: &str = "manifold";
 pub enum Event {
     /// The text in the entry box changed.
     Input(String),
-    /// Enter on a row (`None` if rofi didn't say which).
-    Select(Option<usize>),
+    /// Enter on a row, by its key (`None` if rofi didn't say which).
+    Select(Option<String>),
     /// The highlighted row changed.
-    Active(usize),
+    Active(String),
     /// A custom key (`kb-custom-N`) was pressed, with the row it applies to.
-    Key(u32, Option<usize>),
+    Key(u32, Option<String>),
 }
 
 /// Read one line of rofi's event JSON. Unknown events are ignored.
 pub fn parse_event(line: &str) -> Option<Event> {
     let v: Value = serde_json::from_str(line).ok()?;
     let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let row = text("data").parse::<usize>().ok();
+    let row = Some(text("data")).filter(|d| !d.is_empty());
     match text("name").as_str() {
         "input change" => Some(Event::Input(text("value"))),
         "select entry" => Some(Event::Select(row)),
@@ -65,7 +67,7 @@ pub enum Out {
 /// What a row does when chosen.
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
-    /// An item: Enter runs its default action.
+    /// An item (by position in the current list): Enter runs its default action.
     Item(usize),
     /// ".." in a folder: look in this item (or go back to search).
     Up(Option<String>),
@@ -98,8 +100,10 @@ pub struct Frontend {
     finished: bool,
     partial: bool,
     parent: Option<String>,
-    rows: Vec<Row>,
-    active: Option<usize>,
+    /// The rows of the page last sent, each under the key rofi echoes back.
+    rows: Vec<(String, Row)>,
+    /// The key of the highlighted row.
+    active: Option<String>,
     message: Option<String>,
     /// What the last finished query was scoped to (a prefix or a folder), as
     /// the daemon named it: the prompt says it, so you can tell where you are.
@@ -161,6 +165,7 @@ impl Frontend {
             text: self.text.clone(),
             domain: None,
             scope,
+            explain: false,
         })
     }
 
@@ -232,8 +237,14 @@ impl Frontend {
     }
 
     /// The row an event is about: the one rofi named, else the highlighted one.
-    fn row(&self, named: Option<usize>) -> Option<Row> {
-        self.rows.get(named.or(self.active)?).cloned()
+    /// A key that is not on the page any more (the list changed under the
+    /// user's finger) names nothing, and nothing happens.
+    fn row(&self, named: Option<String>) -> Option<Row> {
+        let key = named.or_else(|| self.active.clone())?;
+        self.rows
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, row)| row.clone())
     }
 
     /// The entry box is being emptied for a new page: remember what it held
@@ -303,12 +314,16 @@ impl Frontend {
                 done,
                 parent,
                 scope,
+                ..
             } if generation == self.generation => {
-                if self.waiting && (!items.is_empty() || done) {
+                if self.waiting && (items.is_some() || done) {
                     self.items.clear();
                     self.waiting = false;
                 }
-                self.items.extend(items);
+                // A snapshot is the whole list in its order: shown as sent.
+                if let Some(list) = items {
+                    self.items = list;
+                }
                 if done {
                     self.finished = true;
                     self.partial = partial;
@@ -375,24 +390,32 @@ impl Frontend {
         };
         match &self.view {
             View::Actions { item, .. } => {
-                lines.push(line("← back", None, self.rows.len()));
-                self.rows.push(Row::Back);
+                lines.push(line("← back", None, "back"));
+                self.rows.push(("back".into(), Row::Back));
                 for (n, action) in item.actions.iter().enumerate() {
-                    lines.push(line(&action.label, None, self.rows.len()));
-                    self.rows.push(Row::Action(n));
+                    let key = format!("action:{n}");
+                    lines.push(line(&action.label, None, &key));
+                    self.rows.push((key, Row::Action(n)));
                 }
             }
             view => {
                 for (n, item) in self.items.iter().enumerate() {
-                    lines.push(line(&item.label, item.detail.as_deref(), self.rows.len()));
-                    self.rows.push(Row::Item(n));
+                    let key = format!("item:{}", item.id);
+                    // Only a merged search mixes kinds, so only it names them;
+                    // inside a folder or an output page they would be noise.
+                    let tag = match view {
+                        View::Search => tagged(item),
+                        _ => item.detail.clone().unwrap_or_default(),
+                    };
+                    lines.push(line(&item.label, Some(&tag), &key));
+                    self.rows.push((key, Row::Item(n)));
                 }
                 // The way up is only known when the query has finished.
                 if matches!(view, View::Inside(_)) && self.finished {
                     let up = self.parent.clone();
                     let label = if up.is_some() { ".." } else { "← search" };
-                    lines.push(line(label, None, self.rows.len()));
-                    self.rows.push(Row::Up(up));
+                    lines.push(line(label, None, "up"));
+                    self.rows.push(("up".into(), Row::Up(up)));
                 }
                 if note.is_none() && self.partial {
                     note = Some("more results may still be coming".into());
@@ -415,8 +438,18 @@ impl Frontend {
     }
 }
 
-/// One row. `data` is its index, which events echo back to us.
-fn line(label: &str, detail: Option<&str>, index: usize) -> Value {
+/// What follows an item's label: its type, dim, then its detail ("folder ·
+/// ~/Projects"). The list is one merged ranking, so the type is how you tell
+/// an app from a folder of the same name.
+fn tagged(item: &Item) -> String {
+    match item.detail.as_deref().filter(|d| !d.is_empty()) {
+        Some(detail) => format!("{} · {detail}", item.kind),
+        None => item.kind.clone(),
+    }
+}
+
+/// One row. `key` is what events echo back to us (see [`Event`]).
+fn line(label: &str, detail: Option<&str>, key: &str) -> Value {
     let mut text = escape(label);
     if let Some(detail) = detail.filter(|d| !d.is_empty()) {
         text.push_str(&format!(
@@ -424,7 +457,7 @@ fn line(label: &str, detail: Option<&str>, index: usize) -> Value {
             escape(detail)
         ));
     }
-    json!({"text": text, "markup": true, "data": index.to_string()})
+    json!({"text": text, "markup": true, "data": key})
 }
 
 /// Escape text for Pango markup, which rofi uses for rows and messages.
@@ -540,15 +573,34 @@ mod tests {
         item
     }
 
+    /// The closing message of a query whose list did not change.
+    fn end(generation: u64, parent: Option<&str>) -> Response {
+        Response::Results {
+            generation,
+            items: None,
+            ranks: Vec::new(),
+            partial: false,
+            done: true,
+            parent: parent.map(Into::into),
+            scope: None,
+        }
+    }
+
     fn results(generation: u64, items: Vec<Item>, done: bool, parent: Option<&str>) -> Response {
         Response::Results {
             generation,
-            items,
+            items: Some(items),
+            ranks: Vec::new(),
             partial: false,
             done,
             parent: parent.map(Into::into),
             scope: None,
         }
+    }
+
+    /// The key rofi would echo for the row at `n` on the page last sent.
+    fn key(f: &Frontend, n: usize) -> String {
+        f.rows[n].0.clone()
     }
 
     fn page(outs: &[Out]) -> &Value {
@@ -592,7 +644,20 @@ mod tests {
             .unwrap()
             .iter()
             .map(|l| l["text"].as_str().unwrap().to_string())
+            .map(|t| match t.split_once("  <span") {
+                // The dim tag after the label (type and detail) is checked
+                // by its own tests; most tests care about the labels.
+                Some((label, _)) => label.to_string(),
+                None => t,
+            })
             .collect()
+    }
+
+    fn tag(page: &Value, row: usize) -> String {
+        let t = page["lines"][row]["text"].as_str().unwrap();
+        t.split_once("size=\"small\">")
+            .map(|(_, rest)| rest.trim_end_matches("</span>").to_string())
+            .unwrap_or_default()
     }
 
     /// A frontend that has shown two apps.
@@ -618,20 +683,20 @@ mod tests {
             Some(Event::Input("hy\"pr".into()))
         );
         assert_eq!(
-            parse_event(&line("select entry", "x", "3")),
-            Some(Event::Select(Some(3)))
+            parse_event(&line("select entry", "x", "item:a.desktop")),
+            Some(Event::Select(Some("item:a.desktop".into())))
         );
         assert_eq!(
             parse_event(&line("select entry", "x", "")),
             Some(Event::Select(None))
         );
         assert_eq!(
-            parse_event(&line("active entry", "x", "2")),
-            Some(Event::Active(2))
+            parse_event(&line("active entry", "x", "up")),
+            Some(Event::Active("up".into()))
         );
         assert_eq!(
-            parse_event(&line("custom key", "1", "4")),
-            Some(Event::Key(1, Some(4)))
+            parse_event(&line("custom key", "1", "action:4")),
+            Some(Event::Key(1, Some("action:4".into())))
         );
         assert_eq!(parse_event(&line("delete entry", "", "")), None);
         assert_eq!(parse_event("not json"), None);
@@ -647,19 +712,18 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_label_and_detail_escaped_with_their_index_as_data() {
+    fn rows_show_label_type_and_detail_escaped_with_the_item_id_as_data() {
         let mut f = Frontend::new();
         f.start();
         let mut tricky = item("t", "R&D <b> \"x\"");
         tricky.detail = Some("~/a&b".into());
         let outs = f.daemon(results(1, vec![tricky, item("b", "Beta")], true, None));
         let p = page(&outs);
-        assert_eq!(
-            texts(p)[0],
-            "R&amp;D &lt;b&gt; &quot;x&quot;  <span alpha=\"55%\" size=\"small\">~/a&amp;b</span>"
-        );
+        assert_eq!(texts(p)[0], "R&amp;D &lt;b&gt; &quot;x&quot;");
+        assert_eq!(tag(p, 0), "app · ~/a&amp;b", "the type, then the detail");
+        assert_eq!(tag(p, 1), "app", "no detail: just the type");
         assert_eq!(texts(p)[1], "Beta");
-        assert_eq!(p["lines"][1]["data"], "1");
+        assert_eq!(p["lines"][1]["data"], "item:b");
         assert_eq!(p["lines"][0]["markup"], true);
     }
 
@@ -688,16 +752,24 @@ mod tests {
     }
 
     #[test]
-    fn batches_add_to_the_page_as_they_arrive_and_partial_is_said() {
+    fn a_snapshot_replaces_the_page_as_sent_and_partial_is_said() {
         let mut f = Frontend::new();
         f.start();
         let outs = f.daemon(results(1, vec![item("a", "Alpha")], false, None));
         assert_eq!(texts(page(&outs)), ["Alpha"]);
-        let outs = f.daemon(results(1, vec![item("f", "File")], false, None));
-        assert_eq!(texts(page(&outs)), ["Alpha", "File"]);
+        // The next snapshot is the whole list, in the daemon's order: shown as
+        // it came, even when that is not alphabetical.
+        let outs = f.daemon(results(
+            1,
+            vec![item("z", "Zed"), item("f", "File"), item("a", "Alpha")],
+            false,
+            None,
+        ));
+        assert_eq!(texts(page(&outs)), ["Zed", "File", "Alpha"]);
         let outs = f.daemon(Response::Results {
             generation: 1,
-            items: vec![],
+            items: None,
+            ranks: Vec::new(),
             partial: true,
             done: true,
             parent: None,
@@ -711,10 +783,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_row_acts_on_the_item_the_user_saw_even_if_the_list_moved() {
+        let mut f = Frontend::new();
+        f.start();
+        f.daemon(results(
+            1,
+            vec![item("a", "Alpha"), item("b", "Beta")],
+            false,
+            None,
+        ));
+        let seen = key(&f, 1); // the user is looking at Beta
+        // A new snapshot puts Beta first and drops Alpha.
+        f.daemon(results(
+            1,
+            vec![item("b", "Beta"), item("c", "Gamma")],
+            false,
+            None,
+        ));
+        let (_, id, _) = act(&f.event(Event::Select(Some(seen))));
+        assert_eq!(id, "b", "by id, not by position");
+        // An id that is no longer listed is ignored.
+        assert!(f.event(Event::Select(Some("item:a".into()))).is_empty());
+    }
+
     fn scoped(generation: u64, label: Option<&str>) -> Response {
         Response::Results {
             generation,
-            items: vec![],
+            items: None,
+            ranks: Vec::new(),
             partial: false,
             done: true,
             parent: None,
@@ -750,7 +847,7 @@ mod tests {
     #[test]
     fn enter_runs_the_default_action_and_closes_when_it_is_done() {
         let mut f = shown();
-        let outs = f.event(Event::Select(Some(1)));
+        let outs = f.event(Event::Select(Some(key(&f, 1))));
         let (id, item, action) = act(&outs);
         assert_eq!((item.as_str(), action), ("b.desktop", None));
         let outs = f.daemon(Response::ActResult {
@@ -765,14 +862,14 @@ mod tests {
     #[test]
     fn enter_uses_the_highlighted_row_when_rofi_names_none() {
         let mut f = shown();
-        f.event(Event::Active(1));
+        f.event(Event::Active(key(&f, 1)));
         assert_eq!(act(&f.event(Event::Select(None))).1, "b.desktop");
     }
 
     #[test]
     fn a_failed_action_is_shown_not_fatal() {
         let mut f = shown();
-        let (id, ..) = act(&f.event(Event::Select(Some(0))));
+        let (id, ..) = act(&f.event(Event::Select(Some(key(&f, 0)))));
         let outs = f.daemon(Response::ActResult {
             id,
             ok: false,
@@ -790,7 +887,7 @@ mod tests {
     }
 
     fn enter_folder(f: &mut Frontend) {
-        let (id, ..) = act(&f.event(Event::Select(Some(0))));
+        let (id, ..) = act(&f.event(Event::Select(Some(key(f, 0)))));
         let outs = f.daemon(Response::ActResult {
             id,
             ok: true,
@@ -822,7 +919,7 @@ mod tests {
     }
 
     fn browse(f: &mut Frontend, to: &str) -> Vec<Out> {
-        let (id, ..) = act(&f.event(Event::Select(Some(0))));
+        let (id, ..) = act(&f.event(Event::Select(Some(key(f, 0)))));
         f.daemon(Response::ActResult {
             id,
             ok: true,
@@ -841,21 +938,21 @@ mod tests {
 
         // The actions page.
         let mut f = typed("alp");
-        let outs = f.event(Event::Key(1, Some(0)));
+        let outs = f.event(Event::Key(1, Some(key(&f, 0))));
         assert_eq!(page(&outs)["input"], "", "actions page");
         // Back from it.
-        let outs = f.event(Event::Select(Some(0)));
+        let outs = f.event(Event::Select(Some(key(&f, 0))));
         assert_eq!(page(&outs)["input"], "", "back");
 
         // ".." and "← search" inside a folder.
         let mut f = typed("proj");
         browse(&mut f, "/home/me/Projects");
         let g = f.generation;
-        f.daemon(results(g, vec![], true, Some("/home/me")));
+        f.daemon(end(g, Some("/home/me")));
         f.event(Event::Input("x".into()));
         let g = f.generation;
-        f.daemon(results(g, vec![], true, Some("/home/me")));
-        let outs = f.event(Event::Select(Some(0)));
+        f.daemon(end(g, Some("/home/me")));
+        let outs = f.event(Event::Select(Some(key(&f, 0))));
         assert_eq!(page(&outs)["input"], "", "..");
     }
 
@@ -908,7 +1005,7 @@ mod tests {
             None,
         ));
         assert_eq!(texts(page(&outs)), ["x"]);
-        let outs = f.daemon(results(2, vec![], true, Some("/home/me")));
+        let outs = f.daemon(end(2, Some("/home/me")));
         assert_eq!(texts(page(&outs)), ["x", ".."]);
         // Typing filters inside the folder.
         assert_eq!(
@@ -922,7 +1019,7 @@ mod tests {
             Some("/home/me"),
         ));
         // Enter on ".." looks in the parent.
-        let outs = f.event(Event::Select(Some(1)));
+        let outs = f.event(Event::Select(Some(key(&f, 1))));
         assert_eq!(query(&outs).2.as_deref(), Some("/home/me"));
         assert_eq!(page(&outs)["prompt"], "/home/me");
     }
@@ -931,9 +1028,9 @@ mod tests {
     fn with_no_parent_the_last_row_goes_back_to_search() {
         let mut f = shown();
         enter_folder(&mut f);
-        let outs = f.daemon(results(2, vec![], true, None));
+        let outs = f.daemon(end(2, None));
         assert_eq!(texts(page(&outs)), ["← search"]);
-        let outs = f.event(Event::Select(Some(0)));
+        let outs = f.event(Event::Select(Some(key(&f, 0))));
         assert_eq!(query(&outs).2, None);
         assert_eq!(page(&outs)["prompt"], PROMPT);
     }
@@ -941,13 +1038,13 @@ mod tests {
     #[test]
     fn alt_return_lists_the_items_actions_and_choosing_one_runs_it() {
         let mut f = shown();
-        let outs = f.event(Event::Key(1, Some(1)));
+        let outs = f.event(Event::Key(1, Some(key(&f, 1))));
         let p = page(&outs);
         assert_eq!(p["prompt"], "Beta");
         assert_eq!(texts(p), ["← back", "Launch", "New window"]);
         // Typing here changes nothing: it is not a search box now.
         assert!(f.event(Event::Input("zzz".into())).is_empty());
-        let (_, item, action) = act(&f.event(Event::Select(Some(2))));
+        let (_, item, action) = act(&f.event(Event::Select(Some(key(&f, 2)))));
         assert_eq!(
             (item.as_str(), action.as_deref()),
             ("b.desktop", Some("action:new"))
@@ -957,8 +1054,8 @@ mod tests {
     #[test]
     fn back_from_the_actions_page_returns_to_the_list() {
         let mut f = shown();
-        f.event(Event::Key(1, Some(0)));
-        let outs = f.event(Event::Select(Some(0)));
+        f.event(Event::Key(1, Some(key(&f, 0))));
+        let outs = f.event(Event::Select(Some(key(&f, 0))));
         assert_eq!(query(&outs), (2, String::new(), None));
         let outs = f.daemon(results(2, vec![item("a.desktop", "Alpha")], true, None));
         assert_eq!(texts(page(&outs)), ["Alpha"]);
@@ -967,14 +1064,14 @@ mod tests {
     #[test]
     fn other_custom_keys_and_unknown_rows_do_nothing() {
         let mut f = shown();
-        assert!(f.event(Event::Key(2, Some(0))).is_empty());
-        assert!(f.event(Event::Select(Some(99))).is_empty());
+        assert!(f.event(Event::Key(2, Some(key(&f, 0)))).is_empty());
+        assert!(f.event(Event::Select(Some("item:gone".into()))).is_empty());
         let mut none = Item::new("n", "x", "y", "No actions");
         none.actions.clear();
         let mut g = Frontend::new();
         g.start();
         g.daemon(results(1, vec![none], true, None));
-        let outs = g.event(Event::Key(1, Some(0)));
+        let outs = g.event(Event::Key(1, Some(key(&g, 0))));
         assert!(
             page(&outs)["message"]
                 .as_str()
