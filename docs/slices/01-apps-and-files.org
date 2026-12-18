@@ -709,12 +709,26 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] ("The rofi frontend").
   the highlighted row (=active entry=) when an event names no row.
 - Real key bindings, and anything run against your real data.
 
-** Install (waiting for you)
-=cargo install --path manifold= would *overwrite your v2 =manifold= binary* in
-=~/.cargo/bin= (v2's CLI has the same name; =cargo install --list= shows it
-from =crates/bin/manifold=). The v2 daemon units
-(=manifold-daemon.service= and its socket, =manifold-shell.service=) are
-running. I did not stop them or install anything.
+** Install (done, 2026-12-18, at Marcus's direction)
+v2 was removed and v3 installed to =~/.local/bin= (=cargo install --path
+manifold --root ~/.local=; =~/.local/bin= is on his =PATH= ahead of
+=~/.cargo/bin=).
+- Stopped, disabled and deleted: =manifold-daemon.service= and
+  =manifold-daemon.socket= (user units in =~/.config/systemd/user=, with their
+  enable links), and the transient =manifold-shell.service= (stopped); then
+  =daemon-reload=. The daemon's workers exited with it.
+- Removed from =~/.cargo/bin=: =manifold= and every =manifold-*= (nine
+  binaries; =cargo uninstall= for those cargo knew, one by hand).
+- Renamed to =manifold-v2=, not deleted: =~/.config/manifold=,
+  =~/.local/share/manifold=, =~/.local/state/manifold= (109 MB). There was no
+  =~/.cache/manifold=. v3 therefore started clean.
+- Left alone: =~/.local/bin/manifold-shell= (a v2 script), his =hyprland.lua=
+  (its v2 bindings, including =SUPER + SPACE= and the autostart of
+  =manifold-shell=, now point at nothing), and v2's runtime leftovers in
+  =/run/user/1000/manifold/= (they vanish at reboot).
+- Smoke test against the real home (counts only): =doctor= showed 39 apps,
+  the file index at 459,555 entries walked in 1.1 s, terminal kitty, opener
+  xdg-open, no config. The test daemon was stopped by pid.
 
 ** Left out on purpose (ideas, not built)
 Icons, previews, multi-select, a key map in Lua, retrying a lost daemon
