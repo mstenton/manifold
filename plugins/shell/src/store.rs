@@ -206,12 +206,13 @@ impl Store {
         self.counts().0
     }
 
-    /// Kill the process group of every run still running, at once (SIGKILL).
-    /// For tests, whose guards call it when they end, even by panic, so that
-    /// a failed test leaves nothing running.
+    /// Kill the process group of every run, ended or not, at once (SIGKILL):
+    /// a run can end while a child in its group lives on. For tests, whose
+    /// guards call it when they end, even by panic, so that a failed test
+    /// leaves nothing running.
     #[doc(hidden)]
     pub fn kill_all_for_tests(&self) {
-        for run in self.all().into_iter().filter(|r| r.ended.is_none()) {
+        for run in self.all() {
             if let Ok(pid) = i32::try_from(run.pid) {
                 // SAFETY: signals a process group this store started.
                 unsafe { libc::kill(-pid, libc::SIGKILL) };

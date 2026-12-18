@@ -503,3 +503,22 @@ fn the_guard_also_kills_a_run_whose_daemon_is_already_gone() {
     common::reap(&w.p("run"));
     assert!(common::leftovers(&w.p("run")).is_empty());
 }
+
+#[test]
+fn a_usage_file_written_by_0_2_0_loses_its_private_commands_when_the_daemon_starts() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("state/manifold")).unwrap();
+    let file = w.p("state/manifold/usage.json");
+    std::fs::write(
+        &file,
+        r#"{"counts":{"command: echo old-secret-5e2":3,"command:echo kept":2,"app:a.desktop":1}}"#,
+    )
+    .unwrap();
+    assert!(with_sh(&w, &["status"]).status.success());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("old-secret-5e2"), "{text}");
+    assert!(
+        text.contains("command:echo kept") && text.contains("app:a.desktop"),
+        "{text}"
+    );
+}

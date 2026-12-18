@@ -326,3 +326,50 @@ fn when_the_daemon_exits_runs_that_show_output_are_stopped_and_plain_runs_are_le
     );
     w.act_on(&plain, "stop").unwrap();
 }
+
+/// A run whose shell leaves on SIGTERM but whose child ignores it (the child
+/// writes its pid to `pidfile`). Returns the run id and the child's pid.
+fn run_with_a_stubborn_child(w: &World, pidfile: &std::path::Path) -> (String, i64) {
+    let run = w.show(&format!(
+        "(trap '' TERM; exec sleep 30) & echo $! > {}; wait",
+        pidfile.display()
+    ));
+    wait_for("the child to start", || {
+        std::fs::read_to_string(pidfile).is_ok_and(|p| !p.trim().is_empty())
+    });
+    let child: i64 = std::fs::read_to_string(pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(child));
+    (run, child)
+}
+
+#[test]
+fn a_child_that_ignores_sigterm_is_killed_even_though_the_leader_has_gone() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (run, child) = run_with_a_stubborn_child(&w, &dir.path().join("child.pid"));
+    let start = Instant::now();
+    w.act_on(&run, "stop").unwrap();
+    // The leader leaves at once; the child is still there until the grace ends.
+    wait_for("the shell to be stopped", || w.state(&run) == "stopped");
+    assert!(alive(child), "it ignores SIGTERM, so it is still running");
+    wait_for("the child to be killed", || !alive(child));
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_secs(2),
+        "killed too early ({took:?})"
+    );
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+#[test]
+fn the_same_when_the_daemon_exits() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (_run, child) = run_with_a_stubborn_child(&w, &dir.path().join("child.pid"));
+    stop_captured(&w.store);
+    wait_for("the child to be killed", || !alive(child));
+}

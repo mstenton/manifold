@@ -27,7 +27,14 @@ pub fn run() -> Result<(), String> {
         None => return Ok(()), // another daemon is running; nothing to do
     };
 
-    let usage = Arc::new(paths::usage_file().map_or_else(Usage::in_memory, Usage::persistent));
+    // The id of a private command (a line starting with a space) holds the
+    // line, so usage never counts or saves those, and drops any an older
+    // version saved.
+    let usage = Arc::new(
+        paths::usage_file()
+            .map_or_else(Usage::in_memory, Usage::persistent)
+            .ignoring(manifold_domains::commands::is_private_id),
+    );
     // A broken config must not stop the daemon: start on the defaults and
     // let `doctor` say what is wrong until a reload succeeds.
     // The record of runs outlives every reload (a reload rebuilds the engine,

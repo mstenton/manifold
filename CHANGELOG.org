@@ -5,6 +5,26 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.2.1
+A patch release.
+
+** Fixed
+- *A private command was saved in =usage.json=.* 0.2.0 promised that a command
+  typed with a leading space (=>  secret=) is run but never written down. That
+  was true of =commands.json=, but the command's text is also its id, and the
+  usage counts (=usage.json=) saved the id after a successful run, so the
+  command line was on disk after all. The usage counts now never count or save
+  such commands, and *0.2.1 removes the entries 0.2.0 already wrote* when the
+  daemon starts. If you used a leading space for something sensitive, this is
+  the fix; the entries are gone from =usage.json= after the first run of 0.2.1
+  (a copy in a backup or a snapshot is yours to deal with).
+- Stopping a run now kills the whole process group after three seconds even when
+  the shell itself left on SIGTERM and a child ignored it (before, such a child
+  was left running).
+- Two programs starting at once while an old daemon is running could stop each
+  other's new daemon. Replacing the daemon is now done by one client at a time,
+  and only the process that failed the handshake is ever stopped.
+
 * 0.2.0
 Run shell commands from the launcher.
 

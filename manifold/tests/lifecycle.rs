@@ -293,3 +293,66 @@ fn an_old_format_hello_is_replaced() {
 fn an_old_daemon_that_ignores_shutdown_and_sigterm_is_killed_by_its_socket() {
     replaces_an_old_daemon("stubborn");
 }
+
+/// Daemons (not the stand-in) still running for this sandbox.
+fn daemons(sb: &Sandbox) -> Vec<i32> {
+    common::leftovers(sb.dir.path())
+        .into_iter()
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|c| String::from_utf8_lossy(&c).contains("\0daemon"))
+        })
+        .collect()
+}
+
+/// `clients` clients start at the same moment against one stale daemon: every
+/// one is answered, by the same new daemon, and only one new daemon is left.
+fn clients_race_for_a_stale_daemon(mode: &str, clients: usize) {
+    let sb = Sandbox::new();
+    let mut old = start_fake(&sb, mode);
+    let answers: Vec<u32> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..clients)
+            .map(|_| scope.spawn(|| sb.pid(&exe())))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(
+        answers.windows(2).all(|w| w[0] == w[1]),
+        "{mode}: the clients were answered by different daemons: {answers:?}"
+    );
+    assert_ne!(answers[0], old.id(), "{mode}: the old daemon answered");
+    assert!(alive(answers[0]), "{mode}: the new daemon was killed");
+    assert_eq!(
+        daemons(&sb),
+        [answers[0] as i32],
+        "{mode}: exactly one new daemon should be left"
+    );
+    // And it keeps answering: nobody killed it after the fact.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sb.pid(&exe()), answers[0]);
+    let _ = old.wait();
+}
+
+#[test]
+fn four_clients_at_once_against_a_stale_daemon_get_one_new_daemon_and_all_answers() {
+    for _ in 0..3 {
+        clients_race_for_a_stale_daemon("error", 4);
+    }
+}
+
+#[test]
+fn the_same_when_the_stale_daemon_ignores_shutdown_and_sigterm() {
+    clients_race_for_a_stale_daemon("stubborn", 4);
+}
+
+#[test]
+fn two_clients_when_nothing_is_running_start_one_daemon() {
+    let sb = Sandbox::new();
+    let pids: Vec<u32> = std::thread::scope(|scope| {
+        let a = scope.spawn(|| sb.pid(&exe()));
+        let b = scope.spawn(|| sb.pid(&exe()));
+        vec![a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(pids[0], pids[1]);
+    assert_eq!(daemons(&sb), [pids[0] as i32]);
+}

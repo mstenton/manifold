@@ -282,3 +282,58 @@ fn showing_a_commands_output_empties_the_entry_box_and_is_not_filtered_by_it() {
         texts(&again)
     );
 }
+
+/// Every regular file under `dir` whose bytes contain `needle`.
+fn files_containing(dir: &std::path::Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                todo.push(path);
+            } else if kind.is_file()
+                && std::fs::read(&path)
+                    .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// Type `text` in rofi, press Return on the typed command, and wait until
+/// rofi closes (the run was started and the use recorded).
+fn run_typed(w: &World, text: &str, label: &str) {
+    let mut rofi = w.rofi();
+    rofi.page_where("the top of home", |p| texts(p).len() >= 2);
+    rofi.send("input change", text, "");
+    let page = rofi.page_where("the typed command", |p| {
+        p["prompt"] == "Run a command" && texts(p).first().is_some_and(|t| t.starts_with(label))
+    });
+    rofi.send("select entry", label, &row_of(&page, label));
+    assert!(rofi.wait_exit(), "rofi closes once the command has started");
+}
+
+#[test]
+fn a_private_command_leaves_no_trace_in_any_file_the_daemon_keeps() {
+    let w = World::new();
+    // Not private: remembered in both files, so the scan below can find things.
+    run_typed(&w, ">echo visible-9f3a", "echo visible-9f3a");
+    // Private: a space after the separator space. Run the way rofi does.
+    run_typed(&w, ">  echo hunter2-7c1d", " echo hunter2-7c1d");
+
+    let ran = w.p("run/manifold/manifold.sock").exists();
+    assert!(ran, "the daemon is still up");
+    let state = w.p("state");
+    assert!(
+        !files_containing(&state, "visible-9f3a").is_empty(),
+        "the control command was remembered, so the scan can see files"
+    );
+    for dir in ["state", "config", "home", "data", "run"] {
+        let leaked = files_containing(&w.p(dir), "hunter2-7c1d");
+        assert!(leaked.is_empty(), "the secret is in {leaked:?}");
+    }
+}

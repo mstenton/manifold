@@ -75,6 +75,16 @@ pub mod state {
 const ID_PREFIX: &str = "command:";
 
 /// The id of the command item for `line`.
+/// Whether `id` is the id of a *private* command: one whose line starts with
+/// a space (like a shell's `HISTCONTROL=ignorespace`). The id holds the whole
+/// line, so anything that saves ids must leave these out; see
+/// `Usage::ignoring`. Every private command that 0.2.0 wrote into
+/// `usage.json` matches this too.
+pub fn is_private_id(id: &str) -> bool {
+    id.strip_prefix(ID_PREFIX)
+        .is_some_and(|line| line.starts_with(' '))
+}
+
 pub fn command_id(line: &str) -> String {
     format!("{ID_PREFIX}{line}")
 }
@@ -227,6 +237,9 @@ mod tests {
         assert!(CommandsAdapter.actions(&item).is_empty());
         // A leading space is part of the line (it decides history, later).
         assert_eq!(line_of_id("command: secret"), Some(" secret"));
+        assert!(is_private_id("command: secret") && is_private_id("command:  two"));
+        assert!(!is_private_id("command:echo hi") && !is_private_id("command:a b"));
+        assert!(!is_private_id("app: x.desktop") && !is_private_id("run:1-2"));
     }
 
     fn app() -> Item {

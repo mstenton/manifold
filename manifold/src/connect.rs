@@ -3,9 +3,11 @@
 //! 1. Try the socket. If a daemon answers and its hello matches ours
 //!    (version, protocol, build), we are done.
 //! 2. If it differs, or the handshake fails in *any* way (an error reply, a
-//!    hello in an older format, no answer), it is a stale daemon: tell it to
-//!    exit and wait for it to go; if it will not, kill it by the pid that
-//!    holds the socket. The handshake is never what stops an upgrade.
+//!    hello in an older format, no answer), it is a stale daemon. One client
+//!    at a time (a lock beside the socket) asks it to exit and waits; if it
+//!    will not go, it is killed by the pid at the other end of the connection
+//!    that failed the handshake, and only while it still owns the socket. The
+//!    handshake is never what stops an upgrade.
 //! 3. If nothing is listening, start `manifold daemon` detached and wait
 //!    for it to come up.
 
@@ -24,20 +26,30 @@ const POLL: Duration = Duration::from_millis(25);
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 /// How long a stale daemon gets to leave after being asked, then after SIGTERM.
 const LEAVE: Duration = Duration::from_millis(1500);
-
-enum Probe {
-    /// A daemon running this same build.
-    Matches(Client),
-    /// A different build was asked to exit.
-    Replaced,
-    NotRunning,
-}
+/// How long a client waits for another that is replacing the daemon.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 pub fn connect() -> Result<Client, String> {
     let socket = paths::socket_path()?;
+    // The common case: a daemon of this build answers. No lock needed.
+    if let Probe::Matches(client) = probe(&socket)? {
+        return Ok(client);
+    }
+    // Replacing or starting a daemon is done by one client at a time. The
+    // lock is held until the new daemon answers, and the daemon is probed
+    // again once it is ours: a client that waited finds the first one's new
+    // daemon and has nothing to replace.
+    let _one_at_a_time = ReplaceLock::take(&socket);
     match probe(&socket)? {
         Probe::Matches(client) => return Ok(client),
-        Probe::Replaced => remove_stale(&socket)?,
+        Probe::Stale { mut client, pid } => {
+            // Ask it to go; its own pid (from this very connection, not a
+            // later one) is only used if it will not.
+            let _ = client.set_silence(Duration::from_secs(1));
+            let _ = client.shutdown();
+            drop(client);
+            remove_stale(&socket, pid, LEAVE)?;
+        }
         Probe::NotRunning => {}
     }
     start_daemon()?;
@@ -45,11 +57,62 @@ pub fn connect() -> Result<Client, String> {
     while Instant::now() < deadline {
         match probe(&socket)? {
             Probe::Matches(client) => return Ok(client),
-            Probe::Replaced => return Err("the new daemon also differs from this client".into()),
+            Probe::Stale { .. } => {
+                return Err("the new daemon also differs from this client".into());
+            }
             Probe::NotRunning => std::thread::sleep(POLL),
         }
     }
     Err("the daemon did not start in time. Run `manifold daemon` in a terminal to see why.".into())
+}
+
+/// Held while a client replaces or starts the daemon (`connect.lock` beside
+/// the socket; released when the client exits, however it exits).
+struct ReplaceLock(#[allow(dead_code)] Option<std::fs::File>);
+
+impl ReplaceLock {
+    /// Wait up to [`LOCK_WAIT`] for it. If another client holds it for longer
+    /// than that, carry on without: the handshake must never stop an upgrade.
+    fn take(socket: &Path) -> Self {
+        use std::os::fd::AsRawFd;
+        let Some(dir) = socket.parent() else {
+            return ReplaceLock(None);
+        };
+        let file = manifold_core::server::prepare_dir(dir).ok().and_then(|()| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join("connect.lock"))
+                .ok()
+        });
+        let Some(file) = file else {
+            return ReplaceLock(None);
+        };
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            // SAFETY: flock on a descriptor we own.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return ReplaceLock(Some(file));
+            }
+            if Instant::now() >= deadline {
+                return ReplaceLock(None);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+enum Probe {
+    /// A daemon running this same build.
+    Matches(Client),
+    /// A daemon that is not: a different build, or one we cannot talk to.
+    /// `pid` is the process at the other end of *this* connection.
+    Stale {
+        client: Client,
+        pid: Option<i32>,
+    },
+    NotRunning,
 }
 
 fn probe(socket: &Path) -> Result<Probe, String> {
@@ -65,6 +128,7 @@ fn probe(socket: &Path) -> Result<Probe, String> {
         }
         Err(e) => return Err(format!("cannot connect to {}: {e}", socket.display())),
     };
+    let pid = peer_pid(&client);
     let _ = client.set_silence(HELLO_WAIT);
     // Whatever goes wrong here (an old daemon that cannot read our hello
     // answers with an error; a stuck one says nothing) the daemon is stale.
@@ -79,29 +143,30 @@ fn probe(socket: &Path) -> Result<Probe, String> {
         let _ = client.set_silence(manifold_core::client::SILENCE);
         return Ok(Probe::Matches(client));
     }
-    // Ask it to go, on this connection or (an old daemon may have dropped it)
-    // a fresh one; `remove_stale` makes sure if it will not.
-    let _ = client.set_silence(Duration::from_secs(1));
-    let _ = client.shutdown();
-    Ok(Probe::Replaced)
+    Ok(Probe::Stale { client, pid })
 }
 
-/// Wait for the stale daemon to leave; if it does not, SIGTERM and then
-/// SIGKILL the process that holds the socket, and clear the dead socket.
-fn remove_stale(socket: &Path) -> Result<(), String> {
-    let pid = socket_owner(socket);
-    if gone(socket, LEAVE) {
+/// Wait for the stale daemon `pid` to leave; if it does not, SIGTERM and then
+/// SIGKILL it, and clear the dead socket. `pid` is the process that failed
+/// the handshake. Before each signal it is checked to still be the one that
+/// owns the socket: if something else owns it now (a replacement started by
+/// someone else), the stale daemon is gone and nothing is signalled.
+fn remove_stale(socket: &Path, pid: Option<i32>, leave: Duration) -> Result<(), String> {
+    if gone(socket, leave) {
         return Ok(());
     }
     if let Some(pid) = pid {
-        // SAFETY: signals the process on the other end of our own socket,
-        // which is the old daemon being replaced.
+        if !owns(socket, pid) {
+            return Ok(());
+        }
+        // SAFETY: signals the process that owns our socket and failed the
+        // handshake, which is the old daemon being replaced.
         unsafe { libc::kill(pid, libc::SIGTERM) };
-        if gone(socket, LEAVE) {
+        if gone(socket, leave) || !owns(socket, pid) {
             return Ok(());
         }
         unsafe { libc::kill(pid, libc::SIGKILL) };
-        if gone(socket, LEAVE) || !Path::new(&format!("/proc/{pid}")).exists() {
+        if gone(socket, leave) || !Path::new(&format!("/proc/{pid}")).exists() {
             let _ = std::fs::remove_file(socket);
             return Ok(());
         }
@@ -126,11 +191,17 @@ fn gone(socket: &Path, wait: Duration) -> bool {
     }
 }
 
-/// The pid of the process listening on `socket`, from the kernel's record of
-/// who is on the other end of a connection to it.
-fn socket_owner(socket: &Path) -> Option<i32> {
+/// Whether `pid` is the process listening on `socket` right now.
+fn owns(socket: &Path, pid: i32) -> bool {
+    Client::connect(socket)
+        .ok()
+        .is_some_and(|c| peer_pid(&c) == Some(pid))
+}
+
+/// The pid of the process at the other end of `client`'s socket, from the
+/// kernel's record of the connection.
+fn peer_pid(client: &Client) -> Option<i32> {
     use std::os::fd::AsRawFd;
-    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -140,7 +211,7 @@ fn socket_owner(socket: &Path) -> Option<i32> {
     // SAFETY: `cred` and `len` are valid for SO_PEERCRED's output.
     let rc = unsafe {
         libc::getsockopt(
-            stream.as_raw_fd(),
+            client.as_raw_fd(),
             libc::SOL_SOCKET,
             libc::SO_PEERCRED,
             (&raw mut cred).cast(),
@@ -171,4 +242,57 @@ fn start_daemon() -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot start the daemon: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn nothing_is_signalled_when_the_socket_belongs_to_someone_else_now() {
+        // The socket is owned by this test process, as a replacement daemon
+        // started by another client would be; the pid that "failed the
+        // handshake" is a sleep that has nothing to do with it.
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("manifold.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let mut stale = Command::new("sleep").arg("30").spawn().unwrap();
+        let result = remove_stale(&socket, Some(stale.id() as i32), Duration::from_millis(50));
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            stale.try_wait().unwrap().is_none(),
+            "the process that did not own the socket was signalled"
+        );
+        let _ = stale.kill();
+        let _ = stale.wait();
+    }
+
+    #[test]
+    fn the_replace_lock_is_held_by_one_client_at_a_time_and_released_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("manifold/manifold.sock");
+        let first = ReplaceLock::take(&socket);
+        assert!(first.0.is_some());
+        // A second holder cannot get it while the first has it: try without waiting.
+        let second = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("manifold/connect.lock"))
+            .unwrap();
+        use std::os::fd::AsRawFd;
+        let busy = unsafe { libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_ne!(busy, 0, "the lock was not held");
+        drop(first);
+        // (A process forked by another test at this moment holds the file
+        // until it execs; give it a moment.)
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let free = loop {
+            let r = unsafe { libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if r == 0 || Instant::now() > deadline {
+                break r;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(free, 0, "the lock was not released");
+    }
 }

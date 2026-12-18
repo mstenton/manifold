@@ -24,6 +24,8 @@ pub struct Usage {
     /// Held while counting and saving, so saves happen one at a time and the
     /// last one holds the latest counts (see [`crate::persist`]).
     writer: Mutex<()>,
+    /// Ids that must never be counted or saved (see [`Usage::ignoring`]).
+    ignored: Option<fn(&str) -> bool>,
 }
 
 impl Usage {
@@ -60,7 +62,32 @@ impl Usage {
             counts: Mutex::new(counts),
             problem: Mutex::new(problem),
             writer: Mutex::new(()),
+            ignored: None,
         }
+    }
+
+    /// Never count or save ids for which `ignored` is true, and drop any such
+    /// ids already in the file (rewriting it at once, so they leave the disk).
+    /// For ids that carry something private; the core does not know which.
+    pub fn ignoring(mut self, ignored: fn(&str) -> bool) -> Self {
+        self.ignored = Some(ignored);
+        let _one_writer = lock(&self.writer);
+        let snapshot = {
+            let mut counts = lock(&self.counts);
+            let before = counts.len();
+            counts.retain(|id, _| !ignored(id));
+            (counts.len() != before).then(|| Stored {
+                counts: counts.clone(),
+            })
+        };
+        if let (Some(snapshot), Some(path)) = (snapshot, &self.path) {
+            let result = save(path, &snapshot);
+            *lock(&self.problem) = result
+                .err()
+                .map(|e| format!("cannot save {}: {e}", path.display()));
+        }
+        drop(_one_writer);
+        self
     }
 
     pub fn count(&self, id: &str) -> u64 {
@@ -76,6 +103,9 @@ impl Usage {
     /// Note one use and save. A failed save is remembered for `doctor`; it
     /// never fails the action that was just carried out.
     pub fn record(&self, id: &str) {
+        if self.ignored.is_some_and(|ignored| ignored(id)) {
+            return;
+        }
         // Count and save under one lock: two acts at once cannot save out of
         // order, so an older snapshot never overwrites a newer one.
         let _one_writer = lock(&self.writer);
@@ -130,6 +160,41 @@ fn save(path: &std::path::Path, stored: &Stored) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn private(id: &str) -> bool {
+        id.starts_with("secret:")
+    }
+
+    #[test]
+    fn ignored_ids_are_never_counted_or_saved_and_old_ones_are_dropped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        std::fs::write(
+            &path,
+            r#"{"counts":{"secret:old":4,"app:a":2,"secret:other":1}}"#,
+        )
+        .unwrap();
+        let u = Usage::persistent(path.clone()).ignoring(private);
+        // Gone from the disk at once, not only from memory.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+        assert_eq!((u.count("secret:old"), u.count("app:a")), (0, 2));
+        u.record("secret:new");
+        u.record("app:b");
+        assert_eq!((u.count("secret:new"), u.boost("secret:new")), (0, 0));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("secret") && text.contains("app:b"), "{text}");
+    }
+
+    #[test]
+    fn a_file_with_nothing_to_drop_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        let text = "{\"counts\":{\"app:a\":2}}  ";
+        std::fs::write(&path, text).unwrap();
+        Usage::persistent(path.clone()).ignoring(private);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
 
     #[test]
     fn boost_grows_slowly_and_is_capped() {

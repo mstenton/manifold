@@ -38,6 +38,13 @@ pub struct QueryResult {
     pub scope: Option<ScopeRef>,
 }
 
+/// The socket, so a caller can ask the kernel who is on the other end.
+impl std::os::fd::AsRawFd for Client {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.writer.as_raw_fd()
+    }
+}
+
 impl Client {
     pub fn connect(socket: &Path) -> io::Result<Self> {
         let writer = UnixStream::connect(socket)?;

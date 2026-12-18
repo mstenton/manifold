@@ -148,6 +148,7 @@ history_file=$HOME/.local/state/manifold/commands.json
 [ -f "$history_file" ] || fail "no command history in \$XDG_STATE_HOME/manifold"
 grep -q "command-ran" "$history_file" || fail "a run was not remembered"
 grep -q "secret-ran" "$history_file" && fail "a command starting with a space was written to the history"
+grep -rq "secret-ran" "$HOME/.local/state/manifold" && fail "a command starting with a space was written under the state directory"
 manifold search ">" | grep -q "command-ran" || fail "the bare > prompt did not offer a remembered command"
 command rm -f "$HOME/secret-ran"
 ok "history is kept in the state directory; a space-led command runs but is not remembered"

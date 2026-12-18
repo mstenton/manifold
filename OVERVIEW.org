@@ -220,8 +220,9 @@ command.
   started with =run= or =terminal= has no output kept: its page shows the status
   and says so at once. Its parent is the prompt, so "back" returns to the list.
 - *Stop.* Every run is its own session, so SIGTERM goes to the whole process
-  group (the shell and what it started), and SIGKILL follows after 3 s if it is
-  still there; the run ends as =stopped=. A child that makes its own session
+  group (the shell and what it started), and SIGKILL follows after 3 s if *anything
+  in the group* is still there (even when the shell left on SIGTERM and a child
+  ignored it); the run ends as =stopped= when the shell does. A child that makes its own session
   escapes.
 - *When the daemon exits* (a reinstall, SIGTERM or SIGINT), runs that show output
   are stopped the same way, because their pipe cannot outlive it. Runs started
@@ -234,7 +235,12 @@ command.
   unreadable file means no history and =doctor= says so. *A line that starts
   with a space is run but never written down* (like =HISTCONTROL=ignorespace=):
   type =>  secret= (prefix, separator space, then a space). Nothing is written to
-  the config directory.
+  the config directory. The command's id (=command:<line>=) holds the line, so
+  the usage counts leave such ids out too (=Usage::ignoring=, with
+  =commands::is_private_id=): they are never counted or saved, and any a 0.2.0
+  daemon saved are removed from =usage.json= when the daemon starts. A test
+  scans every file under the state, config and home directories for a private
+  command's text.
 - *What the prompt lists.* Bare (just the prefix): what is running, then the
   commands you have run, the ones you use most first (the core's usage ranking;
   recency breaks ties). With text: the line you typed first, then matching
@@ -275,13 +281,20 @@ once. Nothing the daemon starts inherits the handler.
 ** Starting and replacing the daemon
 A client sends =hello= (version, protocol, a build id: a hash of its own
 executable); the daemon answers with the same plus its pid.
-- Same version, protocol and build: carry on. Anything else is a stale daemon:
+- Same version, protocol and build: carry on (no lock). Anything else is a stale
+  daemon, and one client at a time replaces it: a lock (=connect.lock= beside the
+  socket) is held across "probe again, ask it to go, start the new one, wait
+  until it answers", so a second client that was waiting finds the first one's
+  new daemon and does nothing. Only the pid at the other end of the connection
+  that failed the handshake is ever signalled, and only while it still owns the
+  socket. If the lock cannot be had in ten seconds the client carries on without
+  it. A stale daemon is any of:
   a different build, or a handshake that fails in /any/ way (an error reply, a
   hello in an older format, text that is not JSON, silence for three seconds).
   The client sends =shutdown= and waits for the socket to go; if the daemon is
-  still there it sends SIGTERM, then SIGKILL, to the process on the other end of
-  the socket (found from the connection itself, =SO_PEERCRED=), and starts a new
-  daemon. The handshake is never what stops an upgrade.
+  still there it sends SIGTERM, then SIGKILL (the pid comes from the connection
+  itself, =SO_PEERCRED=), and starts a new daemon. The handshake is never what
+  stops an upgrade.
 - Nothing listening: the client starts =manifold daemon= detached (own session,
   stdio to =/dev/null=) and waits up to three seconds.
 

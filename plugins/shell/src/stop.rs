@@ -11,6 +11,15 @@ use std::time::{Duration, Instant};
 pub const GRACE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 
+/// Whether anything is still in the process group `pid` led, whether or not
+/// the leader is: a shell can leave on SIGTERM while a child ignores it.
+/// (A group that has no members cannot be signalled, and its id is not reused
+/// while it has any.)
+fn group_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists.
+    unsafe { libc::kill(-(pid as i32), 0) == 0 }
+}
+
 fn signal_group(pid: u32, signal: i32) {
     // SAFETY: kill(2) with a negative pid signals a process group; the pid is
     // that of a child we started and have not yet reaped (we only signal runs
@@ -21,20 +30,20 @@ fn signal_group(pid: u32, signal: i32) {
 }
 
 /// Ask a running run to stop. Returns at once; a watcher thread escalates to
-/// SIGKILL if it is still running after [`GRACE`].
+/// SIGKILL if anything in its process group is still there after [`GRACE`],
+/// even when the shell itself has already gone.
 pub fn stop(store: &Arc<Store>, id: &str) -> Result<(), String> {
     let pid = store.request_stop(id)?;
     signal_group(pid, libc::SIGTERM);
-    let (store, id) = (Arc::clone(store), id.to_string());
     std::thread::spawn(move || {
         let deadline = Instant::now() + GRACE;
         while Instant::now() < deadline {
-            if !store.is_running(&id) {
+            if !group_alive(pid) {
                 return;
             }
             std::thread::sleep(POLL);
         }
-        if store.is_running(&id) {
+        if group_alive(pid) {
             signal_group(pid, libc::SIGKILL);
         }
     });
@@ -55,11 +64,11 @@ pub fn stop_captured(store: &Arc<Store>) {
         }
     }
     let deadline = Instant::now() + GRACE;
-    while Instant::now() < deadline && pids.iter().any(|(id, _)| store.is_running(id)) {
+    while Instant::now() < deadline && pids.iter().any(|(_, pid)| group_alive(*pid)) {
         std::thread::sleep(POLL);
     }
-    for (id, pid) in pids {
-        if store.is_running(&id) {
+    for (_, pid) in pids {
+        if group_alive(pid) {
             signal_group(pid, libc::SIGKILL);
         }
     }

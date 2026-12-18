@@ -682,3 +682,82 @@ Marcus found that after "> df -h" and =show=, rofi's entry box still held
   a search). The rofi test world gained an =sh= on its private PATH.
 - *Not confirmed on screen:* if the echo theory is wrong the unit tests would
   still pass; Marcus's next hand test is the check.
+
+* 0.2.1
+A patch before slice 0.3.0. Main is =0.2.1-dev= (not 0.3.0-dev). No contract
+changes; each finding below was checked against the code first.
+
+** Findings checked
+1. *Private commands reach usage.json: confirmed by reading.* =Engine::act=
+   records =item.id= after any =Done= outcome; a command's id is
+   =command:<line>=, so ="command: secret"= (leading space) is saved in
+   =usage.json=. Only =usage.json= and =commands.json= persist ids (every
+   =write_atomic= caller checked); =commands.json= already refuses such lines.
+   The 0.2.0 privacy test used in-memory usage, so it could not see this.
+2. *Stop can leave descendants: confirmed by reading.* The watcher in
+   =stop.rs= returns as soon as the leader is no longer running, and
+   =stop_captured= escalates only for leaders still running.
+3. *Race replacing a stale daemon: confirmed by reading.* =remove_stale= finds
+   the pid on a /new/ connection and signals it, with nothing stopping another
+   client from having replaced the daemon in between. (The window is small, so
+   a test can stress it but not force it; see below.)
+
+** Plan
+1. *Privacy.* Core: =Usage::ignoring(fn(&str) -> bool)=: matching ids are never
+   counted or saved, have no boost, and are dropped on load (the file is
+   rewritten at once if anything was dropped, so the old entries leave the
+   disk). Domains: =commands::is_private_id= (a =command:= id whose line starts
+   with a space; this also matches every 0.2.0 leak). The daemon passes it when it
+   builds usage. Ids keep their shape. Test: end to end through =manifold rofi=
+   (type =>  <secret>=, Return), then read every file under the state and config
+   directories; a non-private control proves the scan can find things; a seeded
+   0.2.0 =usage.json= is cleaned on start.
+2. *Stop.* After SIGTERM, after the grace, SIGKILL the group if =kill(-pgid, 0)=
+   says it still has members, whether or not the leader is alive; same in
+   =stop_captured=. Test: a group whose leader exits on SIGTERM and whose child
+   traps it; the child dies at 3 s; nothing is left.
+3. *Replacement.* A lock file (=connect.lock= in the runtime directory, flock)
+   is held across "re-probe, replace, start, wait until it answers"; a client
+   that finds a matching daemon on the first probe never takes it. After taking
+   it a client probes again, so the second of two clients finds the first one's
+   new daemon and does nothing. Only the pid of the /connection that failed the
+   handshake/ is ever signalled (read from that same socket), and it is checked
+   to still own the socket before each signal. If the lock cannot be had in 10 s
+   the client carries on without it (the handshake must never stop an upgrade).
+   Tests: two and four clients at once against one stale daemon (one new daemon,
+   every client answered; a stress test, not a forced interleaving) and a
+   deterministic one: the pid that failed no longer owns the socket, so nothing
+   is signalled.
+
+** Done
+All three confirmed and fixed as planned, with these differences and facts:
+- *Privacy:* the mechanism is as planned (=Usage::ignoring=,
+  =commands::is_private_id=). The new end-to-end test
+  (=a_private_command_leaves_no_trace_in_any_file_the_daemon_keeps=, through
+  =manifold rofi=) failed before the fix with the secret in =usage.json= and
+  nowhere else; =commands.json=, the config directory and the home folder were
+  clean. A seeded 0.2.0 =usage.json= is cleaned by a real daemon on start. The
+  friend test also greps the whole state directory now. This is an additive
+  core API (a builder on =Usage=), not a trait, wire or Lua change.
+- *Stop:* the new tests fail before the fix (the child lived on). They exposed
+  a hole in my own test guard: =kill_all_for_tests= skipped runs that had
+  ended, so a failed run left =sleep 30= behind (killed by pid); it now signals
+  every known run's group.
+- *Replacement:* as planned, plus =impl AsRawFd for Client= (to read the peer
+  pid of the connection that failed the handshake). Tests: the lock; a
+  deterministic one (the pid that failed no longer owns the socket, so nothing is
+  signalled); and four clients at once against a stale daemon (two kinds), plus
+  two clients with nothing running. The last two kinds fail against the old
+  =connect.rs= every time (three runs). The four-client test is a stress test:
+  it cannot force the exact interleaving, which the deterministic test covers.
+
+** Checks
+fmt, clippy =-D warnings=, rustdoc clean; 283 tests, three runs; nothing left
+running; =scripts/friend-test local= before the commit: passed. Container friend
+test (=scripts/friend-test arch debian=, podman, 2026-12-19, 0.2.1-dev): Arch
+Linux PASSED, Debian 13 (trixie) PASSED.
+
+** Moved to 0.3.0
+Usage tied to =Outcome::Done=: a =show= run (a =Browse= outcome) does not count
+as use of the command, so a command you only ever show never rises. Real, but
+it is a ranking decision, so it goes with the 0.3.0 ranking work.
