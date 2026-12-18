@@ -1,0 +1,246 @@
+#+title: Slice 03: ranking (0.3.0)
+#+date: [2026-12-19 Sat]
+#+startup: showall
+
+Status: *plan, not built.* Nothing below the "Plan" heading exists yet. Contract
+changes are listed in "What needs your yes"; I will not start M1's successors
+until you answer them. Music moves to a later slice.
+
+* Goal
+One, explainable idea of "how good a result is for this query", used by every
+domain, giving one ranked list across domains. Today there are two problems with
+one root: ranking inside a domain is wrong (=.config= buries ~/.config), and
+across domains results are separate blocks.
+
+* Finding: why =.config= ranks badly (before changing anything)
+Measured, not guessed. A private daemon (private runtime, state and config
+directories; read-only; real files were only counted, never opened or run).
+
+*On your real home folder* (empty usage, so usage is not involved): the folder
+~/.config is result *6*. The five results above it are all files, 10 to 11
+folders deep, whose names do not contain =.config= and whose shown paths do not
+either. They match only as a scattered subsequence (a =.=, then =c=, =o=, =n=...
+picked out across many path segments).
+
+*On a synthetic tree* (=.config= with children, =Projects/app2/.config=,
+=my.config.backup=, 600 =config*= files; reproducible) the matcher's scores for
+the query =.config= are all *176*: the folder =.config=, =.config/hypr=,
+=.config/nvim/lua/config/options.lua=, =.config.d=, =Projects/app/.config.json=,
+=a/very/deep/.config= and =Documents/my.config.backup=. And for =nvim= the
+folder =nvim= came 4th, after =config=, =init.lua= and =lua=, which live inside it.
+
+Causes, in order of weight:
+1. *The matcher scores a span, not a name.* The file provider matches the query
+   against the whole relative path with =nucleo=. The score does not know whether
+   the span is the entire file name (exact), the start of it, the middle, or a
+   parent folder's name that every descendant shares. So exact, prefix and
+   "somewhere in the path" tie (176 above), and a long path with many segment
+   starts can *beat* an exact match, because path mode awards a word-start bonus
+   after every =/= (your top five).
+2. *Ties are broken by label, alphabetically, in the core.* The file provider
+   sorts equal scores by shorter path, but =Engine::query= re-sorts each batch by
+   (score + usage, lower-cased label), which throws that away. Hence =init.lua=
+   before =nvim=.
+3. *Usage is added on top with no regard to the match.* Up to +32 points on a
+   score that is already tied: a file inside ~/.config you open often outranks
+   the folder (shown: two used files jump above both =.config= folders).
+4. *No merging.* Each provider's batch is sorted alone and sent in provider order
+   (apps, files, commands); scores never leave the core, so a client cannot
+   interleave, and a weak app match always sits above a perfect file match.
+
+Not a cause (checked): the folder is walked and not ignored; the file provider
+keeps the 200 shortest of the top-scored paths so ~/.config is not truncated away.
+
+* Plan (not built)
+** The scoring model
+*Who does what.* Providers *describe* a candidate; the core *scores* every
+candidate with one function. A provider has no scoring hook of its own. A provider
+that searches a large index (files) may call that same function to choose its
+best 200 before it builds items; it never has a different rule. (This replaces
+=Sink::emit_scored(items, u32)=, where the provider invented the number.)
+
+What a provider says about a candidate (generic words, nothing domain-specific):
+- =name=: what a person would call it (an app's name, a file's name, a command line).
+- =aliases=: other names that also count (an app's other names; keywords later).
+- =context=: where it lives, matched only as a weaker field (a file's path
+  relative to the folder searched; apps and commands have none).
+- =depth=: levels below its root (a file's path length in segments; 0 otherwise).
+- =group=: an *explicit* section number (default 0). Lower groups are listed
+  first and ranking happens inside each group. Used where an order is intended,
+  never faked with big scores. Only providers that list a deliberate layout use it
+  (the shell prompt; folders before files in a listing). Normal search uses 0.
+- =when=: when it was last used or happened (seconds), to break ties (newest first).
+
+*The match* (how well the query matches the best field). Case: a query with a
+capital is case-sensitive, otherwise not (as today). Words split on spaces: every
+word must match; the candidate's class is its *weakest* word's class. A query
+containing =/= is matched against =context= as a path (so =src/main= still finds
+=src/main.rs=).
+
+| Class       | Meaning (the query against the field's text)                  | in =name= | in alias | in =context= |
+|-------------+---------------------------------------------------------------+-----------+----------+--------------|
+| exact       | the whole text                                                |      1000 |      900 |            - |
+| prefix      | the start of the text                                         |       800 |      700 |            - |
+| word start  | the start of a word (after space - _ . / or a camelCase hump) |       650 |      550 |          200 |
+| substring   | contiguous, inside a word                                     |       500 |      420 |          150 |
+| scattered   | letters in order, with gaps (=nucleo=, the "fuzzy" match)     |       300 |      250 |          100 |
+
+*Score* = =match= + =quality= + =use= - =depth cost= + =domain weight=, all whole
+numbers, each printed by =--explain=:
+- =quality= 0..99: how much of the text the query covers (=99 x len(query) /
+  len(text)=) for the first four classes; for scattered, =nucleo='s score scaled
+  into 0..99. It orders matches *inside* a class: for =fire=, the name =fire=
+  (99) beats =firefox= (57) beats =fire-and-forget-notes= (21).
+- =use=: 0..60, from the decayed usage count (see M4): =12 x ln(1 + f)=, capped.
+- =depth cost=: 4 per level below the first, at most 40. (Shallower beats deeper.)
+- =domain weight=: 0 for every domain unless you set one in Lua (M5). I do not
+  want to invent defaults before your real queries say they are needed.
+- The class gaps are at least 100 and =use= is at most 60, so *usage and depth
+  reorder results of the same class; they do not lift a scattered match over a
+  prefix match.* That is the rule you asked for ("when the match is equal").
+
+*Order* (a total order, so the same query always gives the same list): group
+ascending, then score descending, then =when= descending, then =depth= ascending,
+then shorter name, then name (case-insensitive), then id.
+
+*Worked example,* =.config= on your tree: the folder ~/.config is a name-exact
+(1000 + 99 quality, depth 1) = about 1100. A file inside it is a =context=
+word-start/substring (150-200). The five deep files are =context= scattered
+(100 + quality, minus depth). The folder wins by about 900 points, whatever the
+usage counts say.
+
+** Merging, streaming and rofi
+- The engine keeps one ranked list per query (capped, 200 by default). Every batch
+  a provider sends is scored and merged into it.
+- A frontend must not sort and cannot merge, so *each =results= message carries the
+  whole current ranked list* (a snapshot that replaces the previous one of the
+  same generation), with its scores. The last message has =done=. Our own clients
+  (CLI, rofi) move over in the same milestone; the protocol number changes (2), so
+  a client and a daemon of different versions replace each other as they do now.
+  Cost: a snapshot is at most ~200 small items; the 2 s heartbeat is unchanged.
+- *Not jumping around.* The engine sends the first snapshot when every provider
+  has finished, or after 60 ms, whichever comes first, and later ones at most every
+  100 ms. A typical query ends inside 60 ms, so rofi shows one stable list; the
+  slow ones (the very first file walk) show an early list, then settle. If the
+  list is unchanged nothing is sent. No hysteresis in the order itself: the order
+  stays a pure function of the scores.
+- rofi: rows will carry the item's *id* in =data= instead of a position, so a
+  click or Return on a row acts on the item the user saw even if the list
+  changed a moment later; an id that is no longer listed is ignored.
+- *Headings or domain labels in rofi:* no headings (the list is merged, so there
+  is no block to head). Each row gets a dim item type in front of its detail
+  ("folder . ~", "app", "command"); that is =item.type=, which the core already
+  has, so no new field. =--explain= is where the "why" lives, not the row.
+
+** Usage: frecency, and what counts as use
+- *Decay.* Each id keeps =(f, t)=. On a use at time =now=:
+  =f = f x 0.5^((now - t) / H) + 1=, =t = now=. At query time the same decay is
+  applied to =f= before =use= is computed. *H = 30 days* (a constant, not a
+  setting, until it proves wrong): 100 uses a year ago are worth 0.02 today, a use
+  today is worth 1 and a month-old use 0.5.
+- *File format.* =usage.json= gets a version (=2=) and =entries: {id: {f, t}}=. A
+  0.2 file (plain counts) is read as =f = count=, =t = the file's modification
+  time= (so nothing is penalised against anything else on day one) and rewritten
+  as 2 on the next use. 0.2.1's rule stays: =Usage::ignoring= keeps private
+  commands out of every file, and drops what an old version saved.
+- *Use is separate from outcome.* Today only =Outcome::Done= records, so =show=
+  (=Browse=) does not count, and =stop= on an invocation records a junk id
+  (=run:...=). Instead each action says whether it is a use of the item: a new
+  =counts_as_use= on =Action= (true by default; the builder =Action::not_a_use()=;
+  on the wire it appears only when false). The core records when the action
+  succeeds and says yes, whatever the outcome. Not a use: the invocation's =show=,
+  =stop= and =rerun= (their ids are transient); everything else is, including
+  =show= on a command and entering a folder.
+
+** The shell provider (no more artificial scores)
+In the =>= prompt scope the groups are explicit: *0* the line you typed, *1*
+running runs, *2* remembered commands, *3* ended runs. Inside a group the real
+scoring orders them (match, use, then =when=, newest first), so the bare prompt
+shows what you run most, and a typed word narrows by name. The 3e9/2e9/1.5e9/1e9
+constants and the fake "run number" scores go. The output page (a run's lines)
+keeps its own order, which *is* a layout (status row, note, then lines in order),
+so its rows use =group= and =when= = line order rather than a score.
+
+** What doctor and the CLI say about ranking
+- =manifold search --explain '<query>'=: for each result, its rank, score and the
+  parts (=name: prefix +800=, =quality +57=, =depth -8=, =use +22 (3.1 recent
+  uses)=, =domain weight +0=), plus its group. =--json= adds a =rank= object
+  (=score=, =group=, and =parts= when asked) to every item.
+- =doctor= gets one line, "ranking": the model version, the half-life, how many
+  entries =usage.json= holds, and any domain weights set in Lua (listed like the
+  default-action overrides are).
+
+** Where command guessing would plug in (out of scope, not built)
+A query with no prefix offering "run this as a command" is one more candidate from
+the commands provider on an *unscoped* query: =name= = the query text, in the
+*last* =group= (so it never sits above real results) and with the "typed" line
+flagged by group, not by score. It needs only a provider that answers unscoped
+queries; nothing in the scoring changes.
+
+* Fixture: ranking tested against real queries
+=manifold/tests/ranking/= holds a =tree= (one path per line; a leading =d= marks a
+folder; the test creates it in a private home), an app list, a usage seed, and
+=queries= (=query => expected-top [; also-before: a, b]=). It runs the real daemon
+(=manifold --json search=) end to end, and prints the top five when a case fails.
+M1 starts it with =.config => ~/.config= plus the cases from the finding (=nvim=,
+=fish=, exact vs prefix vs inside, shallow vs deep, used vs unused, an app vs a file
+of the same name). Your real list goes in as you send it. A case that fails today is
+marked =pending= so the suite stays green; the milestone that fixes it must remove
+the mark, and a =pending= case that starts passing fails the test (so marks cannot
+rot).
+
+* Milestones
+Each ends with: fmt, clippy =-D warnings=, rustdoc, tests three times,
+=scripts/friend-test local= *before* the commit, then a report and a stop. The
+container friend test (Arch, Debian) is run at the end (M5).
+- *M1: the fixture and the baseline* (no product code). The harness, the starting
+  cases (all the =pending= ones are today's failures), this finding kept current.
+  Works when the suite is green and the pending cases fail for the reasons above.
+- *M2: one scorer in the core; providers describe candidates.* The =rank= module
+  (classes, table, formula, order, explanation), the candidate type, =Sink= takes
+  candidates, apps, files, Lua items and the shell provider move over, the file
+  provider pre-selects with the same function. Each batch is still ranked alone
+  (the merge is M3), so the within-domain cases go green. Works when =.config=,
+  =nvim=, =fish= and the rest of the within-domain fixture pass and a unit test per
+  class and per tie-break proves the table.
+- *M3: one merged list, on the wire, in the clients.* Engine merge, snapshots,
+  coalescing, protocol 2, =search --explain= and the =rank= JSON, the CLI printing
+  in score order, rofi taking snapshots (and ids in =data=, type tags). Works when
+  the cross-domain fixture cases pass, a client never sorts (a test feeds a scrambled
+  list and expects it shown as sent), and a slow provider does not make the list jump
+  (a test with a delayed provider counts snapshots).
+- *M4: frecency and use.* Usage v2 with decay and migration, =counts_as_use=, the
+  =show= fix, the private-command exclusion kept. Works when old files load, a run
+  shown counts, an invocation's =stop= does not, decayed use stops outranking
+  recent use (a test with injected time), and a file written by 0.2.1 migrates.
+- *M5: weights, doctor, the release.* =settings.weights= in Lua, the doctor line,
+  OVERVIEW rewritten, CHANGELOG 0.3.0 draft, the container friend test run and
+  recorded here. I do not bump the version or tag.
+
+* What needs your yes
+These change a contract, so I wait for your answer before M2:
+1. *Provider API* (a trait-level change): =Sink::emit_scored(Vec<(Item, u32)>)= is
+   replaced by =Sink::emit(Vec<Candidate>)= with the fields above (=name=,
+   =aliases=, =context=, =depth=, =group=, =when=). Providers lose the ability to
+   set a score. (M2)
+2. *Wire protocol* (protocol 2, M3): =results= carries the whole ranked list each
+   time (replace, not append) and a parallel =ranks= array (=score=, =group=,
+   =parts= only when asked); the =query= request gains =explain= (default false).
+3. *CLI* (M3): =manifold search --explain=, and a =rank= object on each item in
+   =--json= output.
+4. *Action shape and a saved file* (M4): =Action.counts_as_use= (additive on the
+   wire), and =usage.json= version 2 (with a migration).
+5. *Lua* (M5): =manifold.settings{ weights = { apps = 40 } }= (domain name to
+   whole points added; unknown domains are an error; =doctor= lists what is set).
+
+Things I decided, and will change if you disagree: H = 30 days, the class table and
+the numbers in it, 60 ms / 100 ms for coalescing, no headings in rofi, no domain
+defaults. *What I need from you for M1:* your real query list (each query and what
+should be on top), and which of the five points above you want changed.
+
+* Out of scope
+Command guessing (the plug-in point is written above), music, learning from what
+you skip, ranking by what is open or the current directory.
+
+* Proposed changes to FOUNDATION.org
+None.
