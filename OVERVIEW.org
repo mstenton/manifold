@@ -20,8 +20,10 @@ One binary, =manifold=, plays two parts:
 - Every other subcommand is a client. The first one starts the daemon if it
   isn't running. =manifold rofi= is the rofi frontend, also a client.
 
-They talk over a Unix socket using newline-delimited JSON. The protocol, every
-=--json= output and the Lua surface are *unstable* until 1.0.
+They talk over a Unix socket using newline-delimited JSON, written down in
+[[file:docs/PROTOCOL.org][docs/PROTOCOL.org]] (every message with an example, tested
+against the code). The protocol, every =--json= output and the Lua surface are
+*unstable* until 1.0.
 
 Install with =scripts/install= (the binary and =scripts/manifold-rofi=, side by
 side in =~/.local/bin=, or another prefix you give it). It needs a Rust

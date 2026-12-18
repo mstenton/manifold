@@ -43,6 +43,7 @@ pace he can follow and explain as you go.
 | FOUNDATION.org          | Marcus                        | Invariants, hypotheses and ideas. Agents propose, never edit.  |
 | ROADMAP.org             | Marcus                        | His notebook. Read it; don't edit it.                          |
 | docs/slices/NN-name.org | agent, one per slice          | Goal, what was built, walkthrough, what was learned            |
+| docs/PROTOCOL.org       | agent                         | The wire protocol, every message with a tested example         |
 | CHANGELOG.org           | agent drafts, Marcus edits    | One entry per release                                          |
 | rustdoc                 | agent                         | Implementation detail, next to the code                        |
 

@@ -1,0 +1,322 @@
+#+title: The Manifold protocol
+#+date: [2026-12-19 Sat]
+#+startup: showall
+
+How a client talks to the daemon. *Unstable until 1.0*: the protocol string
+below changes whenever anything here does, and a client or daemon that sees a
+different one treats the other as stale.
+
+Every example below is a named block (=request-*= or =response-*=). A test
+(=core/tests/protocol_spec.rs=) parses each one with the real types and checks
+that writing it back gives the same JSON, that every kind of message has at
+least one example, and that the daemon's own replies match the ones marked as
+checked live. If this page and the code disagree, that test fails.
+
+* Transport and framing
+- A Unix stream socket: =$XDG_RUNTIME_DIR/manifold/manifold.sock= (mode 0600,
+  in a directory of mode 0700). There is no other transport and no
+  authentication: whoever can open the socket is the user.
+- One message is one JSON object on one line, UTF-8, ended by =\n=. A newline
+  inside a string is written =\n= by JSON, so a line never contains a raw one.
+- A message is complete only with its newline: a stream that ends in the middle
+  of a line is an error, not a message.
+- *Limits.* The daemon reads at most *1048576 bytes* (1 MiB) in a request line.
+  A longer one is answered with =error= (see below) and the connection is
+  closed, since a cut line cannot be resynchronised. A client reads at most
+  *33554432 bytes* (32 MiB) in a response line (a full 5000-item snapshot is
+  about 3 MB) and treats a longer one as a broken connection.
+- *A client that stops reading is dropped.* Every write the daemon makes has a
+  deadline of 10 seconds without progress. After that the connection is closed,
+  its running query is cancelled, and it no longer counts in =status=. Keep
+  reading, or expect to be disconnected.
+- Every message has a ="type"=. Requests other than =query= carry an =id=
+  chosen by the client, which the reply echoes. Unknown fields are ignored;
+  absent optional fields mean their default.
+
+* Starting a conversation: =hello=
+Each side sends =hello= first. The daemon answers requests only after it has
+received one; before that, any other request is refused.
+
+#+name: request-hello
+#+begin_src json
+{"type":"hello","version":"0.3.3","protocol":"0-unstable.4","build":"3f2a9c01d4e5b678"}
+#+end_src
+
+#+name: response-hello
+#+begin_src json
+{"type":"hello","version":"0.3.3","protocol":"0-unstable.4","build":"3f2a9c01d4e5b678","pid":4242}
+#+end_src
+
+- =version= is the package version; =protocol= is the string at the top of this
+  page (=0-unstable.4=); =build= identifies the exact executable (two builds of
+  one version differ), so a reinstall is noticed.
+- *The version rule.* The daemon and a client are the same only if version,
+  protocol and build all match. The =manifold= command replaces a daemon that
+  differs (it asks it to shut down, and signals it only if it will not go). A
+  client written by someone else should at least compare =protocol= and stop
+  with a message if it differs.
+- =pid= (daemon only) is for display. *Never signal it:* a process can say any
+  number. A client that needs the daemon's pid for that reads it from the
+  kernel's record of the connection (=SO_PEERCRED=).
+
+Before =hello=:
+
+#+name: response-error-no-hello
+#+begin_src json
+{"type":"error","message":"send hello first"}
+#+end_src
+
+* Queries
+A query asks "what matches this text?" and gets a stream of answers.
+
+#+name: request-query
+#+begin_src json
+{"type":"query","gen":7,"text":"fire","order":"ranked"}
+#+end_src
+
+| field     | meaning                                                              |
+|-----------+----------------------------------------------------------------------|
+| =gen=     | The query's generation: a number that must *increase* on a connection. |
+| =text=    | What to look for.                                                    |
+| =domain=  | Only providers of this domain (=apps=, =files=, =commands=).         |
+| =scope=   | Look *inside* the item with this id (a folder, the commands prompt). |
+| =order=   | =stable= (the default when absent) or =ranked=.                      |
+| =explain= | With =ranked=: say how each score was made up. An error with =stable=. |
+| =literal= | =true=: match =text= as typed (see below). Absent means =false=.     |
+
+- *=stable=* orders by group (for a scoped query), then domain, then id. It
+  reads no usage and sends no =ranks=. *=ranked=* orders by match class, score,
+  use and weights, and sends =ranks=.
+- *A prefix is a shorthand.* A query with no =domain= and no =scope= whose text
+  begins with a prefix the daemon knows (=>= for commands, by default) is turned
+  into the same query scoped to what the prefix names. Everything a prefix does
+  has an explicit request: =scope= is the capability (=prefixes= and =scopes=
+  list them). The other direction is =literal=: with it, a leading =>= is only a
+  character. =literal= changes nothing for a query that already has a =scope= or
+  a =domain=, which never expand a prefix.
+
+#+name: request-query-literal
+#+begin_src json
+{"type":"query","gen":8,"text":">echo hi","order":"stable","literal":true}
+#+end_src
+
+#+name: request-query-scoped
+#+begin_src json
+{"type":"query","gen":9,"text":"echo hi","scope":"commands:prompt","order":"ranked"}
+#+end_src
+
+** What comes back
+For each query, zero or more =results= carrying the generation, then one with
+=done= true. A new query on the same connection *cancels the one before it*; the
+older one's messages stop (a message already on its way may still arrive: ignore
+any whose =gen= is not the one you are showing).
+
+*A snapshot* has =items=: the *whole* list, best first. It replaces whatever you
+held for this generation; show it as sent and never sort or merge.
+
+#+name: response-snapshot
+#+begin_src json
+{"type":"results","gen":7,"items":[{"id":"firefox.desktop","domain":"apps","type":"app","label":"Firefox","properties":{},"actions":[{"id":"launch","label":"Launch","default":true}]}],"ranks":[{"group":0,"class":2,"score":412}],"partial":false,"done":false}
+#+end_src
+
+- =ranks= runs in step with =items= (same length) and is present only for
+  =ranked=. =class= is how the query matched (1 is "the name is the query",
+  larger is looser; 0 when nothing was typed); compare it before =score=.
+  =group= is an explicit section number and counts for a scoped query.
+
+*A heartbeat* is a =results= with *no =items= and no =done=* (=done= false). The
+daemon sends one every 2 seconds while a query is still running, so a client can
+tell "still working" from "stuck". It changes nothing: keep the list you have. A
+client that hears nothing for 10 seconds should give up (the =manifold= client
+does).
+
+#+name: response-heartbeat
+#+begin_src json
+{"type":"results","gen":7,"partial":false,"done":false}
+#+end_src
+
+*The final message* has =done= true. It carries =items= only if the list changed
+since the last snapshot; *a final message without =items= means the list you
+already hold is the final one.* So a client must keep the last snapshot until it
+sees =done=.
+
+#+name: response-final-without-items
+#+begin_src json
+{"type":"results","gen":7,"partial":false,"done":true}
+#+end_src
+
+- =partial= true means more matched than were sent, or the search was cut short
+  (a time or size cut): the list is a good answer, not a complete one.
+- For a scoped query (sent that way, or made one by a prefix) the final message
+  also says which scope it ran in, and that scope's =parent=, so a client need
+  not look them up:
+
+#+name: response-final-scoped
+#+begin_src json
+{"type":"results","gen":9,"partial":false,"done":true,"parent":"commands:root","scope":{"id":"commands:prompt","label":"Commands"}}
+#+end_src
+
+** A query that fails
+A query that cannot be answered ends with =error= carrying its =gen=, instead of
+a final =results=. A scoped query whose scope cannot be read (an unreadable
+folder) fails this way, naming it, rather than answering with an empty list.
+
+#+name: response-error-query
+#+begin_src json
+{"type":"error","gen":9,"message":"cannot read /root: Permission denied"}
+#+end_src
+
+An out-of-order generation is refused the same way and the old query keeps
+running:
+
+#+name: response-error-generation
+#+begin_src json
+{"type":"error","gen":3,"message":"generation must increase (latest is 9)"}
+#+end_src
+
+* Actions
+=act= carries out an action on an item. =action= defaults to the item's default
+one. The optional =context= is what the client knew when it acted (its
+environment and working directory); the daemon only carries it to the code that
+runs the action, for that one action, and never stores it.
+
+#+name: request-act
+#+begin_src json
+{"type":"act","id":11,"item":"command:echo hi","action":"run","context":{"env":{"PATH":"/usr/bin:/bin","HOME":"/home/u"},"cwd":"/home/u/src"}}
+#+end_src
+
+#+name: response-act-ok
+#+begin_src json
+{"type":"act_result","id":11,"ok":true}
+#+end_src
+
+#+name: response-act-error
+#+begin_src json
+{"type":"act_result","id":11,"ok":false,"error":"item command:echo hi has no action 'launch' (offered: [\"run\", \"show\"])"}
+#+end_src
+
+An action that means "go inside this item" (entering a folder) answers with
+=browse=: the id to query as a =scope= next.
+
+#+name: response-act-browse
+#+begin_src json
+{"type":"act_result","id":12,"ok":true,"browse":"/home/u/src"}
+#+end_src
+
+- *Which =PATH= counts.* The shell and the terminal wrapper are resolved once,
+  from the daemon's own =PATH=, and run by that absolute path; the command line
+  inside the shell runs with the client's =context.env=, =PATH= included. What
+  is offered and what runs are the same program: a missing shell removes =run=,
+  =show= and =terminal= from the item's =actions=, so they cannot be asked for.
+  Apps and files are offered on the daemon's =PATH= and started on the
+  client's; a "command not found" error says which =PATH= it looked on.
+- After a =shutdown= has been requested, =act= is refused with the message
+  =the daemon is shutting down=; actions already running finish first.
+- Ids are *opaque*. A run's id names one run of one daemon, forever: after a
+  restart an old run id names nothing, and is never reused for another command.
+
+* The other requests
+#+name: request-status
+#+begin_src json
+{"type":"status","id":1}
+#+end_src
+
+#+name: response-status
+#+begin_src json
+{"type":"status","id":1,"pid":4242,"version":"0.3.3","uptime_s":86,"clients":2,"components":[{"role":"provider","name":"freedesktop"},{"role":"integrator","name":"shell"}]}
+#+end_src
+
+=clients= counts connected clients, including the one asking.
+
+#+name: request-doctor
+#+begin_src json
+{"type":"doctor","id":2}
+#+end_src
+
+#+name: response-doctor
+#+begin_src json
+{"type":"doctor","id":2,"checks":[{"name":"shell","state":"ok","detail":"sh -c (commands run under /usr/bin/sh, found on the daemon's PATH)"},{"name":"terminal","state":"missing","detail":"no terminal found","cost":"the 'run in a terminal' action is not offered"}]}
+#+end_src
+
+A check's =state= is =ok=, =missing= (something optional is absent; =cost= says
+what that removes) or =degraded=.
+
+#+name: request-item
+#+begin_src json
+{"type":"item","id":3,"item":"firefox.desktop"}
+#+end_src
+
+#+name: response-item
+#+begin_src json
+{"type":"item","id":3,"item":{"id":"firefox.desktop","domain":"apps","type":"app","label":"Firefox","properties":{},"actions":[{"id":"launch","label":"Launch","default":true}]}}
+#+end_src
+
+An id no provider knows is =null=, not an error:
+
+#+name: response-item-unknown
+#+begin_src json
+{"type":"item","id":3,"item":null}
+#+end_src
+
+#+name: request-prefixes
+#+begin_src json
+{"type":"prefixes","id":4}
+#+end_src
+
+#+name: response-prefixes
+#+begin_src json
+{"type":"prefixes","id":4,"prefixes":[{"name":"commands","text":">","default_text":">","scope":"commands:prompt","scope_label":"Commands","provider":"commands","source":"default","removed":false}]}
+#+end_src
+
+=source= is =default=, or =configured= when configuration rebound or removed the
+prefix (then =text= may be =null= and =removed= true). The core says only that,
+never how it was configured.
+
+#+name: request-scopes
+#+begin_src json
+{"type":"scopes","id":5}
+#+end_src
+
+#+name: response-scopes
+#+begin_src json
+{"type":"scopes","id":5,"scopes":[{"id":"commands:prompt","label":"Commands","domain":"commands","type":"prompt","provider":"commands","prefixes":[">"]}]}
+#+end_src
+
+=reload= rebuilds the daemon from the current configuration and is answered with
+an =act_result=: =ok=, or an error (the old setup stays in force).
+
+#+name: request-reload
+#+begin_src json
+{"type":"reload","id":6}
+#+end_src
+
+=shutdown= asks the daemon to stop serving. It is answered with an =act_result=,
+the socket goes away, and runs that show output are stopped (plain runs keep
+going).
+
+#+name: request-shutdown
+#+begin_src json
+{"type":"shutdown","id":7}
+#+end_src
+
+* Errors
+An =error= has a =message=, and =id= or =gen= when it answers a request that had
+one. It is how the daemon says it could not understand or accept a request. The
+connection stays open unless the message says it is closing.
+
+#+name: response-error-bad-request
+#+begin_src json
+{"type":"error","message":"bad request: unknown variant `frobnicate`, expected one of `hello`, `query`, `act`, `status`, `doctor`, `reload`, `shutdown`, `item`, `prefixes`, `scopes` at line 1 column 23"}
+#+end_src
+
+A request line over the limit is answered, and then the connection is closed:
+
+#+name: response-error-too-large
+#+begin_src json
+{"type":"error","message":"request too large (limit 1048576 bytes)"}
+#+end_src
+
+* What is not promised
+Everything here is unstable until 1.0: field names, the set of requests, the
+limits and the deadline. Ids are opaque. The order of =items= is the daemon's;
+a client shows it as sent. The text of =message= and =detail= is for people.

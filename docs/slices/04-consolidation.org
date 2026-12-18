@@ -362,3 +362,6 @@ slow-reader disconnects; the run-id and partial changes of 0.3.2 are already in
    longer OVERVIEW section. Default: new file.
 4. A test that bans raw =libc::kill= outside =signal.rs=. Default: yes.
 5. Bump to =0-unstable.4= (needed for =literal= to be honest). Default: yes.
+
+** Friend test (0.3.3, 2026-12-19)
+=scripts/friend-test= (podman): Arch Linux passed, Debian GNU/Linux 13 (trixie) passed; =friend-test local= passed before each step's commit. =cargo test= three times, fmt, clippy and rustdoc clean. Built: signal.rs (step 1), replacement errors and "configured" (2), PATH rule (3), =literal= and protocol .4 (4), limits and write deadline (5), docs/PROTOCOL.org with tested examples (6). One test race (a child's pid written before it ignored SIGTERM) was found under load and fixed.

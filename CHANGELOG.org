@@ -5,6 +5,40 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.3.3
+Contracts say what they do: what is offered is what runs, a shorthand has an
+explicit form, and the protocol is written down and tested.
+
+** Changed
+- *The protocol changed* (=0-unstable.4=; an old client or daemon is replaced like
+  any stale one). It is now written in =docs/PROTOCOL.org=, with every message
+  as an example that a test parses and writes back.
+- *What is offered is what runs.* The daemon looks up the shell and the terminal
+  once, on its own =PATH=, and runs them by that path; the command inside the
+  shell sees the client's =PATH=. With no shell, =run=, =show=, =terminal= and
+  =rerun= are not offered (before, they were offered and then failed).
+  =doctor= says so.
+- A relative program (=./tool=) is looked for in the directory it will run in,
+  and "command not found" says whose =PATH= (or which directory) it searched.
+- *An action that replaces itself, two that replace each other, or a replaced
+  action that replaces another* are named errors, not an order-dependent result.
+- *A request over 1 MiB is refused and the connection closed.* A client that
+  stops reading for 10 seconds is disconnected and its query cancelled, so it
+  cannot hold the daemon's threads. A message missing its newline at the end of
+  the stream is an error.
+- =prefixes= reports =source= as =default= or =configured= (it was =lua=).
+  =explain= and =doctor= no longer name the configuration file.
+
+** Added
+- =manifold search --literal <words>= (the wire's =literal=): match the words as
+  typed; a leading =>= is a character, not the commands prompt.
+- One guarded way to signal a process or group (=manifold_core::signal=): it
+  refuses pid 1 and below, and a test fails if a raw =kill= appears anywhere.
+
+** Fixed
+- Replacing a stale daemon signals the pid the kernel reports for its socket (as
+  before, never the one it says in =hello=) and now refuses a pid of 1 or below.
+
 * 0.3.2
 Nothing lies: a result, an error or an id now says what it is.
 
