@@ -16,26 +16,16 @@ const POLL: Duration = Duration::from_millis(50);
 /// (A group that has no members cannot be signalled, and its id is not reused
 /// while it has any.)
 fn group_alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only checks that the group exists.
-    unsafe { libc::kill(-(pid as i32), 0) == 0 }
+    manifold_core::signal::group_exists(pid)
 }
 
 /// Signal the process group `pid` led. A group that is already gone is not a
-/// failure (that is what was wanted); anything else (permission, a bad pid) is.
+/// failure (that is what was wanted); anything else (permission, a pid that is
+/// not a process group, see [`manifold_core::signal`]) is.
 fn signal_group(pid: u32, signal: i32) -> Result<(), String> {
-    // kill(-0) is the caller's own group and kill(-1) is every process the user
-    // owns: neither is ever a run's group.
-    let group = i32::try_from(pid)
-        .ok()
-        .filter(|g| *g > 1)
-        .ok_or_else(|| format!("pid {pid} is not a process group"))?;
-    // SAFETY: kill(2) with a negative pid signals a process group; the pid is
-    // that of a child we started, and its group is only signalled while the
-    // store shows the run as running or its pipe as still open.
-    if unsafe { libc::kill(-group, signal) } == 0 {
+    let Err(error) = manifold_core::signal::kill_group(pid, signal) else {
         return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
+    };
     if error.raw_os_error() == Some(libc::ESRCH) {
         Ok(())
     } else {

@@ -17,6 +17,7 @@ pub mod plugin;
 pub mod protocol;
 pub mod rank;
 pub mod server;
+pub mod signal;
 pub mod usage;
 
 pub use client::Client;

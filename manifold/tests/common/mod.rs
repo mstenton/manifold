@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 use manifold_core::Client;
+use manifold_core::signal;
 use std::path::Path;
 
 /// Processes (other than this one) whose environment says
@@ -51,15 +52,15 @@ pub fn reap(runtime: &Path) {
             return;
         }
         for pid in left {
-            // SAFETY: signals processes this test started (found by their
-            // private runtime directory); never this test's own group.
-            unsafe {
-                let group = libc::getpgid(pid);
-                if group > 0 && group != mine {
-                    libc::kill(-group, libc::SIGKILL);
-                }
-                libc::kill(pid, libc::SIGKILL);
+            // Processes this test started (found by their private runtime
+            // directory); never this test's own group. `signal` refuses pids
+            // that are not processes (0, 1), whatever is found.
+            // SAFETY: getpgid only reads.
+            let group = i64::from(unsafe { libc::getpgid(pid) });
+            if group > 1 && group != i64::from(mine) {
+                let _ = signal::kill_group(group, libc::SIGKILL);
             }
+            let _ = signal::kill_process(pid, libc::SIGKILL);
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }

@@ -3,6 +3,7 @@
 mod common;
 
 use manifold_core::Client;
+use manifold_core::signal;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -253,7 +254,7 @@ fn stopping_the_daemon_stops_runs_that_show_output_but_not_plain_runs() {
         "a run that shows output must not outlive the daemon"
     );
     assert!(alive(plain), "a plain run must survive the daemon");
-    unsafe { libc::kill(-(plain as i32), libc::SIGTERM) };
+    signal::kill_group(plain, libc::SIGTERM).unwrap();
 }
 
 /// The daemon's pid, from `status`.
@@ -297,8 +298,8 @@ fn signal_the_daemon(signal: i32) {
     let (shown, plain) = (run_pid(&w, "sleep 30"), run_pid(&w, "sleep 31"));
     assert!(alive(shown) && alive(plain));
 
-    // SAFETY: signals the daemon this test started (its pid from `status`).
-    unsafe { libc::kill(daemon, signal) };
+    // The daemon this test started (its pid from `status`).
+    signal::kill_process(daemon, signal).unwrap();
     wait_until("the daemon to exit", || !alive(daemon.into()));
     assert!(
         !w.p("run/manifold/manifold.sock").exists(),
@@ -312,7 +313,7 @@ fn signal_the_daemon(signal: i32) {
 
     // Nothing the daemon started inherited its signal handling: the plain run
     // dies to an ordinary SIGTERM to its group.
-    unsafe { libc::kill(-(plain as i32), libc::SIGTERM) };
+    signal::kill_group(plain, libc::SIGTERM).unwrap();
     wait_until("the plain run to take SIGTERM", || !alive(plain));
 }
 
@@ -330,7 +331,7 @@ fn sigint_is_a_requested_shutdown_too() {
 fn a_client_after_a_signalled_shutdown_starts_a_fresh_daemon() {
     let w = World::new();
     let first = daemon_pid(&w);
-    unsafe { libc::kill(first, libc::SIGTERM) };
+    signal::kill_process(first, libc::SIGTERM).unwrap();
     wait_until("the daemon to exit", || !alive(first.into()));
     let second = daemon_pid(&w);
     assert_ne!(first, second);
@@ -362,7 +363,7 @@ fn history_is_written_under_state_and_a_leading_space_is_left_out() {
     assert!(!prompt.contains("secret"), "{prompt}");
     // And it is still there after the daemon restarts.
     let daemon = daemon_pid(&w);
-    unsafe { libc::kill(daemon, libc::SIGTERM) };
+    signal::kill_process(daemon, libc::SIGTERM).unwrap();
     wait_until("the daemon to exit", || !alive(daemon.into()));
     assert!(text(&with_sh(&w, &["search", ">"])).contains("command:echo remembered"));
 }
@@ -497,7 +498,7 @@ fn the_guard_also_kills_a_run_whose_daemon_is_already_gone() {
     let w = World::new();
     let daemon = daemon_pid(&w);
     with_sh(&w, &["act", "command:sleep 42"]);
-    unsafe { libc::kill(daemon, libc::SIGTERM) };
+    signal::kill_process(daemon, libc::SIGTERM).unwrap();
     wait_until("the daemon to exit", || !alive(daemon.into()));
     // The plain run is an orphan now; only the guard can find it.
     assert!(!common::leftovers(&w.p("run")).is_empty());

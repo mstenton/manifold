@@ -373,6 +373,7 @@ dependencies = [
 name = "manifold-core"
 version = "0.3.2"
 dependencies = [
+ "libc",
  "nucleo-matcher",
  "serde",
  "serde_json",

@@ -323,14 +323,9 @@ impl Store {
     #[doc(hidden)]
     pub fn kill_all_for_tests(&self) {
         for run in self.all() {
-            // 0 and 1 are never a group of ours: -0 is our own group and -1 is
-            // every process the user owns.
-            if let Ok(pid) = i32::try_from(run.pid)
-                && pid > 1
-            {
-                // SAFETY: signals a process group this store started.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-            }
+            // Refuses pid 0 and 1 (see `manifold_core::signal`); a refused or
+            // already-gone group is nothing to report here.
+            let _ = manifold_core::signal::kill_group(run.pid, libc::SIGKILL);
         }
     }
 

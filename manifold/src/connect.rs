@@ -14,6 +14,7 @@
 use crate::{identity, paths};
 use manifold_core::Client;
 use manifold_core::protocol::PROTOCOL;
+use manifold_core::signal;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -177,14 +178,15 @@ fn remove_stale(socket: &Path, pid: Option<i32>, leave: Duration) -> Result<(), 
         if !owns(socket, pid) {
             return Ok(());
         }
-        // SAFETY: signals the process that owns our socket and failed the
-        // handshake, which is the old daemon being replaced.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        // Signals the process the kernel says owns our socket and failed the
+        // handshake, which is the old daemon being replaced. A refused pid
+        // (1 or below) falls through to the error below.
+        let _ = signal::kill_process(pid, libc::SIGTERM);
         if gone(socket, leave) || !owns(socket, pid) {
             return Ok(());
         }
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-        if gone(socket, leave) || !Path::new(&format!("/proc/{pid}")).exists() {
+        let _ = signal::kill_process(pid, libc::SIGKILL);
+        if gone(socket, leave) || !signal::process_exists(pid) {
             let _ = std::fs::remove_file(socket);
             return Ok(());
         }
@@ -217,26 +219,9 @@ fn owns(socket: &Path, pid: i32) -> bool {
 }
 
 /// The pid of the process at the other end of `client`'s socket, from the
-/// kernel's record of the connection.
+/// kernel's record of the connection, never from what the peer said in `hello`.
 fn peer_pid(client: &Client) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` are valid for SO_PEERCRED's output.
-    let rc = unsafe {
-        libc::getsockopt(
-            client.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    (rc == 0 && cred.pid > 1).then_some(cred.pid)
+    signal::peer_pid(client)
 }
 
 /// Start the daemon in its own session with no terminal, so closing
@@ -284,6 +269,35 @@ mod tests {
         );
         let _ = stale.kill();
         let _ = stale.wait();
+    }
+
+    #[test]
+    fn the_pid_to_signal_is_the_kernels_not_the_one_a_stale_daemon_claims() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("m.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        // A "daemon" of another version whose hello says it is pid 1.
+        let liar = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let hello = r#"{"type":"hello","version":"0","protocol":"x","build":"x","pid":1}"#;
+            (&stream)
+                .write_all(format!("{hello}\n").as_bytes())
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let probed = probe(&socket).unwrap();
+        let Probe::Stale { pid, .. } = probed else {
+            panic!("a daemon of another version is stale");
+        };
+        let me = i32::try_from(std::process::id()).unwrap();
+        assert_eq!(pid, Some(me), "the kernel's pid, not the claimed 1");
+        liar.join().unwrap();
     }
 
     #[test]

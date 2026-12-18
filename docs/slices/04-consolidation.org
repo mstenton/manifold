@@ -217,10 +217,13 @@ invariant /An expired id must never silently designate a different invocation./
    =read_message= buffer has no limit either.
 6. *No written protocol.* Only comments in =protocol.rs= and an OVERVIEW section.
 7. *Group signals.* After the pid-1 accident (0.3.2) =stop.rs= and the test guard
-   refuse pid <= 1, but nine other =libc::kill= calls do not: =connect.rs= (two,
-   on a pid the *peer* reported in =hello=), =manifold/tests/cli.rs= (six) and
-   =manifold/tests/common/mod.rs= (two). A daemon that says it is pid 1 would get
-   SIGKILL from a client.
+   refuse pid <= 1, but nine other =libc::kill= calls do not: =connect.rs= (two),
+   =manifold/tests/cli.rs= (six) and =manifold/tests/common/mod.rs= (two).
+   /Correction made while building:/ I first wrote that =connect.rs= signals a pid
+   the peer reported in =hello=. It does not: its =peer_pid= already used
+   =SO_PEERCRED= (the kernel's answer) and already refused pid <= 1. The two
+   kills were still unguarded, and the rule Marcus asked for (never the
+   =hello= pid) was already true but had no test.
 
 ** What I will build
 *** 1. One =kill_group= (and =kill_process=), used everywhere
@@ -233,8 +236,8 @@ invariant /An expired id must never silently designate a different invocation./
   tests.
 - *=connect.rs= never signals a pid the peer said in =hello=* (approved change).
   It signals the pid the *kernel* reports for the socket (=SO_PEERCRED=, read
-  with =getsockopt= by a new =signal::peer_pid(&UnixStream)=; std's =peer_cred=
-  is not stable). The =hello= pid stays for display (=status=, error text) only.
+  with =getsockopt=; std's =peer_cred= is not stable). This was already so; the
+  reading moves into =signal::peer_pid= and a test now holds it. The =hello= pid stays for display (=status=, error text) only.
   =kill_group='s guard remains the second check: a peer the kernel reports as
   pid <= 1 is refused, and the error is the existing "could not be stopped (pid
   N)"; nothing is signalled.
