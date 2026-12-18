@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Run by scripts/friend-test; not meant to be run by hand.
+#
+#   friend-test-inside container <arch|debian>   as root in a clean container:
+#       installs a toolchain, makes a user, runs `run` as that user
+#   friend-test-inside run                       as the user: install Manifold
+#       with the documented command, then check what a friend would meet
+#
+# `run` reads FRIEND_PREFIX (install there instead of ~/.local, for the local
+# dry run) and FRIEND_BARE=1 (the machine has none of the optional pieces, so
+# doctor must say each is missing).
+set -euo pipefail
+
+mode=${1:-run}
+
+if [ "$mode" = container ]; then
+    distro=$2
+    case $distro in
+        arch)
+            pacman -Syu --noconfirm --needed base-devel rust
+            ;;
+        debian)
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential curl ca-certificates
+            ;;
+    esac
+    useradd -m friend
+    mkdir /home/friend/manifold
+    tar -C /src --exclude=./target --exclude=./.git -cf - . | tar -C /home/friend/manifold -xf -
+    chown -R friend: /home/friend/manifold
+    if [ "$distro" = debian ]; then
+        # Debian's packaged Rust can be older than the edition we use.
+        su friend -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
+    fi
+    exec su friend -c 'cd ~/manifold && PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH FRIEND_BARE=1 bash scripts/friend-test-inside run'
+fi
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+distro=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")
+echo "machine: $distro"
+
+# 1. One documented command builds and installs it.
+if [ -n "${FRIEND_PREFIX:-}" ]; then
+    echo "command: scripts/install $FRIEND_PREFIX"
+    bash "$repo/scripts/install" "$FRIEND_PREFIX" >/dev/null
+    bin=$FRIEND_PREFIX/bin
+else
+    echo "command: scripts/install"
+    bash "$repo/scripts/install" >/dev/null
+    bin=$HOME/.local/bin
+fi
+[ -x "$bin/manifold" ] || fail "scripts/install did not put manifold in $bin"
+[ -x "$bin/manifold-rofi" ] || fail "scripts/install did not put manifold-rofi in $bin"
+ok "installed manifold and manifold-rofi in $bin"
+
+# From here on, the world is the friend's: a fresh home, and a runtime
+# directory, with only XDG's defaults (nothing set but HOME and the runtime dir).
+work=$(mktemp -d)
+export HOME=$work/home XDG_RUNTIME_DIR=$work/run
+mkdir -p "$HOME" && mkdir -m 700 "$XDG_RUNTIME_DIR"
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+export PATH="$bin:$PATH"
+cleanup() {
+    pid=$(manifold status --json 2>/dev/null | sed -n 's/.*"pid":\([0-9]*\).*/\1/p' || true)
+    [ -z "${pid:-}" ] || kill "$pid" 2>/dev/null || true
+    command rm -rf "$work"
+}
+trap cleanup EXIT
+
+# A desktop entry of our own, so there is at least one app to find. It is
+# made before the daemon starts: the daemon watches the application
+# directories that exist when it starts (see the slice doc).
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/friend-test.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Friend Test App
+Exec=touch $HOME/launched
+DESKTOP
+
+# A file to find, also made before the daemon starts: the file list is
+# walked once at start and refreshed after 60 s, so a file made a moment
+# later would take up to a minute to show up.
+mkdir -p "$HOME/Documents"
+: > "$HOME/Documents/friend-needle-file.txt"
+
+# 2. It works with no config file, and the first CLI call starts the daemon.
+[ ! -e "$HOME/.config/manifold" ] || fail "a config exists before the test"
+[ ! -e "$XDG_RUNTIME_DIR/manifold/manifold.sock" ] || fail "a daemon is already running"
+manifold status >/dev/null || fail "manifold status failed with no config"
+[ -S "$XDG_RUNTIME_DIR/manifold/manifold.sock" ] || fail "the first call did not start the daemon"
+ok "the first call started the daemon; the socket is in the runtime directory"
+
+# 3. list apps returns the machine's apps, and launching one works.
+for _ in $(seq 40); do
+    manifold list apps | grep -q "Friend Test App" && break
+    sleep 0.25
+done
+apps=$(manifold list apps)
+echo "$apps" | grep -q "Friend Test App" || fail "list apps does not show the app made for the test"
+ok "list apps returned $(echo "$apps" | wc -l) app(s), including the test app"
+manifold act friend-test.desktop || fail "act on the test app failed"
+for _ in $(seq 40); do [ -e "$HOME/launched" ] && break; sleep 0.25; done
+[ -e "$HOME/launched" ] || fail "launching the test app did not run it"
+ok "launching an app works"
+
+# 4. Missing optional pieces only remove abilities, and doctor says which.
+doctor=$(manifold doctor)
+for piece in "terminal" "file opener" "rofi" "rofi-blocks"; do
+    echo "$doctor" | grep -qE "^(ok|missing|degraded) +$piece:" || fail "doctor says nothing about: $piece"
+done
+ok "doctor reports terminal, file opener, rofi and rofi-blocks"
+if [ "${FRIEND_BARE:-}" = 1 ]; then
+    for piece in "terminal" "file opener" "rofi" "rofi-blocks"; do
+        echo "$doctor" | grep -qE "^missing +$piece:" || fail "doctor should say $piece is missing here"
+    done
+    ok "doctor says each optional piece is missing, and the rest still works"
+    # The launcher script says plainly what is missing instead of failing oddly.
+    msg=$(manifold-rofi 2>&1 || true)
+    echo "$msg" | grep -q "rofi is not installed" || fail "manifold-rofi should say rofi is not installed: $msg"
+    ok "manifold-rofi says rofi is not installed"
+fi
+
+# 5. File search finds files under $HOME.
+found=
+for _ in $(seq 80); do
+    if manifold search friend-needle-file 2>/dev/null | grep -q "friend-needle-file.txt"; then found=1; break; fi
+    sleep 0.25
+done
+[ -n "$found" ] || fail "file search did not find a file under \$HOME"
+ok "file search found a file under \$HOME"
+
+# 6. Config, state, cache and the socket live in XDG locations, and nothing
+# else was written under the home folder.
+[ -f "$HOME/.local/state/manifold/usage.json" ] || fail "usage counts are not in \$XDG_STATE_HOME/manifold"
+[ ! -e "$HOME/.config/manifold" ] || fail "something wrote a config directory"
+[ ! -e "$HOME/.cache/manifold" ] || fail "something wrote a cache directory"
+extra=$(cd "$HOME" && find . -type f | sort | grep -v -e '^./launched$' -e '^./Documents/friend-needle-file.txt$' \
+    -e '^./.local/share/applications/friend-test.desktop$' -e '^./.local/state/manifold/usage.json$' || true)
+[ -z "$extra" ] || fail "unexpected files under \$HOME: $extra"
+ok "state is in ~/.local/state/manifold, the socket in the runtime directory, nothing else written"
+
+# 7. A closed pipe ends a command quietly (no panic, and the daemon lives).
+for n in $(seq 3000); do : > "$HOME/a-fairly-long-file-name-number-$n.txt"; done
+err=$(manifold list files 2>&1 >/dev/null | head -c 300 || true)
+[ -z "$err" ] || fail "list files wrote to stderr: $err"
+piped=$( { manifold list files | head -1; } 2>&1 || true )
+echo "$piped" | grep -q "panicked" && fail "a closed pipe made manifold panic: $piped"
+manifold status >/dev/null || fail "the daemon did not survive a closed pipe"
+ok "a closed pipe is quiet and the daemon survives"
+
+echo "FRIEND TEST PASSED on: $distro"

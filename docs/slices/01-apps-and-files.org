@@ -6,7 +6,7 @@ A journal, not rules. A later slice may overturn anything here; if it does,
 it says so. This slice is release 0.1.0: a launcher for apps and files,
 searched and opened from rofi through rofi-blocks, with Lua for config.
 
-Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua, with the follow-up below). Milestone 5 (rofi) is built; see its section. The rest of this document is added as each
+Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua, with the follow-up below). Milestone 5 (rofi) and 6 (release) are built; see their sections. The rest of this document is added as each
 milestone finishes.
 
 * Goal
@@ -733,6 +733,78 @@ manifold --root ~/.local=; =~/.local/bin= is on his =PATH= ahead of
 ** Left out on purpose (ideas, not built)
 Icons, previews, multi-select, a key map in Lua, retrying a lost daemon
 connection (the frontend exits with a message), cross-domain ranking.
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 6: the release
+** What was built
+- =scripts/install [prefix]=: the one documented command. It checks for cargo
+  and a C compiler (naming what to install if either is missing), runs
+  =cargo install --path manifold --root <prefix> --locked --force= and copies
+  =scripts/manifold-rofi= into the same =bin=, so both are installed together
+  (default =~/.local/bin=). =manifold-rofi= runs the =manifold= next to it.
+- =scripts/friend-test= and =scripts/friend-test-inside=: the friend test as a
+  script. Containers (=podman= or =docker=) of =archlinux:latest= and
+  =debian:stable= install a toolchain, create a user, run =scripts/install=
+  and check, in a fresh home with only XDG's defaults: the install put both
+  files in =~/.local/bin=; it works with no config; the first CLI call starts
+  the daemon and the socket is in the runtime directory; =list apps= returns
+  apps (one made for the test, so there is always at least one) and launching
+  it works; =doctor= says =terminal=, =file opener=, =rofi= and =rofi-blocks=
+  are *missing* and =manifold-rofi= says rofi isn't installed; file search
+  finds a file under =$HOME=; state is in =~/.local/state/manifold= and nothing
+  else was written under home; a closed pipe is quiet and the daemon survives.
+  =scripts/friend-test local= runs the same checks on this machine in a private
+  home (a dry run; it can't show missing-piece behaviour).
+- =manifold doctor= now reports rofi and the rofi-blocks plugin (the client adds
+  these lines; the daemon can't see rofi). Missing ones say the rofi frontend
+  can't open and the command line still works.
+- The closed-pipe panic is fixed: client commands (not the daemon) restore
+  SIGPIPE's default, so =manifold list files | head -1= ends quietly. The
+  daemon keeps ignoring it, or a client hanging up mid-reply would kill it. A
+  test fails without the fix (checked by disabling it).
+- =CHANGELOG.org= (draft of 0.1.0), =OVERVIEW.org= rewritten to be true and
+  shorter (no milestone history), README install
+  section. The leftover v2 =~/.local/bin/manifold-shell= was removed (Marcus).
+- Tests: 167 in total (162 before: 3 on the rofi doctor lines, 2 through the binary), plus the friend test.
+
+** Friend test result
+- *Local dry run, this machine (Arch Linux), =scripts/friend-test local=:
+  PASSED*, every check above except the missing-piece ones (rofi and the
+  plugin are installed here). It found two real problems in the test itself,
+  both about timing, not code: a desktop-entry directory or a file made *after*
+  the daemon starts isn't seen at once (the watcher covers directories that
+  existed at start; the file list is refreshed every 60 s), so the test makes
+  its fixtures first. Both limits are documented in OVERVIEW.org and the
+  CHANGELOG.
+- *Arch Linux and Debian stable containers: NOT RUN.* Neither podman nor docker
+  is installed here, and I did not install one. Command to run it where one
+  exists: =scripts/friend-test= (or =arch= / =debian=). Record the result below.
+  Debian's packaged Rust may be too old, so the script installs Rust with
+  rustup there; that path has never run.
+
+| Target        | Command                       | Result  |
+|---------------+-------------------------------+---------|
+| Arch (local)  | =scripts/friend-test local=   | passed  |
+| Arch (image)  | =scripts/friend-test arch=    | not run |
+| Debian stable | =scripts/friend-test debian=  | not run |
+
+** Decisions and why
+- *The test makes its own app and file.* A bare container may have no desktop
+  entries, and "list apps returns the container's apps" must be checkable.
+- *Client commands reset SIGPIPE; the daemon does not.* Rust ignores it, which
+  turns a closed pipe into a panic in =println!=. Resetting it for the
+  short-lived commands is the standard fix and avoids touching every print.
+- *The rofi checks live in the client.* The daemon has no business knowing about
+  rofi; the CLI's =doctor= adds the lines, so the "no backend name in the core"
+  rule still holds (they are in the binary, which already names the frontend).
+- *No version bump and no tag.* Marcus edits the changelog and overview, bumps
+  and tags the release himself. The workspace version is still =0.0.0=.
+
+** Left out on purpose (ideas, not built)
+Watching a directory created after start-up, reusing a walk across reloads,
+a daemon stop command, a log file, packaging beyond =scripts/install=.
 
 ** Proposed changes to FOUNDATION.org
 None.

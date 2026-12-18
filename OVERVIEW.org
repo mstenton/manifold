@@ -6,249 +6,204 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: slice 01, milestone 5. Apps and files can be listed, searched, opened
-and (for folders) browsed from the CLI and from rofi, and =init.lua= can add
-settings, items and actions.
+Status: release 0.1.0 (slice 01). Manifold finds apps and files, and lets you
+launch, open and browse them from the command line or from rofi. =init.lua=
+adds settings, items and actions.
 
 * The shape
 One binary, =manifold=, plays two parts:
 - =manifold daemon= is the service. It holds shared state and answers clients.
 - Every other subcommand is a client. The first one starts the daemon if it
-  isn't running.
+  isn't running. =manifold rofi= is the rofi frontend, also a client.
 
-They talk over a Unix socket using newline-delimited JSON. The protocol and
-every =--json= output are *unstable* until 1.0.
+They talk over a Unix socket using newline-delimited JSON. The protocol, every
+=--json= output and the Lua surface are *unstable* until 1.0.
+
+Install with =scripts/install= (the binary and =scripts/manifold-rofi=, side by
+side in =~/.local/bin=, or another prefix you give it). It needs a Rust
+toolchain and a C compiler (Lua is built in). =scripts/friend-test= checks that
+a clean machine gets a working Manifold from that one command.
 
 * Crates
 - =core/= (=manifold-core=): the generic concepts and nothing else. Items,
   actions, queries, the wire messages, the server, the client library, fuzzy
   matching, usage counts, and three traits (=Provider=, =Adapter=,
-  =Integrator=) that anything contributing to Manifold implements. It has no
-  code, type or name for any particular domain or backend, and it starts and
-  answers queries with none loaded.
-- =domains/= (=manifold-domains=): what kinds of things mean. Apps: the =app=
-  item type, its properties, the actions that apply (=launch= and the app's
-  own extra actions) and the adapter that offers them. Files: the =file= and
-  =folder= types, the =path= property, the actions =open= and =enter= and
-  their adapter. No OS code.
-- =plugins/freedesktop/= (=manifold-plugin-freedesktop=): everything about
-  freedesktop systems. A provider that reads desktop entries and watches for
-  changes, an integrator that starts processes, and an integrator that opens
-  files with =xdg-open= (or a configured opener). One package for one
-  ecosystem; it depends on core and domains only.
-- =plugins/filesystem/= (=manifold-plugin-filesystem=): file and folder
-  items, a shared in-memory walk for search, folder listings, and the
-  =enter= integrator. Not specific to Linux; it depends on core and domains
-  only.
-- =lua/= (=manifold-lua=): runs =init.lua= and turns it into data: settings,
-  items and action rules. It provides the declared items (a provider) and
-  offers the rules' actions (an adapter). It depends on core and domains
-  only; which plugin a setting reaches is the binary's decision.
-- =manifold/= (the binary): the CLI, the rofi frontend (=rofi.rs=), the
-  daemon's start-up, and the auto-start and version handshake. It is the only place that decides what
-  gets registered (=manifold/src/daemon.rs=).
+  =Integrator=). It has no code, type or name for any particular domain or
+  backend, and it starts and answers queries with none loaded.
+- =domains/= (=manifold-domains=): what kinds of things mean, with no OS code.
+  Apps (the =app= type, its properties, =launch= and an app's extra actions).
+  Files (=file= and =folder=, the =path= property, =open= and =enter=).
+  Commands (what an action runs: its own =argv= parameter, else the domain's).
+- =plugins/freedesktop/= (=manifold-plugin-freedesktop=): desktop entries as
+  =app= items (with a watcher), the integrator that starts processes, and the
+  one that opens files with =xdg-open= (or a configured opener).
+- =plugins/filesystem/= (=manifold-plugin-filesystem=): =file= and =folder=
+  items, the shared in-memory walk for search, folder listings, and the
+  =enter= integrator.
+- =lua/= (=manifold-lua=): runs =init.lua= and turns it into settings, items
+  and action rules.
+- =manifold/= (the binary): the CLI, the rofi frontend, the daemon's start-up
+  (=daemon.rs=, the one place that decides what is registered) and the
+  auto-start and version handshake.
 
-A test (=manifold/tests/layout.rs=) reads the real dependency graph and fails
-if a crate depends on something its role doesn't allow. It already knows the
-rules for crates that don't exist yet.
+Plugins and =lua/= depend on core and domains, never on each other.
+=manifold/tests/layout.rs= reads the real dependency graph and fails if a crate
+depends on something its role doesn't allow.
 
-* An item and its actions
+* Items, actions and ids
 An item is what a client sees: =id=, =domain=, =type=, =label=, optional
-=detail= and =icon=, free-form =properties=, and a list of =actions=
-(=id=, =label= and, for an action that carries its command, =params=). The
-core never reads =properties=.
+=detail= and =icon=, free-form =properties=, and =actions=. The core never
+reads =properties=.
 
-Actions are not stored on items. When an item goes out to a client, the core
-asks every adapter "what can be done with this item?" (using only its type and
-properties), then drops any action that no integrator says it can carry out
-right now. So a missing backend removes an action quietly, and no provider is
-involved in that decision.
+Actions are not stored on items. When an item goes out, the core asks every
+adapter "what can be done with this item?" (from its type and properties
+only), then drops any action no integrator says it can carry out right now. So
+a missing backend removes an action quietly, and no provider is involved. An
+action is an =id=, a =label=, optional =params= (text or a list of text only:
+a configured action's finished command), =default= and =replaces=.
 
-What the actions are never depends on the order adapters were registered in
-(that order only sets how they are listed):
+The result never depends on the order adapters were registered in (that order
+only sets how actions are listed):
 - The *default* action (what =act= does when none is named) is declared: the
-  adapter that offers it marks it =default=. No default marked means =act=
-  must be told which action; two defaults on one item is an error.
-- Two adapters offering the same action id is an error naming both adapters,
-  unless the later one declares =replaces= with that id. The replaced action
-  is dropped; the replacement takes its place and its default status. Two
-  actions replacing the same one is an error too.
+  adapter that offers it marks it. No default marked means =act= must be told
+  which action; two defaults on one item is an error.
+- Two adapters offering one action id is an error naming both adapters, unless
+  the later declares =replaces= with that id. The replaced action is dropped;
+  the replacement takes its place and its default status. Two actions
+  replacing the same one is an error too.
 - An error leaves that item without actions (so nothing runs by accident) and
   =doctor= lists it.
-=params= (an action's own parameters) hold text or a list of text only.
 
 ** Ids belong to one provider
-No two providers may know the same item id, and nothing is resolved by
-"whichever provider answers first".
+No two providers may know the same item id, and nothing is resolved by "whichever
+provider answers first".
 - When a provider is registered, the core checks the ids it claims up front
   (=Provider::claimed_ids=: a script's fixed items) against everything an
-  earlier provider can resolve, in both directions, and against the provider's
-  own list. A clash refuses the registration, with a message naming both
-  providers: =id 'x' is claimed by both provider 'lua' and provider
-  'filesystem'=.
+  earlier provider can resolve, in both directions, and against its own list. A
+  clash refuses the registration, naming both providers.
 - Providers whose ids are only known by looking (every path, every desktop
-  entry) can't be checked up front. If two of them ever recognise the same id,
-  the =act= (or scoped query) that asks about it fails with the same message.
+  entry) can't be checked up front. If two ever recognise the same id, the
+  =act= (or scoped query) that asks about it fails with the same message.
 
 * Apps
-** Finding them
-The freedesktop provider scans =applications/= under =$XDG_DATA_HOME= then
-each of =$XDG_DATA_DIRS= (defaults =~/.local/share= and
-=/usr/local/share:/usr/share=), including subdirectories (=kde/x.desktop=
-becomes id =kde-x.desktop=).
-- An earlier directory shadows a later one by desktop id, even when the
-  earlier entry is hidden. That is how a user hides a system app.
-- Not shown: =Type= other than =Application=, =Hidden=, =NoDisplay=,
-  =OnlyShowIn= not matching =$XDG_CURRENT_DESKTOP=, =NotShowIn= matching it,
-  a =TryExec= that isn't found, no =Name= or no usable =Exec=.
-- Names are localised from =$LANGUAGE= / =$LC_ALL= / =$LC_MESSAGES= /
-  =$LANG=, most specific first. The unlocalised name is searched too.
-- =Exec= is split into an argument list without a shell. Field codes (=%f=,
-  =%U=...) are dropped; =%%= is a percent sign.
-- =[Desktop Action]= groups become extra actions, offered as =action:<id>=.
-- A watcher on those directories rescans 300 ms after the last change, so a
-  newly installed app shows up without a restart. It reacts only to creates,
-  modifies and removes, never to reads. It watches directories that exist
-  when the daemon starts.
+The freedesktop provider scans =applications/= under =$XDG_DATA_HOME= then each
+of =$XDG_DATA_DIRS= (defaults =~/.local/share= and =/usr/local/share:/usr/share=),
+including subdirectories (=kde/x.desktop= becomes id =kde-x.desktop=).
+- An earlier directory shadows a later one by desktop id, even when the earlier
+  entry is hidden (how a user hides a system app).
+- Not shown: =Type= other than =Application=, =Hidden=, =NoDisplay=, =OnlyShowIn=
+  not matching =$XDG_CURRENT_DESKTOP=, =NotShowIn= matching it, a =TryExec= that
+  isn't found, no =Name= or no usable =Exec=.
+- Names are localised from =$LANGUAGE= / =$LC_ALL= / =$LC_MESSAGES= / =$LANG=;
+  the unlocalised name is searched too. =Exec= is split into arguments without a
+  shell; field codes are dropped. =[Desktop Action]= groups become extra
+  actions =action:<id>=.
+- A watcher rescans 300 ms after the last change to a directory that existed
+  when the daemon started (a directory created later is not watched until the
+  daemon restarts or reloads).
 
-** Launching
-The =launch= action runs the app's =argv= (or, for an action that carries its
-own =argv= parameter, that) through the process integrator:
-its own session (=setsid=), stdio on =/dev/null=, working directory =$HOME=,
-reaped by a small thread. Closing a frontend never kills a launched app. The
-app inherits the *daemon's* environment, which is the environment of whichever
-client started the daemon.
-
-** Terminal apps
-Apps with =Terminal=true= run inside a terminal chosen in this order: the
-configured terminal (=settings.terminal=), =$TERMINAL=, =xdg-terminal-exec=,
-then =x-terminal-emulator, kitty, alacritty, foot, wezterm, gnome-terminal,
-konsole, xfce4-terminal, xterm=. Each known terminal gets its own "run this"
-flag; an unknown one gets =-e=. The terminal is chosen when the daemon starts.
-If none is found, those apps simply have no =launch= action, and
-=manifold doctor= says so.
+=launch= runs the app's =argv= through the process integrator: its own session,
+stdio on =/dev/null=, working directory =$HOME=, reaped by a small thread, the
+*daemon's* environment. Closing a frontend never kills a launched app. Apps with
+=Terminal=true= run in a terminal chosen from: =settings.terminal=, =$TERMINAL=,
+=xdg-terminal-exec=, then =x-terminal-emulator, kitty, alacritty, foot,
+wezterm, gnome-terminal, konsole, xfce4-terminal, xterm=, each with its own
+"run this" flag (unknown ones get =-e=). It is chosen when the daemon starts
+(reload re-detects). With none, those apps have no =launch=, and =doctor= says so.
 
 * Files
-** Items
-A file or folder item's =id= is its absolute path. =type= is =file= or
-=folder=; symlinks are followed (a link to a folder is a folder; broken links,
-sockets, pipes and names that aren't valid UTF-8 are skipped). =label= is the
-name, =detail= the containing folder with =~= for home, and =properties= hold
-=path= and =parent=. No MIME type is recorded in 0.1.
+A file or folder item's =id= is its absolute path; =type= is =file= or =folder=;
+symlinks are followed; broken links, sockets, pipes and names that aren't valid
+UTF-8 are skipped. =properties= hold =path= and =parent=. There are no MIME
+types in 0.1.
 
-** Browsing
-With no text, the files domain lists the top level of each search root
-(normally =$HOME=): folders first, then files, dotfiles hidden. A query with a
-=scope= (a folder's id) lists what is inside it, text filtering the children;
-dotfiles show only when the text starts with a dot. The final =results=
-message of a scoped query carries =parent=, the folder's parent, so a client
-can offer "back" without knowing what a parent is. Listings are live reads of
-the directory.
+*Browsing.* With no text, the files domain lists the top level of each search
+root (normally =$HOME=): folders first, dotfiles hidden. A query with a =scope=
+(a folder's id) lists what is inside it, text filtering the children (dotfiles
+only when the text starts with a dot). The final =results= message of a scoped
+query carries =parent=, so a client can offer "back" without knowing what a
+parent is. =enter= (folders) is carried out by the filesystem plugin and returns
+a *browse* outcome, the folder's path; the core passes it to the client as
+=browse= in the =act_result=, and the client sends a scoped query.
 
-** Entering a folder
-=enter= is offered on folders and carried out by the filesystem plugin's
-=Navigate= integrator, which returns a *browse* outcome (the folder's path)
-instead of doing anything outside Manifold. The core passes that to the client
-as =browse= in the =act_result=; the client then sends a scoped query. Only an
-action that was =Done= counts as use: browsing does not.
+*Searching: the shared walk.* Search matches the query (fuzzy, path-aware:
+=src/main= finds =src/main.rs=) against paths relative to each root. One
+background thread per root walks it once into an in-memory list (nothing is
+written to disk) which every query from every client filters.
+- It uses the =ignore= crate: =.gitignore= files are honoured (even without a
+  =.git=), plus a default list (=.git .cache .local/share/Trash .Trash
+  .cargo/registry .rustup .npm node_modules target __pycache__=) and
+  =settings.ignore=. Dotfiles are included. It walks depth 4 or less first, so
+  a partial list holds the places people look.
+- It starts with the daemon. A query during the first walk filters what exists
+  and is marked =partial=. A finished walk is reused for 60 s; then the next
+  query starts a fresh walk in the background and keeps answering from the old
+  list. A file made after the walk can take up to a minute to be searchable.
+- A root over a million entries is cut short (always partial; =doctor= says so).
+  Per query: at most 200 results (the best; not partial) and 1.5 s of filtering
+  (partial if hit). Memory is roughly 150 bytes per entry (73 MB for 459,000).
 
-** Searching: the shared walk
-Search matches the query (fuzzy, path-aware: =src/main= finds
-=src/main.rs=) against paths relative to each root. It does not walk per
-query. Instead, one background thread per root walks it once into an
-in-memory list (nothing is written to disk) which every query from every
-client filters.
-- The walk uses the =ignore= crate: it honours =.gitignore= files (even
-  without a =.git=), a shipped default list (=.git .cache .local/share/Trash
-  .Trash .cargo/registry .rustup .npm node_modules target __pycache__=) and
-  any extra patterns from settings. All use gitignore syntax. Dotfiles are
-  included.
-- It is shallow-first: depth 4 or less, then the rest, so a partial list holds
-  the places people look first.
-- It starts when the daemon starts. A query that arrives while it is still
-  running filters what has been found so far and is marked =partial=.
-- A finished walk is reused for 60 seconds. After that the next query starts a
-  fresh walk in the background and keeps answering from the old list until the
-  new one is complete.
-- A root with more than a million entries is cut short and always partial
-  (=doctor= says so).
-- Per query: at most 200 results (the best; not partial) and at most 1.5 s of
-  filtering (partial if hit).
-Memory is roughly 150 bytes per entry (the daemon was 73 MB resident holding
-459,000 entries from one real home folder).
-
-** Opening
-=open= runs the configured opener, else =xdg-open=, with the path, detached
-like an app. With neither found, files and folders simply have no =open=
-action and =doctor= says so; browsing and search still work.
+*Opening.* =open= runs =settings.opener=, else =xdg-open=, with the path,
+detached like an app. With neither, files and folders have no =open= action and
+=doctor= says so; browsing and search still work.
 
 * Ranking
-The core, not apps, ranks. A provider scores each match
-(=manifold_core::Matcher=: fuzzy, smart-case, all words must match) and the
-core adds a usage boost: the more often an item has been acted on
-successfully, the higher it sits, =6 * ln(1 + uses)= capped at 32 points, so
-usage breaks ties and nudges close calls but never lets a poor match beat a
-good one. Each batch is ordered by total, then label. An empty query scores
-everything 0, so the most used come first.
-
-Counts are kept in =$XDG_STATE_HOME/manifold/usage.json= (default
-=~/.local/state=), written after each successful action. A missing or corrupt
-file means starting fresh, and =doctor= says so.
+The core, not a domain, ranks. A provider scores each match
+(=manifold_core::Matcher=: fuzzy, smart-case, all words must match) and the core
+adds a usage boost, =6 * ln(1 + uses)= capped at 32, so usage breaks ties and
+nudges close calls but never lets a poor match beat a good one. Each batch is
+ordered by total, then label; an empty query scores everything 0, so the most
+used come first. Only an action that was =Done= counts as use (browsing does
+not). Counts live in =$XDG_STATE_HOME/manifold/usage.json=; a missing or corrupt
+file means starting fresh, and =doctor= says so. Ranking is within one
+provider's batch: apps and files are not merged into one ranked list (scores are
+not on the wire; the core would have to rank across domains).
 
 * The daemon and its clients
 ** Where things live
-- Socket: =$XDG_RUNTIME_DIR/manifold/manifold.sock=, mode 0600, in a 0700
-  directory. Lock: =daemon.lock= beside it, so only one daemon runs.
-- If =XDG_RUNTIME_DIR= is unset, clients say so and stop.
+Socket =$XDG_RUNTIME_DIR/manifold/manifold.sock= (mode 0600, in a 0700
+directory); lock =daemon.lock= beside it; usage in =$XDG_STATE_HOME/manifold/=;
+config =$XDG_CONFIG_HOME/manifold/init.lua=. Nothing is written elsewhere. If
+=XDG_RUNTIME_DIR= is unset, clients say so and stop.
 
 ** Starting and replacing the daemon
-A client connects and sends =hello= (version, protocol, and the modification
-time of its own executable). The daemon answers with the same plus its pid.
-- Same build: carry on.
-- Different build: the client sends =shutdown=, waits for the socket to go,
-  and starts a new daemon. Comparing the executable's mtime means a reinstall
-  is noticed even if the version number didn't change.
-- Nothing listening: the client starts =manifold daemon= detached (its own
-  session, stdio to =/dev/null=) and waits up to three seconds.
+A client sends =hello= (version, protocol, the modification time of its own
+executable); the daemon answers with the same plus its pid.
+- Same build: carry on. Different build: the client sends =shutdown=, waits for
+  the socket to go, and starts a new daemon (a reinstall is noticed even if the
+  version didn't change).
+- Nothing listening: the client starts =manifold daemon= detached (own session,
+  stdio to =/dev/null=) and waits up to three seconds.
 
 ** Queries and cancelling
-A =query= carries a generation number (=gen=) that increases on one
-connection, the text, and optionally a =domain= that limits which providers
-are asked, or a =scope= (an item id, such as a folder) to look inside, which
-limits it to providers of that item's domain. Each client's state (its latest generation and a cancel flag) is
-its own; nothing a client does changes another's.
-
-A newer query from the same client sets the older one's cancel flag. Providers
-check that flag between units of work and stop. The daemon sends nothing more
-for a cancelled generation, and clients drop any result with an old =gen=
-(there is a tiny window where one can slip out).
-
-Results stream as batches, then a final message with =done: true=, a
-=partial= flag meaning "more existed, the search was cut short", and, for a
-scoped query, the scope's =parent=.
+A =query= carries a generation number (=gen=) that increases per connection,
+the text, and optionally a =domain= (limits which providers are asked) or a
+=scope= (an item id to look inside). A newer query on a connection sets the
+older one's cancel flag; providers check it between units of work. The daemon
+sends nothing more for a cancelled generation, and clients drop results with an
+old =gen=. Results stream as batches, then a final message with =done: true=,
+=partial= (more existed; the search was cut short) and, for a scoped query,
+=parent=.
 
 ** Other requests
-=act= (carry out an action on an item id; the default action if none is
-named), =status=, =doctor=, =reload= (see below), =shutdown=. Any request sent before =hello= is
-refused. The =act_result= may carry =browse=, an id to look inside next. A
-successful =act= that was done (not a browse) counts as a use.
+=act= (default action if none is named; the reply may carry =browse=), =status=,
+=doctor=, =reload=, =shutdown=. Anything before =hello= is refused.
 
 ** Reloading
 The daemon holds one engine (the registered providers, adapters and
-integrators). =reload= asks the binary to build a complete new one from the
-current configuration, and swaps it in only if that worked. A query or action
-already running finishes on the engine it started with. If building fails
-(a Lua error, an id clash), nothing changes, the client gets the reason, and
-=doctor= shows a =reload= line until a later reload works. If the config is
-already broken when the daemon starts, it starts on the defaults and says the
-same. A reload rebuilds everything, so the file walk starts again and
-searches are partial for a few seconds.
+integrators). =reload= builds a complete new one from the current configuration
+and swaps it in only if that worked. A query already running finishes on the
+engine it started with. If building fails (a Lua error, an id clash) nothing
+changes, the client gets the reason, and =doctor= shows a =reload= line until a
+later reload works. If the config is already broken at start-up the daemon
+starts on the defaults and says the same. A reload rebuilds everything, so the
+file walk restarts and searches are partial for a few seconds. Nothing watches
+=init.lua=: run =manifold reload=.
 
 * Lua configuration
-=$XDG_CONFIG_HOME/manifold/init.lua= (default =~/.config=) is optional. It
-runs when the daemon starts and on =manifold reload=, and produces data; *no
-Lua runs while a query is being answered*. Plain Lua works (loops, functions,
-=os.getenv=), plus one table, =manifold=:
+=init.lua= is optional. It runs when the daemon starts and on =manifold reload=
+and produces data; *no Lua runs while a query is answered*. Plain Lua works
+(loops, functions, =os.getenv=), plus one table, =manifold=:
 
 #+begin_src lua
 manifold.settings{
@@ -273,130 +228,109 @@ manifold.action{                     -- a rule: offered on every matching item
 }
 #+end_src
 
-- =settings=: =terminal= and =opener= go to the freedesktop plugin,
-  =file_roots= and =ignore= to the filesystem plugin. Later calls change only
-  the keys they name; =~= means the home folder.
-- =item=: an item like any other, with the same actions its type gets. A
-  =files= item must be a =file= or =folder= with an absolute =path= property
-  (=~/= works); an =apps= item must be an =app= with a non-empty =argv= list.
-  Its =id= must not be known to any other provider (use a prefix such as
-  =proj:=; file ids are paths). Declared items are listed first and matched
-  by label and detail, but never appear inside a folder listing. Entering a
-  declared folder browses its real path.
-- =action=: a rule. =applies_to.domain= is required; =type= and =has= (a list
-  of property names that must exist) narrow it. =run= is the command, one
-  string per argument, no shell. ={name}= in a word is replaced by that
-  item's =id=, =label=, =detail= or a string, number or boolean property; if
-  an item has no such value the action isn't offered on it. ={{= and =}}= are
-  literal braces. A rule is not run through a terminal: write the terminal
-  into =run= (as above). The command is worked out when the item is listed and
-  travels in the action's =argv= parameter; the process integrator runs it,
-  detached, like an app. By default a rule adds an action after the built-in
-  ones and is never the default. =default = true= makes it the item's
-  default. =replaces = "open"= makes it take the place of the built-in =open=
-  (and its default status). A rule whose id is a built-in action's id,
-  without =replaces=, is an error, and =doctor= lists every replacement.
-  ={terminal}= stands for the =terminal= setting (split into words when it is
-  a word of its own in =run=; the rule is not offered if no terminal is set,
-  and the name always means the setting, never an item's =terminal= property).
-- Mistakes name the function and the field
-  (=manifold.settings: unknown field `terminl`=), with the line of =init.lua=
-  for Lua errors.
+- =settings=: =terminal= and =opener= go to the freedesktop plugin, =file_roots=
+  and =ignore= to the filesystem plugin (the binary's =assemble= does that).
+  Later calls change only the keys they name; =~= means the home folder.
+- =item=: an item like any other, with the actions its type gets. A =files=
+  item must be a =file= or =folder= with an absolute =path= (=~/= works); an
+  =apps= item must be an =app= with a non-empty =argv= list. Its =id= must not be
+  known to any other provider (use a prefix such as =proj:=). Declared items are
+  listed first and matched by label and detail, but never appear inside a folder
+  listing. Entering a declared folder browses its real path.
+- =action=: a rule. =applies_to.domain= is required; =type= and =has= (property
+  names that must exist) narrow it. =run= is one string per argument, no shell.
+  ={name}= is replaced by the item's =id=, =label=, =detail= or a string, number
+  or boolean property; if an item has no such value the action isn't offered on
+  it. ={{= and =}}= are literal braces. ={terminal}= is the =terminal= setting
+  (split into words when it is a word of its own; the rule isn't offered if no
+  terminal is set; it never means an item's own =terminal= property). The
+  command is worked out when the item is listed and travels in the action's
+  =argv= parameter; the process integrator runs it, detached, like an app. A
+  rule adds an action after the built-in ones and is never the default unless it
+  says =default = true=. Reusing a built-in id without =replaces= is an error;
+  =doctor= lists every replacement.
+- Mistakes name the function and the field (=manifold.settings: unknown field
+  `terminl`=), with the script line for Lua errors.
 - The script gets =coroutine=, =table=, =string=, =utf8=, =math= and a trimmed
-  =os= (=getenv=, =date=, =time=, =clock=). There is no =io=, =require=,
-  =debug=, =load=, =dofile=, or any way to run a program or change a file. It
-  may run for 2 seconds and use 64 MB. Lua 5.4 is built in, so the system's
-  Lua doesn't matter.
+  =os= (=getenv=, =date=, =time=, =clock=): no =io=, =require=, =debug=, =load=,
+  =dofile=, or any way to run a program or change a file. It may run 2 seconds
+  and use 64 MB. Lua 5.4 is built in.
 
 * The rofi frontend
 =scripts/manifold-rofi= opens rofi with the rofi-blocks plugin and
-=-blocks-wrap 'manifold rofi'=, so rofi starts =manifold rofi= and talks to it
-over stdin and stdout: rofi sends one JSON event per line, we answer with
-whole pages. =manifold rofi= is an ordinary client of the daemon. It has no
-idea what an app or a file is.
-- Start: it shows everything (an empty query, so most used first).
-- Typing sends a new query, which cancels the previous one; each batch of
-  results re-sends the page so the first rows appear while a slow search
-  continues. Results for an old query are dropped. While nothing has arrived
-  for the new query the old page stays. A partial result adds a line:
-  "still indexing files; results may be incomplete". Apps come first, then
-  files, as in =manifold search=.
-- Rows show the label, with the detail dimmed after it. Text is markup-escaped.
-  Each row's =data= is its index; rofi echoes it back in events, so nothing
-  depends on label text.
-- Return runs the item's default action. Done: rofi closes (the process
-  exits, which closes rofi). Failed: the error shows as the page's message
-  and rofi stays. A =browse= outcome (a folder) shows that folder: the prompt
-  becomes its path, the entry box is cleared, typing filters inside it, and
-  the last row, =..=, goes to the parent (taken from the =parent= the daemon
-  sends; it appears once the listing is complete).
-- Alt+Return (rofi's custom key 1, which the script sets) shows the item's own
-  actions, with =← back= first; choosing one runs it. Escape always closes
-  rofi (rofi handles it, not us).
-- If the daemon connection is lost the frontend exits with a message.
-The script sets =-kb-custom-1 Alt+Return= itself (rofi's default is Alt+1)
-and warns if another binding in your rofi config already uses Alt+Return.
-=MANIFOLD=/path/to/manifold= runs a binary that is not on =PATH=.
+=-blocks-wrap 'manifold rofi'=; rofi starts =manifold rofi= and talks to it over
+stdin and stdout (one JSON event per line in, whole pages out). It is an
+ordinary client and has no idea what an app or a file is.
+- It shows everything first (an empty query, most used first). Typing sends a new
+  query, which cancels the previous one; each batch re-sends the page, so rows
+  appear while a slow search continues. Results for an old query are dropped.
+  Apps come first, then files. A partial result adds "still indexing files".
+- Rows show the label with the detail dimmed, markup-escaped. Each row's =data=
+  is its index; rofi echoes it back, so nothing depends on label text.
+- Return runs the default action. Done: the process exits, which closes rofi.
+  Failed: the error shows as the page's message. A =browse= outcome shows that
+  folder (prompt = its path, entry box cleared, typing filters inside); the last
+  row, =..=, goes to the parent once the listing is complete.
+- Alt+Return shows the item's own actions with =← back= first. Escape always
+  closes rofi (rofi handles it).
+- The script runs the =manifold= installed next to it (else on =PATH=, or
+  =$MANIFOLD=), sets =-kb-custom-1 Alt+Return= (rofi's default is Alt+1), and
+  warns if another binding in your rofi config uses Alt+Return.
+The behaviour is a plain state machine (=manifold/src/rofi.rs=, =Frontend=)
+tested without rofi.
 
 * The command line
-All take =--json= (the same objects the daemon sends; unstable).
-- =manifold list <domain> [--in <folder>]=: everything in a domain, best
-  first (=list apps=, =list files=), or what is inside a folder.
-- =manifold search <words...>=: across every domain. Apps come first, then
-  files. It waits for the file search, so it can take up to 1.5 s while the
-  first walk is still running.
-- =manifold act <item-id> [action]=: carry out an action. Plain output is
-  silent on success, except that entering a folder prints =browse: <path>=;
-  failure prints a message and exits 1. =--json= gives =ok=, and =browse=
-  when there is one.
-- =manifold rofi=: the rofi frontend above; rofi starts it, you don't.
-- =manifold reload=: re-read =init.lua= and rebuild; prints =reloaded=, or
-  the reason and exit 1 (the old setup keeps running). =--json= gives =ok=
-  and, on failure, =error=.
-- =manifold status=, =manifold doctor=.
-
-Plain list output is one line per item: label, id, the action ids on offer.
+All take =--json= (the daemon's objects; unstable).
+- =manifold list <domain> [--in <folder>]=: everything in a domain, best first
+  (=list apps=, =list files=), or what is inside a folder. Plain output is one
+  line per item: label, id, the action ids on offer.
+- =manifold search <words...>=: across every domain, apps first. It waits for
+  the file search, so it can take up to 1.5 s while the first walk runs.
+- =manifold act <item-id> [action]=: carry out an action (the default if none
+  is named). Silent on success, except entering a folder prints =browse: <path>=;
+  failure prints a message and exits 1.
+- =manifold reload=: re-read =init.lua= and rebuild; prints =reloaded=, or the
+  reason and exit 1 (the old setup keeps running).
+- =manifold status=, =manifold doctor=, =manifold rofi= (rofi starts this).
+A closed output pipe (=manifold list files | head -1=) ends a command quietly,
+as with =ls=. The daemon ignores that signal, so it survives a client hanging up.
 
 * Doctor and status
-=manifold status= shows the pid, version, uptime, connected clients and the
-registered components. =manifold doctor= shows the core's own checks and
-whatever each component reports through its =diagnose()=: what was looked for,
-what was found, and what its absence costs. Today: the socket, the usage
-file, whether any domain is loaded, how many apps from how many directories,
-the app watcher, the terminal, the file index (entries, how long the walk
-took, how old it is), the file opener, and where the config came from (or that
-there is none, or that the last reload failed and why).
+=manifold status= shows the pid, version, uptime, clients and the registered
+components. =manifold doctor= shows the core's checks, whatever each component
+reports (what was looked for, what was found, what its absence costs), and the
+client's own lines about the frontend. Today: the socket, the usage file, how
+many domains, the config (where it came from, or that there is none, or that the
+last reload failed), apps and directories, the app watcher, the terminal, the
+file index, the file opener, any action conflict or replacement, and whether
+rofi and the rofi-blocks plugin are installed (their absence only removes the
+rofi frontend).
 
 * Where to change what
-- A new kind of thing: implement =Provider= (items) and =Adapter= (actions)
-  and register them in =manifold/src/daemon.rs=. Put its meaning in
-  =domains/=, its sources and backends in a plugin.
-- A new way of carrying out an action: implement =Integrator=.
-- Which desktop entries show: =plugins/freedesktop/src/index.rs=.
-- How an =Exec= line is split: =plugins/freedesktop/src/exec.rs=.
-- Terminal choice and flags: =plugins/freedesktop/src/terminal.rs=.
-- What the file walk skips: =plugins/filesystem/src/rules.rs= (defaults) and
-  =walk.rs= (how it walks and when it refreshes).
-- How files are listed, matched and limited: =plugins/filesystem/src/provider.rs=
-  and =listing.rs=.
-- How a file is opened: =plugins/freedesktop/src/open.rs=.
-- What =init.lua= can say and how mistakes are reported: =lua/src/script.rs=;
-  how a rule becomes an action: =lua/src/rules.rs=; what command runs:
-  =domains/src/commands.rs=, and how: =plugins/freedesktop/src/process.rs=.
-- What reload rebuilds, and which setting reaches which plugin:
-  =manifold/src/daemon.rs= (=assemble=). How the swap happens:
+- A new kind of thing: implement =Provider= and =Adapter=, register them in
+  =manifold/src/daemon.rs= (=assemble=); put its meaning in =domains/= and its
+  sources and backends in a plugin. A new way of carrying out an action:
+  implement =Integrator=.
+- Which desktop entries show: =plugins/freedesktop/src/index.rs=; how =Exec= is
+  split: =exec.rs=; terminal choice and flags: =terminal.rs=; how a process
+  starts: =process.rs=; how a file is opened: =open.rs=.
+- What the file walk skips: =plugins/filesystem/src/rules.rs= and =walk.rs=;
+  listing, matching and limits: =provider.rs=, =listing.rs=.
+- What =init.lua= can say: =lua/src/script.rs=; how a rule becomes an action:
+  =lua/src/rules.rs=; what command runs: =domains/src/commands.rs=.
+- How actions combine, and the id rule: =Engine::decorate= in =core/src/engine.rs=
+  and =Registry::provider= in =core/src/plugin.rs=.
+- Ranking: =core/src/usage.rs= and =engine.rs=. The wire format:
+  =core/src/protocol.rs= (keep the "unstable" docs). Reload and the server:
   =core/src/server.rs=.
-- The id rule: =Registry::provider= in =core/src/plugin.rs=.
-- How usage affects order: =core/src/usage.rs= and =core/src/engine.rs=.
-- The wire format: =core/src/protocol.rs= (and keep the "unstable" docs).
+- The rofi frontend: =manifold/src/rofi.rs= and =scripts/manifold-rofi=. Doctor's
+  frontend lines: =manifold/src/frontend.rs=.
 - How the daemon is started or replaced: =manifold/src/connect.rs=.
 
-* Not built yet
-Icons in rofi (item =icon= values are unused), previews, multi-select, a key
-map in Lua, icon lookup, MIME types, and any way to stop the
-daemon from the CLI. There is no log file. Apps and files are not merged into
-one ranked list (scores are not on the wire; the core would have to rank
-across domains). Lua cannot answer queries or decide actions per keystroke (a
-calculator provider, say); that needs its own plan. Reload does not reuse a
-finished file walk, and the daemon does not watch =init.lua= (run
-=manifold reload=).
+* Not built
+Icons (item =icon= values are unused), previews, multi-select, MIME types, a key
+map in Lua, a way to stop the daemon from the CLI, and a log file. Apps and files
+are not merged into one ranked list. Lua cannot answer queries per keystroke (a
+calculator provider needs its own plan). Reload does not reuse a finished file
+walk, and nothing watches =init.lua=, an application directory created after
+start-up, or the filesystem between 60-second walks.

@@ -1,0 +1,54 @@
+#+title: Changelog
+#+startup: showall
+
+One entry per release, written for someone using Manifold. Semver before 1.0:
+anything may break between minor versions, and the wire protocol, =--json=
+output and the Lua surface are unstable until 1.0.
+
+* 0.1.0 (draft: not yet tagged)
+The first release of the rewrite. It replaces the earlier Manifold.
+
+** Added
+- A background service and a command-line client. The first =manifold= command
+  starts the service; it needs no configuration and keeps its files in the
+  standard XDG places (socket in =$XDG_RUNTIME_DIR=, usage counts in
+  =$XDG_STATE_HOME=).
+- Apps: =manifold list apps=, =search= and =act= find and launch what your
+  desktop entries describe, including their extra actions and apps that need a
+  terminal. New apps show up without a restart. Apps you launch most rise to
+  the top.
+- Files: =manifold list files= (and =--in <folder>= to look inside one),
+  =search= and =act= browse, find and open files under your home folder. Search
+  is fuzzy and path-aware (=src/main= finds =src/main.rs=), honours
+  =.gitignore= and skips caches and build folders. A file made a moment ago can
+  take up to a minute to be searchable. Searching right after the service
+  starts says the results are partial until the first scan finishes.
+- A rofi frontend: =manifold-rofi= (installed with Manifold). Type to search,
+  Return to launch, open or enter a folder, Alt+Return to list an item's other
+  actions, Escape to close. It needs rofi and the rofi-blocks plugin.
+- Lua configuration in =~/.config/manifold/init.lua= (optional):
+  =manifold.settings{...}= (terminal, opener, folders to search, extra ignore
+  patterns), =manifold.item{...}= (pin a folder or an app), and
+  =manifold.action{...}= (add an action to any matching item, or replace a
+  built-in one). Mistakes are reported with the field and the line. The script
+  runs once, never while you type, in a trimmed Lua that cannot run programs or
+  change files.
+- =manifold reload= applies a changed =init.lua= without restarting. A broken
+  file changes nothing, and =manifold doctor= says why.
+- =manifold doctor= says what was found, what is missing and what that costs:
+  apps, the file index, the terminal, the file opener, the config, rofi and the
+  rofi-blocks plugin.
+- =scripts/install= builds and installs =manifold= and =manifold-rofi= into
+  =~/.local/bin= (or another prefix) with one command. =scripts/friend-test=
+  checks a clean Arch Linux and Debian install.
+
+** Changed
+- Not applicable (first release of the rewrite).
+
+** Removed
+- Everything from the earlier Manifold: its daemon, shell and workers are not
+  part of this release. Its data is not read; move it aside (for example to
+  =manifold-v2= in your config, data and state folders) before first use.
+
+** Fixed
+- =manifold <command> | head -1= no longer prints a panic when the pipe closes.

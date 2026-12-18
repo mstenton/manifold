@@ -3,6 +3,7 @@
 
 mod connect;
 mod daemon;
+mod frontend;
 mod identity;
 mod output;
 mod paths;
@@ -60,7 +61,18 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    // Rust ignores SIGPIPE, so printing to a closed pipe (`manifold list |
+    // head -1`) is an error that `println!` turns into a panic. A command-line
+    // tool should just stop, quietly, as `ls` does. Not the daemon: it must
+    // survive a client hanging up in the middle of a reply.
+    if !matches!(cli.command, Command::Daemon) {
+        // SAFETY: resetting a signal's disposition touches no Rust state.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             if !message.is_empty() {
@@ -80,7 +92,8 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Command::Doctor => {
-            let checks = connect::connect()?.doctor().map_err(|e| e.to_string())?;
+            let mut checks = connect::connect()?.doctor().map_err(|e| e.to_string())?;
+            checks.extend(frontend::checks());
             output::doctor(&checks, cli.json);
             Ok(())
         }

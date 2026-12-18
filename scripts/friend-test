@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# The friend test: does a stranger's machine get a working Manifold from one
+# documented command? Runs scripts/friend-test-inside in clean containers.
+#
+#   scripts/friend-test                # Arch Linux, then Debian stable
+#   scripts/friend-test arch           # one of: arch, debian
+#   scripts/friend-test local          # no container: this machine, in a
+#                                      # private home and runtime directory
+#                                      # (a dry run of the checks only; it
+#                                      # cannot show missing-piece behaviour)
+#
+# Needs podman or docker for the container runs, and network access (images,
+# packages, crates). The containers have no Hyprland, MPD, qutebrowser, rofi
+# or rofi-blocks. Record the distro, the command and the result in the slice
+# doc.
+set -u
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+targets=("$@")
+[ ${#targets[@]} -gt 0 ] || targets=(arch debian)
+
+image() {
+    case $1 in
+        arch) echo archlinux:latest ;;
+        debian) echo debian:stable ;;
+    esac
+}
+
+status=0
+for target in "${targets[@]}"; do
+    echo "=== friend test: $target"
+    case $target in
+        local)
+            work=$(mktemp -d)
+            FRIEND_PREFIX="$work/prefix" bash "$repo/scripts/friend-test-inside" run
+            rc=$?
+            command rm -rf "$work"
+            ;;
+        arch | debian)
+            runtime=$(command -v podman || command -v docker) || {
+                echo "friend-test: neither podman nor docker is installed" >&2
+                exit 2
+            }
+            "$runtime" run --rm -v "$repo":/src:ro "$(image "$target")" \
+                bash /src/scripts/friend-test-inside container "$target"
+            rc=$?
+            ;;
+        *)
+            echo "friend-test: unknown target '$target' (arch, debian or local)" >&2
+            exit 2
+            ;;
+    esac
+    if [ $rc -eq 0 ]; then echo "=== $target: PASSED"; else echo "=== $target: FAILED ($rc)"; status=1; fi
+done
+exit $status

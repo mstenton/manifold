@@ -6,21 +6,27 @@ files, to start) one shared meaning, so any frontend can find them and act on
 them. It is written in Rust. See [[file:OVERVIEW.org][OVERVIEW.org]] for how it works and
 [[file:docs/FOUNDATION.org][docs/FOUNDATION.org]] for the ideas behind it.
 
-*Status:* early. Apps can be listed, searched and launched from the command
+*Status:* 0.1.0 (not yet tagged). Apps can be listed, searched and launched from the command
 line, and files can be listed, searched and opened. =init.lua= can add
 settings, items and actions, and there is a rofi frontend. The wire
 protocol, JSON output and Lua surface are unstable until 1.0.
 
-* Build
-You need a Rust toolchain (stable) and a C compiler (the Lua interpreter is
-built in, so no system Lua is needed). Then:
+* Install
+You need a Rust toolchain (stable; rustup or your distro's =cargo=) and a C
+compiler (the Lua interpreter is built in, so no system Lua is needed). Then,
+from this directory:
 #+begin_src sh
-cargo build --release
+scripts/install        # manifold and manifold-rofi into ~/.local/bin
+scripts/install /usr/local   # or another prefix (may need sudo)
 #+end_src
+Make sure =~/.local/bin= is on your =PATH=. Run it again after pulling changes;
+the next =manifold= call replaces the running service by itself. The rofi
+frontend also needs rofi and the rofi-blocks plugin; =manifold doctor= says
+whether they are found. =scripts/friend-test= checks the install on clean Arch
+Linux and Debian containers (needs podman or docker).
 
-The binary is =target/release/manifold=. An install command, and the other
-sections this file will get as the slice completes (try it, bind a key in
-rofi), are not written yet.
+To build without installing: =cargo build --release= gives
+=target/release/manifold=.
 
 * Try it
 #+begin_src sh
@@ -54,12 +60,12 @@ xfce4-terminal, xterm that is installed. If none is, those apps can't be
 launched and =manifold doctor= says so.
 
 * Use it from rofi
-You need rofi and the rofi-blocks plugin. Then run =scripts/manifold-rofi=
-(with =MANIFOLD=/path/to/manifold= if the binary isn't on =PATH=) and bind it
-to a key. Example for Hyprland:
-#+begin_src conf
-bind = SUPER, space, exec, /path/to/manifold/scripts/manifold-rofi
+You need rofi and the rofi-blocks plugin. Then bind =~/.local/bin/manifold-rofi=
+(installed next to =manifold=) to a key. Example for Hyprland's Lua config:
+#+begin_src lua
+hl.bind("SUPER + SHIFT + SPACE", hl.dsp.exec_cmd("$HOME/.local/bin/manifold-rofi"))
 #+end_src
+or in the older syntax: =bind = SUPER SHIFT, space, exec, ~/.local/bin/manifold-rofi=.
 Type to search apps and files. Return does the default thing (launch, open,
 or enter a folder). Alt+Return lists what else you can do with the selected
 item. Escape closes.

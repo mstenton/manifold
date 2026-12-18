@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Open Manifold in rofi (needs the rofi-blocks plugin). Bind this to a key.
 #
-#   MANIFOLD=/path/to/manifold scripts/manifold-rofi   # a binary not on PATH
+# It runs the `manifold` installed next to it (scripts/install puts both in
+# the same bin directory), else the one on PATH. To use another binary:
+#
+#   MANIFOLD=/path/to/manifold manifold-rofi
 #
 # Keys: Return runs the default action, Alt+Return lists the item's actions,
 # Escape closes. The script sets Alt+Return as rofi's custom key 1 itself
@@ -9,7 +12,14 @@
 # rofi config already uses Alt+Return.
 set -u
 
-manifold=${MANIFOLD:-manifold}
+here=$(dirname "$(readlink -f "$0")")
+if [ -n "${MANIFOLD:-}" ]; then
+    manifold=$MANIFOLD
+elif [ -x "$here/manifold" ]; then
+    manifold=$here/manifold
+else
+    manifold=manifold
+fi
 key="Alt+Return"
 
 command -v rofi >/dev/null 2>&1 || { echo "manifold-rofi: rofi is not installed" >&2; exit 1; }
