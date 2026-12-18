@@ -7,7 +7,8 @@ makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
 Status: release 0.1.0 (slice 01); slice 02 (commands) is in progress and adds
-prefixes, the act context, and running commands (history is not built yet). Manifold finds apps and files, and lets you
+prefixes, the act context, running commands with their output, history and
+configurable defaults (the rofi polish and the release work are not done yet). Manifold finds apps and files, and lets you
 launch, open and browse them from the command line or from rofi. =init.lua=
 adds settings, items and actions.
 
@@ -222,12 +223,25 @@ command.
   group (the shell and what it started), and SIGKILL follows after 3 s if it is
   still there; the run ends as =stopped=. A child that makes its own session
   escapes.
-- *When the daemon exits* (a reinstall replaces it), runs that show output are
-  stopped the same way, because their pipe cannot outlive it. Runs started with
-  =run= or =terminal= have no pipe and keep running; only the daemon's record of
-  them is lost. A reload keeps the record. SIGTERM to the daemon itself is not
-  handled: those runs are then left to get SIGPIPE.
-- *Not yet built (slice 02):* history, =settings.shell=, =manifold.default=.
+- *When the daemon exits* (a reinstall, SIGTERM or SIGINT), runs that show output
+  are stopped the same way, because their pipe cannot outlive it. Runs started
+  with =run= or =terminal= have no pipe and keep running; only the daemon's
+  record of them is lost. A reload keeps the record. (SIGKILL cannot be handled:
+  those runs are then left to get SIGPIPE.)
+- *History.* Every command you start (by any action) is remembered, 500 distinct
+  lines, newest run first, in =$XDG_STATE_HOME/manifold/commands.json=. It is
+  written by the daemon only, under one lock, atomically; a missing or
+  unreadable file means no history and =doctor= says so. *A line that starts
+  with a space is run but never written down* (like =HISTCONTROL=ignorespace=):
+  type =>  secret= (prefix, separator space, then a space). Nothing is written to
+  the config directory.
+- *What the prompt lists.* Bare (just the prefix): what is running, then the
+  commands you have run, the ones you use most first (the core's usage ranking;
+  recency breaks ties). With text: the line you typed first, then matching
+  running runs, matching remembered commands, then matching ended runs (so an
+  old output page can be found again). =manifold list commands=: running,
+  remembered, ended.
+- *Not yet built (slice 02):* a way to forget a remembered command.
 
 * Ranking
 The core, not a domain, ranks. A provider scores each match
@@ -247,6 +261,14 @@ Socket =$XDG_RUNTIME_DIR/manifold/manifold.sock= (mode 0600, in a 0700
 directory); lock =daemon.lock= beside it; usage in =$XDG_STATE_HOME/manifold/=;
 config =$XDG_CONFIG_HOME/manifold/init.lua=. Nothing is written elsewhere. If
 =XDG_RUNTIME_DIR= is unset, clients say so and stop.
+
+** Shutting the daemon down
+A client's =shutdown= request (what a reinstall sends), SIGTERM and SIGINT are
+the same thing: the daemon stops serving, removes its socket, and stops the runs
+that hold a pipe to it (the ones that show output); plain runs keep going. The
+signal handler only writes a byte to a pipe; a thread then asks the daemon, over
+its own socket, to shut down. A second signal while it is shutting down exits at
+once. Nothing the daemon starts inherits the handler.
 
 ** Starting and replacing the daemon
 A client sends =hello= (version, protocol, the modification time of its own
@@ -310,6 +332,11 @@ manifold.settings{
   file_roots = { "~", "/mnt/data" }, -- folders to search (default: home)
   ignore     = { "*.o", "build/" },  -- extra gitignore-style patterns
   prefixes   = { commands = "!" },   -- rebind a prefix; `= false` removes it
+  shell      = { "zsh", "-c" },      -- what commands run under (default sh -c)
+}
+
+manifold.default{                    -- which action is the default for a kind
+  domain = "commands", type = "command", action = "show",
 }
 
 manifold.item{                       -- anything, in any domain
@@ -330,6 +357,14 @@ manifold.action{                     -- a rule: offered on every matching item
 - =settings=: =terminal= and =opener= go to the freedesktop plugin, =file_roots=
   and =ignore= to the filesystem plugin (the binary's =assemble= does that).
   Later calls change only the keys they name; =~= means the home folder.
+- =shell=: the program and the flag that makes it run a line, as a list or a
+  string (="bash -c"=). Non-interactive: aliases and shell functions do not
+  exist in it. If it is not found, =doctor= says commands cannot run.
+- =default=: =manifold.default{ domain, type, action }= makes =action= the default
+  for every item of that domain and type that offers it, whatever the adapters
+  declared (it also settles two adapters that both declared a default). An item
+  that does not offer the action keeps what it had. Choosing twice for one kind
+  is an error naming both; =doctor= lists every choice ("set by configuration").
 - =item=: an item like any other, with the actions its type gets. A =files=
   item must be a =file= or =folder= with an absolute =path= (=~/= works); an
   =apps= item must be an =app= with a non-empty =argv= list. Its =id= must not be

@@ -34,6 +34,14 @@ pub use provider::{LuaProvider, Source};
 pub use rules::{LuaActions, Rule};
 pub use script::{load, load_str};
 
+/// Apply the script's `manifold.default` choices to `registry`. Fails if
+/// two choices name the same (domain, type).
+pub fn register_defaults(registry: Registry, config: &Config) -> Result<Registry, String> {
+    config.defaults.iter().try_fold(registry, |registry, d| {
+        registry.default_override(&d.domain, &d.kind, &d.action)
+    })
+}
+
 use manifold_core::{Item, Registry};
 use std::sync::Arc;
 
@@ -51,6 +59,17 @@ pub struct Settings {
     pub ignore: Vec<String>,
     /// Prefix changes by prefix name: `Some(text)` rebinds, `None` removes.
     pub prefixes: std::collections::BTreeMap<String, Option<String>>,
+    /// The shell commands run under, and the flag that makes it run a line
+    /// (`["sh", "-c"]`). `None`: the default.
+    pub shell: Option<Vec<String>>,
+}
+
+/// A default action chosen by `manifold.default{...}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultChoice {
+    pub domain: String,
+    pub kind: String,
+    pub action: String,
 }
 
 /// Everything `init.lua` produced.
@@ -59,6 +78,8 @@ pub struct Config {
     pub settings: Settings,
     pub items: Vec<Item>,
     pub rules: Vec<Rule>,
+    /// Explicit choices of default action, in the order the script made them.
+    pub defaults: Vec<DefaultChoice>,
     /// Where it came from, for `doctor`.
     pub source: Source,
 }

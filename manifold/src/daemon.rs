@@ -1,7 +1,7 @@
 //! `manifold daemon`: the service. This is the one place that decides what
 //! is registered with the core.
 
-use crate::{identity, paths};
+use crate::{identity, paths, signals};
 use manifold_core::server::Reload;
 use manifold_core::{Registry, Usage, server};
 use manifold_domains::apps::AppsAdapter;
@@ -32,7 +32,8 @@ pub fn run() -> Result<(), String> {
     // let `doctor` say what is wrong until a reload succeeds.
     // The record of runs outlives every reload (a reload rebuilds the engine,
     // not what is running).
-    let runs = Arc::new(shell::Store::default());
+    let runs =
+        Arc::new(paths::commands_file().map_or_else(shell::Store::new, shell::Store::persistent));
     let (registry, problem) = match build(&usage, &runs) {
         Ok(registry) => (registry, None),
         Err(problem) => (
@@ -48,11 +49,34 @@ pub fn run() -> Result<(), String> {
         problem,
     };
     let listener = server::bind(&dir).map_err(|e| format!("cannot bind socket: {e}"))?;
+    // SIGTERM and SIGINT are a requested shutdown, handled exactly like a
+    // client's `shutdown` (what a reinstall sends): the daemon asks itself.
+    let socket = dir.join(server::SOCKET_NAME);
+    signals::on_termination(move || request_own_shutdown(&socket))
+        .map_err(|e| format!("cannot handle signals: {e}"))?;
     let result = server::serve_with(registry, reload, identity::server_info(), listener);
     // Runs that hold a pipe to this daemon cannot outlive it: stop them.
     shell::stop_captured(&runs);
     drop(lock);
     result.map_err(|e| format!("server stopped: {e}"))
+}
+
+/// Ask this daemon, over its own socket, to shut down: the same request a
+/// reinstall sends, so everything that happens then happens now. If the
+/// socket does not answer, clean up directly and exit.
+fn request_own_shutdown(socket: &std::path::Path) {
+    for _ in 0..20 {
+        let asked = manifold_core::Client::connect(socket).and_then(|mut client| {
+            client.hello(identity::VERSION, identity::build_id())?;
+            client.shutdown()
+        });
+        if asked.is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(socket);
+    std::process::exit(1);
 }
 
 /// Read the configuration and build what the daemon is made of from it. Used
@@ -93,7 +117,7 @@ fn assemble(
         registry,
         shell::Settings {
             terminal,
-            shell: None,
+            shell: settings.shell.clone(),
             store: Some(Arc::clone(runs)),
         },
     )?;
@@ -112,6 +136,8 @@ fn assemble(
     // Prefixes are registered by providers; the script may rebind or remove
     // them once every provider is in (a clash or unknown name fails the build).
     let registry = registry.rebind_prefixes(settings.prefixes.clone())?;
+    // Default actions the script chose by name win over what adapters declared.
+    let registry = lua::register_defaults(registry, config)?;
     Ok(lua::register_actions(registry, config))
 }
 

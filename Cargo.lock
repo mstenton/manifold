@@ -428,6 +428,7 @@ dependencies = [
  "libc",
  "manifold-core",
  "manifold-domains",
+ "serde",
  "serde_json",
  "tempfile",
 ]

@@ -98,6 +98,19 @@ impl Engine {
             action.default |= inherits_default[at];
             actions.push((adapter, action));
         }
+        // A default chosen by configuration settles which action is the
+        // default, so two adapters that both declared one are not an error.
+        if let Some(o) = self
+            .registry
+            .default_overrides
+            .iter()
+            .find(|o| o.domain == item.domain && o.kind == item.kind)
+            && actions.iter().any(|(_, a)| a.id == o.action)
+        {
+            for (_, a) in &mut actions {
+                a.default = a.id == o.action;
+            }
+        }
         for (n, (adapter, action)) in actions.iter().enumerate() {
             if let Some((first, _)) = actions[..n].iter().find(|(_, a)| a.id == action.id) {
                 return Err(format!(
@@ -340,6 +353,15 @@ impl Engine {
             checks.push(Check::ok(
                 "domains",
                 format!("{} provider(s) loaded", r.providers.len()),
+            ));
+        }
+        for o in &r.default_overrides {
+            checks.push(Check::ok(
+                "default action",
+                format!(
+                    "{}/{}: '{}' (set by configuration)",
+                    o.domain, o.kind, o.action
+                ),
             ));
         }
         for b in &r.prefixes {

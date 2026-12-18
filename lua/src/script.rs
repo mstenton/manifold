@@ -2,7 +2,7 @@
 //! the script declared into [`Config`].
 
 use crate::rules::{Rule, check_template};
-use crate::{Config, Settings, Source};
+use crate::{Config, DefaultChoice, Settings, Source};
 use manifold_core::Item;
 use manifold_domains::{apps, commands, files};
 use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, VmState};
@@ -46,6 +46,7 @@ struct Collected {
     settings: Settings,
     items: Vec<Item>,
     rules: Vec<Rule>,
+    defaults: Vec<DefaultChoice>,
 }
 
 #[derive(Deserialize, Default)]
@@ -56,6 +57,24 @@ struct SettingsSpec {
     file_roots: Option<Vec<String>>,
     ignore: Option<Vec<String>>,
     prefixes: Option<std::collections::BTreeMap<String, PrefixSpec>>,
+    shell: Option<ShellSpec>,
+}
+
+/// The shell: a list of words (`{ "zsh", "-c" }`) or one string split on spaces.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ShellSpec {
+    Text(String),
+    Words(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultSpec {
+    domain: String,
+    #[serde(rename = "type")]
+    kind: String,
+    action: String,
 }
 
 /// A prefix setting: new text, or `false` to remove it.
@@ -119,11 +138,13 @@ fn run(
         settings,
         items,
         rules,
+        defaults,
     } = collected.take();
     Ok(Config {
         settings,
         items,
         rules,
+        defaults,
         source: Source::None,
     })
 }
@@ -216,6 +237,18 @@ fn declare(lua: &Lua, collected: &Rc<RefCell<Collected>>, home: Option<&Path>) -
             if let Some(ignore) = spec.ignore {
                 s.ignore = ignore;
             }
+            if let Some(shell) = spec.shell {
+                let words: Vec<String> = match shell {
+                    ShellSpec::Text(t) => t.split_whitespace().map(String::from).collect(),
+                    ShellSpec::Words(w) => w,
+                };
+                if words.is_empty() || words.iter().any(String::is_empty) {
+                    return Err(mlua::Error::runtime(
+                        "manifold.settings: shell needs a program and its flag, like { \"sh\", \"-c\" }",
+                    ));
+                }
+                s.shell = Some(words);
+            }
             for (name, value) in spec.prefixes.into_iter().flatten() {
                 s.prefixes.insert(
                     name.clone(),
@@ -242,6 +275,34 @@ fn declare(lua: &Lua, collected: &Rc<RefCell<Collected>>, home: Option<&Path>) -
             let spec: ItemSpec = lua.from_value(value).map_err(|e| context("item", e))?;
             let item = build_item(spec, h.as_deref()).map_err(|e| context("item", e))?;
             c.borrow_mut().items.push(item);
+            Ok(())
+        })?,
+    )?;
+
+    let c = Rc::clone(collected);
+    table.set(
+        "default",
+        lua.create_function(move |lua, value: mlua::Value| {
+            let spec: DefaultSpec = lua.from_value(value).map_err(|e| context("default", e))?;
+            let mut c = c.borrow_mut();
+            if let Some(first) = c
+                .defaults
+                .iter()
+                .find(|d| d.domain == spec.domain && d.kind == spec.kind)
+            {
+                return Err(context(
+                    "default",
+                    format!(
+                        "{}/{} already has default '{}' (set earlier in this script)",
+                        spec.domain, spec.kind, first.action
+                    ),
+                ));
+            }
+            c.defaults.push(DefaultChoice {
+                domain: spec.domain,
+                kind: spec.kind,
+                action: spec.action,
+            });
             Ok(())
         })?,
     )?;
@@ -376,6 +437,52 @@ mod tests {
             e.contains("prefixes.commands must be a text, or false"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn the_shell_is_a_word_list_or_a_string_and_must_not_be_empty() {
+        let c = ok(r#"manifold.settings{ shell = { "zsh", "-c" } }"#);
+        assert_eq!(c.settings.shell, Some(vec!["zsh".into(), "-c".into()]));
+        let c = ok(r#"manifold.settings{ shell = "bash -c" }"#);
+        assert_eq!(c.settings.shell, Some(vec!["bash".into(), "-c".into()]));
+        for bad in [r#""""#, r#"{ "" }"#] {
+            let e = err(&format!("manifold.settings{{ shell = {bad} }}"));
+            assert!(
+                e.contains("shell needs a program and its flag"),
+                "{bad}: {e}"
+            );
+        }
+        // An empty table is not a list of words.
+        assert!(err("manifold.settings{ shell = {} }").contains("manifold.settings"));
+    }
+
+    #[test]
+    fn default_names_the_action_for_a_kind_and_naming_a_kind_twice_is_an_error() {
+        let c = ok(
+            r#"manifold.default{ domain = "commands", type = "command", action = "show" }
+                      manifold.default{ domain = "files", type = "file", action = "edit" }"#,
+        );
+        assert_eq!(c.defaults.len(), 2);
+        assert_eq!(
+            (
+                c.defaults[0].domain.as_str(),
+                c.defaults[0].kind.as_str(),
+                c.defaults[0].action.as_str()
+            ),
+            ("commands", "command", "show")
+        );
+        let e = err(
+            r#"manifold.default{ domain = "a", type = "b", action = "x" }
+                       manifold.default{ domain = "a", type = "b", action = "y" }"#,
+        );
+        assert!(
+            e.contains("manifold.default") && e.contains("a/b already has default 'x'"),
+            "{e}"
+        );
+        let e = err(r#"manifold.default{ domain = "a", action = "x" }"#);
+        assert!(e.contains("manifold.default"), "{e}");
+        let e = err(r#"manifold.default{ domain = "a", type = "b", action = "x", extra = 1 }"#);
+        assert!(e.contains("manifold.default"), "{e}");
     }
 
     #[test]

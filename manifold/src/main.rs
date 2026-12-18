@@ -8,6 +8,7 @@ mod identity;
 mod output;
 mod paths;
 mod rofi;
+mod signals;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;

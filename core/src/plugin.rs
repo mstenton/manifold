@@ -59,6 +59,15 @@ pub(crate) struct Bound {
     pub scope: String,
 }
 
+/// An explicit choice of default action for one kind of item, made by
+/// configuration (not by an adapter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultOverride {
+    pub domain: String,
+    pub kind: String,
+    pub action: String,
+}
+
 /// What carrying out an action led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -193,6 +202,9 @@ pub struct Registry {
     pub(crate) integrators: Vec<Arc<dyn Integrator>>,
     pub(crate) usage: Arc<crate::usage::Usage>,
     pub(crate) prefixes: Vec<Bound>,
+    /// Which action is the default for items of a (domain, type), as set by
+    /// configuration. See [`Registry::default_override`].
+    pub(crate) default_overrides: Vec<DefaultOverride>,
     /// Rebindings from configuration, by prefix name; `None` removes it.
     overrides: std::collections::BTreeMap<String, Option<String>>,
 }
@@ -261,6 +273,35 @@ impl Registry {
             }
         }
         self.providers.push(p);
+        Ok(self)
+    }
+
+    /// Make `action` the default for every item of `domain` and `kind` that
+    /// offers it, whatever the adapters declared (a plain override of a
+    /// default, and the way to settle two adapters that both declared one).
+    /// An item that does not offer the action keeps what it had. Setting the
+    /// same (domain, kind) twice is an error naming both actions.
+    pub fn default_override(
+        mut self,
+        domain: &str,
+        kind: &str,
+        action: &str,
+    ) -> Result<Self, String> {
+        if let Some(other) = self
+            .default_overrides
+            .iter()
+            .find(|o| o.domain == domain && o.kind == kind)
+        {
+            return Err(format!(
+                "the default action for {domain}/{kind} is set twice: '{}' and '{action}'",
+                other.action
+            ));
+        }
+        self.default_overrides.push(DefaultOverride {
+            domain: domain.into(),
+            kind: kind.into(),
+            action: action.into(),
+        });
         Ok(self)
     }
 

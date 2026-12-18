@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 /// then running, then ended, each newest first (the run number is added).
 const TYPED: u32 = 3_000_000_000;
 const RUNNING: u32 = 2_000_000_000;
+/// Remembered commands: between running and ended runs. The core adds how
+/// much each is used, so the ones you run most come first; recency breaks ties.
+const REMEMBERED: u32 = 1_500_000_000;
 const ENDED: u32 = 1_000_000_000;
 
 /// Output rows keep the order of the output: status first, then each line.
@@ -54,6 +57,16 @@ pub fn invocation_item(run: &Run) -> Item {
         props.insert(prop::ENDED.into(), ended.into());
     }
     item
+}
+
+/// "3 min ago", for how long ago something happened.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
 }
 
 fn prompt_item() -> Item {
@@ -217,15 +230,32 @@ impl Provider for Commands {
             rows.push((typed, TYPED));
         }
         let mut matcher = Matcher::new(query.text.trim());
+        let searching = !matcher.is_empty();
         for run in self.store.all() {
-            if matcher.score(&run.line).is_none() {
+            // In the prompt, ended runs show up when you search for them; the
+            // bare list is what is running and what you have run before.
+            let ended = run.ended.is_some();
+            if (in_prompt && ended && !searching) || matcher.score(&run.line).is_none() {
                 continue;
             }
-            let base = if run.ended.is_none() { RUNNING } else { ENDED };
+            let base = if ended { ENDED } else { RUNNING };
             rows.push((
                 invocation_item(&run),
                 base.saturating_add(run.n.min(900_000_000) as u32),
             ));
+        }
+        for (rank, entry) in self.store.history().list().into_iter().enumerate() {
+            // What you typed is already the first row.
+            if in_prompt && entry.line == query.text {
+                continue;
+            }
+            let Some(score) = matcher.score(&entry.line) else {
+                continue;
+            };
+            let recency = 10u32.saturating_sub(rank as u32);
+            let mut item = cmd::command_item(&entry.line);
+            item.detail = Some(format!("run {}", ago(now().saturating_sub(entry.last))));
+            rows.push((item, REMEMBERED + score.min(1_000_000) + recency));
         }
         sink.emit_scored(rows);
     }
@@ -268,12 +298,15 @@ impl Provider for Commands {
 
     fn diagnose(&self) -> Vec<Check> {
         let (running, ended) = self.store.counts();
-        vec![Check::ok(
-            "commands",
-            format!(
-                "{running} running, {ended} ended remembered (the last {} are kept in memory)",
-                crate::store::KEEP_ENDED
+        vec![
+            Check::ok(
+                "commands",
+                format!(
+                    "{running} running, {ended} ended remembered (the last {} are kept in memory)",
+                    crate::store::KEEP_ENDED
+                ),
             ),
-        )]
+            self.store.history().diagnose(),
+        ]
     }
 }

@@ -50,6 +50,11 @@ pub fn usage_file() -> Option<PathBuf> {
     Some(state.join("manifold/usage.json"))
 }
 
+/// `$XDG_STATE_HOME/manifold/commands.json`: the commands you have run.
+pub fn commands_file() -> Option<PathBuf> {
+    usage_file().map(|u| u.with_file_name("commands.json"))
+}
+
 pub fn lock_path() -> Result<PathBuf, String> {
     Ok(runtime_dir()?.join("daemon.lock"))
 }

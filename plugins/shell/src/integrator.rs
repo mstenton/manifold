@@ -62,6 +62,7 @@ impl Shell {
             (spawn::detached(&argv, context)?, None)
         };
         let id = self.store.start(line, via, child.id(), capture);
+        self.store.history().record(line);
         let (store, waiting_for) = (Arc::clone(&self.store), id.clone());
         std::thread::spawn(move || {
             if let Ok(status) = child.wait() {

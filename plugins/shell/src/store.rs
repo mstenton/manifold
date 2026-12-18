@@ -6,6 +6,7 @@
 //! here is written to disk.
 
 use crate::capture::Capture;
+use crate::history::History;
 use manifold_domains::commands::state;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,7 @@ pub struct Store {
     /// Distinguishes this daemon's ids from an earlier daemon's.
     epoch: u64,
     inner: Mutex<Inner>,
+    history: History,
 }
 
 #[derive(Default)]
@@ -74,10 +76,25 @@ impl Default for Store {
 
 impl Store {
     pub fn new() -> Self {
+        Self::with_history(History::in_memory())
+    }
+
+    /// A store whose history is kept in the file at `path`.
+    pub fn persistent(path: std::path::PathBuf) -> Self {
+        Self::with_history(History::persistent(path))
+    }
+
+    fn with_history(history: History) -> Self {
         Store {
             epoch: now(),
             inner: Mutex::default(),
+            history,
         }
+    }
+
+    /// The commands run so far, across restarts.
+    pub fn history(&self) -> &History {
+        &self.history
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -182,6 +199,19 @@ impl Store {
         let mut runs = self.lock().runs.clone();
         runs.sort_by_key(|r| std::cmp::Reverse((r.ended.is_none(), r.n)));
         runs
+    }
+
+    /// How many runs are running now.
+    pub fn counts_running(&self) -> usize {
+        self.counts().0
+    }
+
+    /// Stop every running run (tests clean up after themselves with this).
+    #[doc(hidden)]
+    pub fn kill_all_for_tests(self: &Arc<Self>) {
+        for run in self.all().into_iter().filter(|r| r.ended.is_none()) {
+            let _ = crate::stop::stop(self, &run.id);
+        }
     }
 
     pub fn counts(&self) -> (usize, usize) {

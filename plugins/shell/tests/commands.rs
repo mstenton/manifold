@@ -59,7 +59,7 @@ fn read(path: &Path) -> String {
 fn state_of(engine: &Engine, line: &str) -> Option<(String, Option<i64>)> {
     ask(engine, "", Some("commands"))
         .into_iter()
-        .find(|i| i.label == line)
+        .find(|i| i.kind == "invocation" && i.label == line)
         .map(|i| {
             (
                 i.properties["state"].as_str().unwrap().to_string(),
@@ -71,7 +71,7 @@ fn state_of(engine: &Engine, line: &str) -> Option<(String, Option<i64>)> {
 fn kill(engine: &Engine, line: &str) {
     if let Some(item) = ask(engine, "", Some("commands"))
         .into_iter()
-        .find(|i| i.label == line)
+        .find(|i| i.kind == "invocation" && i.label == line)
     {
         let pid = item.properties["pid"].as_i64().unwrap();
         let _ = std::process::Command::new("kill")
@@ -141,7 +141,10 @@ fn running_invocations_are_listed_first_and_after_the_typed_command() {
     });
     e.act("command:sleep 5", None, &Context::default()).unwrap();
 
-    let list = ask(&e, "", Some("commands"));
+    let list: Vec<_> = ask(&e, "", Some("commands"))
+        .into_iter()
+        .filter(|i| i.kind == "invocation")
+        .collect();
     let labels: Vec<_> = list.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["sleep 5", "true"], "running first, then ended");
     assert!(list.iter().all(|i| i.kind == "invocation"));
@@ -156,7 +159,15 @@ fn running_invocations_are_listed_first_and_after_the_typed_command() {
         .iter()
         .map(|i| (i.kind.as_str(), i.label.as_str()))
         .collect();
-    assert_eq!(labels, [("command", "sleep"), ("invocation", "sleep 5")]);
+    // The typed line, the run, then the remembered command (history).
+    assert_eq!(
+        labels,
+        [
+            ("command", "sleep"),
+            ("invocation", "sleep 5"),
+            ("command", "sleep 5")
+        ]
+    );
     // An invocation's parent is the prompt, so a client can offer "back".
     kill(&e, "sleep 5");
 }

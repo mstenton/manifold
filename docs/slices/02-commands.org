@@ -8,7 +8,7 @@ code, and anything that changes a contract (wire protocol, a trait, the Lua
 surface, CLI subcommands) waits for Marcus's yes.
 
 Status: plan approved by Marcus with the answers below; M1 built (see its
-section at the end), M2 and M3 built (see their sections), M4 next. Sections
+section at the end), M2, M3 and M4 built (see their sections), M5 next. Sections
 below marked "(superseded)" were changed by the answers.
 
 * Goal
@@ -519,6 +519,74 @@ still shows as running are signalled).
 History and its file, the leading-space rule, =settings.shell= and
 =manifold.default= (M4); rofi's prompt label and wording, and the container
 friend test (M5).
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 4: history, configurable defaults, the shell, and signals (built)
+** What was built
+- *History* (=plugins/shell/src/history.rs=). Up to 500 distinct lines,
+  newest run first, in =$XDG_STATE_HOME/manifold/commands.json= (=paths.rs=).
+  Recorded when a run starts successfully, by =run=, =show=, =terminal= and
+  =rerun=. One writer: a lock around "change, then save", and saves go through
+  =persist::write_atomic= (same rule as =usage.json=). Corrupt or unreadable file:
+  empty history and a degraded =doctor= line; a hand-edited file is clamped to
+  500 and loses any line that starts with a space.
+- *The leading space.* A line starting with a space runs but is not remembered.
+  After the prefix one space is the separator, so =>  secret= is the form (the
+  core already keeps the second space; M1 tested that).
+- *Listing.* See the OVERVIEW "What the prompt lists". The same =command= items
+  serve history and the typed line, so the core's usage ranking orders them with
+  no new code; usage counts come from =Done= actions on =command:<line>=.
+- *=manifold.default{domain, type, action}=* (contract approved): core
+  =Registry::default_override= and =Engine::decorate=: the named action becomes
+  the only default for items of that domain and type that offer it, applied after
+  replacements and before the "two defaults" check, so it also settles two
+  adapters that both declared one. A second choice for one kind is an error
+  naming both actions. =doctor= lists each ("commands/command: 'show' (set by
+  configuration)"). The Lua call errors on a repeat inside one script too.
+- *=settings.shell=* (approved): a list or a space-separated string; empty or
+  blank words are refused. =doctor='s =shell= line follows it; a missing shell
+  makes =act= fail with "command not found: <program>".
+- *Signals* (Marcus's addition, =manifold/src/signals.rs=): SIGTERM and SIGINT
+  are a requested shutdown. The handler writes the signal number to a pipe (the
+  only thing safe in a handler); a thread reads it and the daemon connects to its
+  own socket and sends =shutdown=, the same request a reinstall sends, so
+  everything on that path (stop the shown runs, spare the plain ones, remove the
+  socket) happens identically. A second signal during shutdown exits at once; if
+  the socket will not answer after two seconds it removes the socket and exits.
+  A handler was chosen over a blocked-signal mask because a mask is inherited by
+  every command the daemon starts, which would make =stop= unable to terminate
+  them; handlers reset on exec. Tests send SIGTERM and SIGINT to a real daemon
+  and check: it exits, the socket is gone, the shown run is dead, the plain run
+  lives and then dies to an ordinary SIGTERM (so nothing was inherited), and the
+  next client starts a fresh daemon. The test fails without the handler (checked).
+- *Tests (254 in all; 231 before M4).* History: order, no duplicates, leading
+  space, 500 cap, restart, corrupt file, hand-edited file, concurrent runs;
+  through the engine: written to the state file, secret not on disk, ordering
+  rules, usage beats recency, unreadable file; core: default override both
+  orders, settling two defaults, no effect for other kinds or missing actions,
+  duplicate error and =doctor= line; Lua: =default= and =shell=; CLI end to end:
+  history file and restart, default choice and its failed reload, shell wrapper
+  and a missing shell, SIGTERM, SIGINT, fresh daemon after a signal.
+
+** Decisions and why
+- *Ended runs are not in the bare prompt.* History already offers the same lines
+  to rerun; listing both would show every command twice. They appear when you
+  type something that matches (and in =list commands=).
+- *Remembered commands rank above ended runs* in every listing, so one order
+  holds everywhere: running, remembered, ended.
+- *History is recorded when a run starts,* not when it succeeds: you want to
+  rerun a command that failed.
+- *No "forget" action.* Not asked for; deleting =commands.json= or editing it is
+  the way for now. A leading space is the way to never record one.
+- *=default= accepts any action id,* even one no adapter offers: it just has no
+  effect on items that do not offer it (so a script can name a Lua rule's action
+  and keep working if that rule is removed).
+
+** Not done in M4 (as planned)
+rofi's prompt label and wording, =scripts/github-release=, OVERVIEW and CHANGELOG
+finishing, and the container friend test (all M5).
 
 ** Proposed changes to FOUNDATION.org
 None.

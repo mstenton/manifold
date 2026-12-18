@@ -255,3 +255,214 @@ fn stopping_the_daemon_stops_runs_that_show_output_but_not_plain_runs() {
     assert!(alive(plain), "a plain run must survive the daemon");
     unsafe { libc::kill(-(plain as i32), libc::SIGTERM) };
 }
+
+/// The daemon's pid, from `status`.
+fn daemon_pid(w: &World) -> i32 {
+    let out = with_sh(w, &["status", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["pid"].as_i64().unwrap() as i32
+}
+
+fn run_pid(w: &World, line: &str) -> i64 {
+    let json = text(&with_sh(w, &["--json", "list", "commands"]));
+    let v: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "invocation" && i["label"] == line)
+        .unwrap()["properties"]["pid"]
+        .as_i64()
+        .unwrap()
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A termination signal is a requested shutdown: the daemon exits, the socket
+/// is removed, runs that show output are stopped, plain runs keep going.
+fn signal_the_daemon(signal: i32) {
+    let w = World::new();
+    let daemon = daemon_pid(&w);
+    with_sh(&w, &["act", "command:sleep 30", "show"]);
+    with_sh(&w, &["act", "command:sleep 31"]);
+    let (shown, plain) = (run_pid(&w, "sleep 30"), run_pid(&w, "sleep 31"));
+    assert!(alive(shown) && alive(plain));
+
+    // SAFETY: signals the daemon this test started (its pid from `status`).
+    unsafe { libc::kill(daemon, signal) };
+    wait_until("the daemon to exit", || !alive(daemon.into()));
+    assert!(
+        !w.p("run/manifold/manifold.sock").exists(),
+        "the socket was left behind"
+    );
+    assert!(
+        !alive(shown),
+        "a run that shows output must not outlive the daemon"
+    );
+    assert!(alive(plain), "a plain run must survive the daemon");
+
+    // Nothing the daemon started inherited its signal handling: the plain run
+    // dies to an ordinary SIGTERM to its group.
+    unsafe { libc::kill(-(plain as i32), libc::SIGTERM) };
+    wait_until("the plain run to take SIGTERM", || !alive(plain));
+}
+
+#[test]
+fn sigterm_is_a_requested_shutdown_like_a_reinstall() {
+    signal_the_daemon(libc::SIGTERM);
+}
+
+#[test]
+fn sigint_is_a_requested_shutdown_too() {
+    signal_the_daemon(libc::SIGINT);
+}
+
+#[test]
+fn a_client_after_a_signalled_shutdown_starts_a_fresh_daemon() {
+    let w = World::new();
+    let first = daemon_pid(&w);
+    unsafe { libc::kill(first, libc::SIGTERM) };
+    wait_until("the daemon to exit", || !alive(first.into()));
+    let second = daemon_pid(&w);
+    assert_ne!(first, second);
+}
+
+#[test]
+fn history_is_written_under_state_and_a_leading_space_is_left_out() {
+    let w = World::new();
+    assert!(
+        with_sh(&w, &["act", "command:echo remembered"])
+            .status
+            .success()
+    );
+    assert!(
+        with_sh(&w, &["act", "command: echo secret"])
+            .status
+            .success()
+    );
+    let file = w.p("state/manifold/commands.json");
+    wait_until("the history file", || file.exists());
+    let on_disk = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        on_disk.contains("echo remembered") && !on_disk.contains("secret"),
+        "{on_disk}"
+    );
+    // The bare prompt offers what you ran before.
+    let prompt = text(&with_sh(&w, &["search", ">"]));
+    assert!(prompt.contains("command:echo remembered"), "{prompt}");
+    assert!(!prompt.contains("secret"), "{prompt}");
+    // And it is still there after the daemon restarts.
+    let daemon = daemon_pid(&w);
+    unsafe { libc::kill(daemon, libc::SIGTERM) };
+    wait_until("the daemon to exit", || !alive(daemon.into()));
+    assert!(text(&with_sh(&w, &["search", ">"])).contains("command:echo remembered"));
+}
+
+#[test]
+fn init_lua_can_choose_the_default_action_and_doctor_lists_it() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("config/manifold")).unwrap();
+    let config = w.p("config/manifold/init.lua");
+
+    // By default `run` starts it and there is nothing to browse.
+    assert_eq!(text(&with_sh(&w, &["act", "command:echo hi"])).trim(), "");
+
+    std::fs::write(
+        &config,
+        r#"manifold.default{ domain = "commands", type = "command", action = "show" }"#,
+    )
+    .unwrap();
+    assert!(with_sh(&w, &["reload"]).status.success());
+    let shown = text(&with_sh(&w, &["act", "command:echo hi"]));
+    assert!(shown.starts_with("browse: run:"), "{shown}");
+    let doctor = text(&with_sh(&w, &["doctor"]));
+    assert!(
+        doctor.contains("commands/command: 'show' (set by configuration)"),
+        "{doctor}"
+    );
+
+    // Two choices for one kind fail the reload and say so; the old one stays.
+    std::fs::write(
+        &config,
+        r#"manifold.default{ domain = "commands", type = "command", action = "show" }
+           manifold.default{ domain = "commands", type = "command", action = "run" }"#,
+    )
+    .unwrap();
+    let bad = with_sh(&w, &["reload"]);
+    assert!(!bad.status.success());
+    assert!(
+        text(&bad).contains("commands/command already has default 'show'"),
+        "{}",
+        text(&bad)
+    );
+    assert!(text(&with_sh(&w, &["act", "command:echo hi"])).starts_with("browse:"));
+}
+
+#[test]
+fn init_lua_can_choose_the_shell_and_doctor_says_when_it_is_missing() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("config/manifold")).unwrap();
+    let config = w.p("config/manifold/init.lua");
+    let log = w.p("home/shell-log");
+    let wrapper = w.p("home/myshell");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {}\nexec /bin/sh \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &wrapper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            r#"manifold.settings{{ shell = {{ "{}", "-c" }} }}"#,
+            wrapper.display()
+        ),
+    )
+    .unwrap();
+    assert!(with_sh(&w, &["reload"]).status.success());
+    assert!(
+        with_sh(&w, &["act", "command:echo via-wrapper"])
+            .status
+            .success()
+    );
+    wait_until("the wrapper to run", || log.exists());
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().trim(),
+        "-c echo via-wrapper"
+    );
+
+    std::fs::write(
+        &config,
+        r#"manifold.settings{ shell = "/nonexistent/sh -c" }"#,
+    )
+    .unwrap();
+    assert!(with_sh(&w, &["reload"]).status.success());
+    let doctor = text(&with_sh(&w, &["doctor"]));
+    assert!(
+        doctor.contains("missing") && doctor.contains("/nonexistent/sh -c' not found"),
+        "{doctor}"
+    );
+    let failed = with_sh(&w, &["act", "command:echo nope"]);
+    assert!(!failed.status.success());
+    assert!(
+        text(&failed).contains("command not found"),
+        "{}",
+        text(&failed)
+    );
+}

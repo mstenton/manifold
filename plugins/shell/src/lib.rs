@@ -9,12 +9,14 @@
 //! plugin; the binary decides to register it and hands it a terminal.
 
 mod capture;
+mod history;
 mod integrator;
 mod provider;
 mod spawn;
 mod stop;
 mod store;
 
+pub use history::{Entry as HistoryEntry, History, KEEP as HISTORY_KEEP};
 pub use integrator::{Shell, TerminalWrap};
 pub use provider::Commands;
 pub use stop::{GRACE as STOP_GRACE, stop_captured};

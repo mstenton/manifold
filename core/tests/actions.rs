@@ -282,3 +282,95 @@ fn no_default_means_naming_an_action_is_required() {
     engine.act("x", Some("enter"), &Default::default()).unwrap();
     assert_eq!(*log.0.lock().unwrap(), ["enter"]);
 }
+
+// ---- defaults chosen by configuration
+
+fn with_override(adapters: Vec<Offers>, domain: &str, kind: &str, action: &str) -> Engine {
+    let log = Arc::new(Log::default());
+    let mut registry = Registry::new().provider(Arc::new(One)).unwrap();
+    for adapter in adapters {
+        registry = registry.adapter(Arc::new(adapter));
+    }
+    registry = registry
+        .integrator(Arc::new(LogIntegrator(log)))
+        .default_override(domain, kind, action)
+        .unwrap();
+    Engine::new(registry)
+}
+
+fn defaults(engine: &Engine) -> Vec<String> {
+    offered(engine)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, d)| *d)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn a_configured_default_wins_over_the_declared_one_in_either_order() {
+    for flip in [false, true] {
+        let mut adapters = vec![
+            Offers("domain", vec![a("open").as_default(), a("enter")]),
+            Offers("script", vec![a("edit")]),
+        ];
+        if flip {
+            adapters.reverse();
+        }
+        let engine = with_override(adapters, "test", "thing", "enter");
+        assert_eq!(defaults(&engine), ["enter"], "flip={flip}");
+    }
+}
+
+#[test]
+fn a_configured_default_settles_two_adapters_that_both_declared_one() {
+    let engine = with_override(
+        vec![
+            Offers("domain", vec![a("open").as_default()]),
+            Offers("script", vec![a("edit").as_default()]),
+        ],
+        "test",
+        "thing",
+        "edit",
+    );
+    assert_eq!(defaults(&engine), ["edit"]);
+}
+
+#[test]
+fn an_override_for_an_action_the_item_does_not_offer_or_another_kind_changes_nothing() {
+    let adapters = || vec![Offers("domain", vec![a("open").as_default(), a("enter")])];
+    let missing = with_override(adapters(), "test", "thing", "absent");
+    assert_eq!(defaults(&missing), ["open"]);
+    let other_kind = with_override(adapters(), "test", "other", "enter");
+    assert_eq!(defaults(&other_kind), ["open"]);
+    let other_domain = with_override(adapters(), "elsewhere", "thing", "enter");
+    assert_eq!(defaults(&other_domain), ["open"]);
+}
+
+#[test]
+fn setting_a_default_twice_for_one_kind_is_an_error_naming_both_and_doctor_lists_them() {
+    let err = Registry::new()
+        .default_override("d", "t", "one")
+        .unwrap()
+        .default_override("d", "t", "two")
+        .err()
+        .unwrap();
+    assert!(
+        err.contains("d/t") && err.contains("'one'") && err.contains("'two'"),
+        "{err}"
+    );
+
+    let engine = with_override(
+        vec![Offers("domain", vec![a("open")])],
+        "test",
+        "thing",
+        "open",
+    );
+    let line = engine
+        .doctor()
+        .into_iter()
+        .find(|c| c.name == "default action")
+        .expect("doctor lists the override");
+    assert_eq!(line.state, CheckState::Ok);
+    assert_eq!(line.detail, "test/thing: 'open' (set by configuration)");
+}

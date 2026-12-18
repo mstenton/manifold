@@ -23,6 +23,7 @@ pub use client::Client;
 pub use matching::Matcher;
 pub use model::{Action, Context, Item, Param};
 pub use plugin::{
-    Adapter, Cancel, Integrator, Outcome, Prefix, Provider, Query, Registry, Sink, id_clash,
+    Adapter, Cancel, DefaultOverride, Integrator, Outcome, Prefix, Provider, Query, Registry, Sink,
+    id_clash,
 };
 pub use usage::Usage;
