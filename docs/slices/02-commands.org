@@ -350,3 +350,38 @@ files" wording is unchanged (M5). Commands use of the context is M2.
 
 ** Proposed changes to FOUNDATION.org
 None.
+
+* Review fixes made alongside M1
+A code review found three things to fix in 0.2.0; Marcus asked for them with M1.
+1. *Saved state: one writer, serialised, atomic.* =core::persist::write_atomic=
+   (uniquely named temporary file in the same directory, sync, rename; the
+   temporary file is removed on failure). =Usage::record= now counts and saves
+   under one lock, so an older snapshot can never overwrite a newer one. The old
+   code saved outside the lock into one shared =usage.json.tmp=. commands.json
+   (M4) must use the same two pieces. *Test coverage, honestly:* the atomic
+   write test fails if the temporary name is shared (checked), but the
+   concurrent-acts test (32 threads, 1280 acts, file equals memory, no
+   temporary file left) also passed against the old =usage.rs= in three runs:
+   the old race window is real but too narrow to hit reliably.
+2. *A bad scope is an error.* =QueryOutcome.error=; the server answers with
+   =error= carrying the query's =gen=. Messages: "unknown scope 'x': no provider
+   knows that item", "invalid scope 'x': <id clash>", and for a prefix "prefix
+   '>' is scoped to 'x', which no provider knows". The rofi page shows it and
+   treats the query as ended. The old test that expected an empty result was
+   changed.
+3. *Deadlines.* =Client= reads time out after 10 s of silence
+   (=client::SILENCE=, =set_silence= to change) with an error that says the
+   daemon has not answered. The daemon sends an empty, not-done =results=
+   every 2 s while a query runs (=server::HEARTBEAT=), so a query may take as
+   long as it likes (the commands output page will). A partial message is kept
+   across a timeout. =Client::split= removes the deadline; rofi's loop tracks
+   silence while a request is in flight and shows "The daemon has not answered
+   for 10 s" on its page. Tested: a daemon that never answers, a message in two
+   pieces, and a 2.5 s query under a 2.2 s limit (fails without the heartbeat,
+   checked).
+4. *Version handshake.* It compares =env!("CARGO_PKG_VERSION")= (the workspace
+   version) plus protocol plus the executable's modification time
+   (=manifold/src/identity.rs=, =connect.rs=). =doctor= now has a =version= line,
+   degraded when the daemon says =0.0.0=. *The workspace version is still
+   0.0.0 at the v0.1.0 tag, so 0.1.0 binaries report 0.0.0.* Bumping is
+   Marcus's; the doctor line makes it visible.

@@ -6,9 +6,19 @@ use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, ScopeRef, Statu
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
+
+/// How long a client waits in silence for the daemon before giving up with a
+/// clear message. The daemon sends a heartbeat every
+/// [`server::HEARTBEAT`](crate::server::HEARTBEAT) while a query runs, so
+/// this limits silence, never the total length of a query.
+pub const SILENCE: Duration = Duration::from_secs(10);
 
 pub struct Client {
     reader: BufReader<UnixStream>,
+    /// Bytes of a message that has begun to arrive (kept across a timeout so
+    /// the next read carries on from the same place).
+    pending: Vec<u8>,
     writer: UnixStream,
     next_id: u64,
     next_gen: u64,
@@ -31,8 +41,10 @@ pub struct QueryResult {
 impl Client {
     pub fn connect(socket: &Path) -> io::Result<Self> {
         let writer = UnixStream::connect(socket)?;
+        writer.set_read_timeout(Some(SILENCE))?;
         Ok(Client {
             reader: BufReader::new(writer.try_clone()?),
+            pending: Vec::new(),
             writer,
             next_id: 1,
             next_gen: 1,
@@ -45,12 +57,17 @@ impl Client {
         self.writer.write_all(&line)
     }
 
+    /// The next message. Fails with [`io::ErrorKind::TimedOut`] and a message
+    /// saying so if the daemon is silent for [`SILENCE`] (or what
+    /// [`set_silence`](Self::set_silence) chose).
     pub fn recv(&mut self) -> io::Result<Response> {
-        let mut line = String::new();
-        if self.reader.read_line(&mut line)? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        serde_json::from_str(&line).map_err(io::Error::other)
+        read_message(&mut self.reader, &mut self.pending)
+    }
+
+    /// Change how long silence is tolerated by [`recv`](Self::recv) and every
+    /// call built on it.
+    pub fn set_silence(&mut self, silence: Duration) -> io::Result<()> {
+        self.writer.set_read_timeout(Some(silence))
     }
 
     /// Introduce ourselves; returns the daemon's hello.
@@ -170,10 +187,16 @@ impl Client {
     /// another sends requests (a frontend that must react to both a user and
     /// the daemon). The caller then picks its own query generations and
     /// request ids.
+    ///
+    /// The read deadline is removed: a frontend is idle between requests, so
+    /// silence means nothing to the reader. The frontend watches for silence
+    /// itself while it has a request in flight (see [`SILENCE`]).
     pub fn split(self) -> (Reader, Writer) {
+        let _ = self.writer.set_read_timeout(None);
         (
             Reader {
                 reader: self.reader,
+                pending: self.pending,
             },
             Writer {
                 writer: self.writer,
@@ -270,19 +293,54 @@ impl Client {
 /// The receiving half of a [`Client`] taken apart with [`Client::split`].
 pub struct Reader {
     reader: BufReader<UnixStream>,
+    pending: Vec<u8>,
 }
 
 impl Reader {
     /// The next message from the daemon; an error when the connection ends.
     pub fn recv(&mut self) -> io::Result<Response> {
-        let mut line = String::new();
-        if self.reader.read_line(&mut line)? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        serde_json::from_str(&line).map_err(io::Error::other)
+        read_message(&mut self.reader, &mut self.pending)
     }
 }
 
+fn read_message(reader: &mut BufReader<UnixStream>, pending: &mut Vec<u8>) -> io::Result<Response> {
+    loop {
+        match reader.read_until(b'\n', pending) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) if pending.ends_with(b"\n") => {
+                let message = serde_json::from_slice(pending).map_err(io::Error::other);
+                pending.clear();
+                return message;
+            }
+            // The stream ended in the middle of a message.
+            Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                let waited = reader
+                    .get_ref()
+                    .read_timeout()
+                    .ok()
+                    .flatten()
+                    .map_or_else(String::new, |d| {
+                        format!(" for {} s", d.as_secs_f32().round())
+                    });
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "the daemon has not answered{waited}; it may be stuck. \
+                         Run `manifold doctor`, or stop it and try again"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
 /// The sending half of a [`Client`] taken apart with [`Client::split`].
 pub struct Writer {
     writer: UnixStream,

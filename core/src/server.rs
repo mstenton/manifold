@@ -325,6 +325,7 @@ fn handle_request(
                 "socket",
                 shared.socket_path.display().to_string(),
             )];
+            checks.push(version_check(&shared.info.version));
             if let Some(problem) = shared.problem() {
                 checks.push(Check {
                     name: "reload".into(),
@@ -371,9 +372,34 @@ struct QueryTarget<'a> {
     scope: Option<&'a str>,
 }
 
+/// The daemon's version, as `doctor` shows it. Clients and the daemon are the
+/// same build only if this string (the workspace version) and the executable's
+/// modification time both match, so a build that still says `0.0.0` is not
+/// tied to any release and is called out.
+fn version_check(version: &str) -> Check {
+    if version == "0.0.0" {
+        Check {
+            name: "version".into(),
+            state: crate::protocol::CheckState::Degraded,
+            detail: "0.0.0: this build is not tied to a release (the workspace version was never bumped)".into(),
+            cost: Some("a reinstall of the same code is still noticed (by executable time), but the version tells you nothing".into()),
+        }
+    } else {
+        Check::ok("version", version.to_string())
+    }
+}
+
+/// How often a running query says it is still alive when it has nothing to
+/// send. A client that hears nothing for much longer than this knows the
+/// daemon is stuck, so it can fail with a clear message instead of waiting.
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Run one query generation. Once `cancel` is set nothing more is sent for
 /// it. There is a tiny window between the check and the write, so clients
 /// must still drop results whose `gen` is older than their latest.
+///
+/// While the query runs, an empty, not-done `results` message goes out every
+/// [`HEARTBEAT`], so silence means a stuck daemon, not a slow query.
 fn run_query(
     shared: &Shared,
     writer: &Writer,
@@ -381,32 +407,66 @@ fn run_query(
     target: &QueryTarget,
     cancel: &Cancel,
 ) {
-    let outcome = shared.engine().query(
-        target.text,
-        target.domain,
-        target.scope,
-        cancel,
-        &mut |items| {
-            if !cancel.is_cancelled() {
+    // `true` once the final message is on its way: no heartbeat may follow it.
+    let finished = Mutex::new(false);
+    let wake = std::sync::Condvar::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut done = finished.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let (guard, timeout) = wake
+                    .wait_timeout(done, HEARTBEAT)
+                    .unwrap_or_else(|e| e.into_inner());
+                done = guard;
+                if *done || cancel.is_cancelled() {
+                    return;
+                }
+                if timeout.timed_out() {
+                    writer.send(&Response::Results {
+                        generation,
+                        items: Vec::new(),
+                        partial: false,
+                        done: false,
+                        parent: None,
+                        scope: None,
+                    });
+                }
+            }
+        });
+        let outcome = shared.engine().query(
+            target.text,
+            target.domain,
+            target.scope,
+            cancel,
+            &mut |items| {
+                if !cancel.is_cancelled() {
+                    writer.send(&Response::Results {
+                        generation,
+                        items,
+                        partial: false,
+                        done: false,
+                        parent: None,
+                        scope: None,
+                    });
+                }
+            },
+        );
+        // Take the lock so a heartbeat in flight finishes first, then close.
+        *finished.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        wake.notify_all();
+        if !cancel.is_cancelled() {
+            if let Some(message) = outcome.error {
+                writer.send(&error(None, Some(generation), message));
+            } else {
                 writer.send(&Response::Results {
                     generation,
-                    items,
-                    partial: false,
-                    done: false,
-                    parent: None,
-                    scope: None,
+                    items: Vec::new(),
+                    partial: outcome.partial,
+                    done: true,
+                    parent: outcome.parent,
+                    scope: outcome.scope,
                 });
             }
-        },
-    );
-    if !cancel.is_cancelled() {
-        writer.send(&Response::Results {
-            generation,
-            items: Vec::new(),
-            partial: outcome.partial,
-            done: true,
-            parent: outcome.parent,
-            scope: outcome.scope,
-        });
-    }
+        }
+    });
 }

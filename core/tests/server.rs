@@ -479,10 +479,14 @@ fn a_scoped_query_lists_inside_an_item_and_reports_its_parent() {
     assert_eq!(labels(&inner.items), ["g"]);
     assert_eq!(inner.parent.as_deref(), Some("root"));
 
-    // The provider for another domain was never asked; an unknown scope is empty.
+    // The provider for another domain was never asked; an unknown scope is an
+    // error naming it, not an empty answer.
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    let none = c.query_with(None, Some("nowhere"), "").unwrap();
-    assert!(none.items.is_empty() && none.parent.is_none());
+    let none = c.query_with(None, Some("nowhere"), "").unwrap_err();
+    assert!(
+        none.to_string().contains("unknown scope 'nowhere'"),
+        "{none}"
+    );
 }
 
 #[test]

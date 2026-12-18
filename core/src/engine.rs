@@ -21,6 +21,9 @@ pub struct QueryOutcome {
     pub parent: Option<String>,
     /// For a scoped query (sent so, or made so by a prefix): the scope item.
     pub scope: Option<ScopeRef>,
+    /// Set when the query could not be asked at all (the scope is unknown or
+    /// ambiguous). The message names the scope; there are no results.
+    pub error: Option<String>,
 }
 
 impl Engine {
@@ -148,16 +151,37 @@ impl Engine {
         let mut scope_ref = None;
         // A prefix narrows a query that is not already narrowed. The longest
         // match wins, so `>>` beats `>` without depending on any order.
+        let mut via_prefix = None;
         let (text, scope) = match (scope, &domain) {
             (None, None) => match self.strip_prefix(text) {
-                Some((rest, scope)) => (rest, Some(scope)),
+                Some((rest, scope, prefix)) => {
+                    via_prefix = Some(prefix);
+                    (rest, Some(scope))
+                }
                 None => (text, None),
             },
             _ => (text, scope),
         };
         if let Some(scope) = scope {
-            let Ok(Some(item)) = self.resolve(scope) else {
-                return QueryOutcome::default();
+            let item = match self.resolve(scope) {
+                Ok(Some(item)) => item,
+                Ok(None) => {
+                    return QueryOutcome {
+                        error: Some(match via_prefix {
+                            Some(prefix) => format!(
+                                "prefix '{prefix}' is scoped to '{scope}', which no provider knows"
+                            ),
+                            None => format!("unknown scope '{scope}': no provider knows that item"),
+                        }),
+                        ..Default::default()
+                    };
+                }
+                Err(e) => {
+                    return QueryOutcome {
+                        error: Some(format!("invalid scope '{scope}': {e}")),
+                        ..Default::default()
+                    };
+                }
             };
             scope_ref = Some(ScopeRef {
                 id: item.id.clone(),
@@ -202,12 +226,13 @@ impl Engine {
             partial,
             parent,
             scope: scope_ref,
+            error: None,
         }
     }
 
     /// If `text` starts with a bound prefix: the rest (one separating space
-    /// dropped) and the scope it stands for.
-    fn strip_prefix<'t>(&self, text: &'t str) -> Option<(&'t str, &str)> {
+    /// dropped), the scope it stands for, and the prefix text.
+    fn strip_prefix<'t>(&self, text: &'t str) -> Option<(&'t str, &str, &str)> {
         let bound = self
             .registry
             .prefixes
@@ -215,7 +240,11 @@ impl Engine {
             .filter(|b| !b.text.is_empty() && text.starts_with(&b.text))
             .max_by_key(|b| b.text.len())?;
         let rest = &text[bound.text.len()..];
-        Some((rest.strip_prefix(' ').unwrap_or(rest), &bound.scope))
+        Some((
+            rest.strip_prefix(' ').unwrap_or(rest),
+            &bound.scope,
+            &bound.text,
+        ))
     }
 
     /// The prefixes in force, as (name, text, provider), for `doctor`.

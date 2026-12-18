@@ -21,6 +21,9 @@ pub struct Usage {
     path: Option<PathBuf>,
     counts: Mutex<HashMap<String, u64>>,
     problem: Mutex<Option<String>>,
+    /// Held while counting and saving, so saves happen one at a time and the
+    /// last one holds the latest counts (see [`crate::persist`]).
+    writer: Mutex<()>,
 }
 
 impl Usage {
@@ -56,6 +59,7 @@ impl Usage {
             path: Some(path),
             counts: Mutex::new(counts),
             problem: Mutex::new(problem),
+            writer: Mutex::new(()),
         }
     }
 
@@ -72,6 +76,9 @@ impl Usage {
     /// Note one use and save. A failed save is remembered for `doctor`; it
     /// never fails the action that was just carried out.
     pub fn record(&self, id: &str) {
+        // Count and save under one lock: two acts at once cannot save out of
+        // order, so an older snapshot never overwrites a newer one.
+        let _one_writer = lock(&self.writer);
         let snapshot = {
             let mut counts = lock(&self.counts);
             *counts.entry(id.to_string()).or_insert(0) += 1;
@@ -113,17 +120,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Write to a temporary file and rename it, so a crash never leaves half a file.
 fn save(path: &std::path::Path, stored: &Stored) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec(stored).map_err(std::io::Error::other)?,
-    )?;
-    std::fs::rename(tmp, path)
+    crate::persist::write_atomic(
+        path,
+        &serde_json::to_vec(stored).map_err(std::io::Error::other)?,
+    )
 }
 
 #[cfg(test)]

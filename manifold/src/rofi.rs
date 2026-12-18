@@ -16,7 +16,7 @@
 
 use crate::connect;
 use manifold_core::protocol::{Request, Response};
-use manifold_core::{Context, Item};
+use manifold_core::{Context, Item, client};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
@@ -243,6 +243,23 @@ impl Frontend {
         vec![Out::Send(request)]
     }
 
+    /// Whether a request is waiting for the daemon (a query that has not
+    /// finished, or an action). Only then does silence from the daemon mean
+    /// something.
+    pub fn in_flight(&self) -> bool {
+        !self.finished || self.acting.is_some()
+    }
+
+    /// The daemon said nothing for too long while a request was in flight:
+    /// give up on it and say so on the page, instead of waiting forever.
+    pub fn stalled(&mut self, message: String) -> Vec<Out> {
+        self.finished = true;
+        self.waiting = false;
+        self.acting = None;
+        self.message = Some(message);
+        vec![Out::Page(self.page(None))]
+    }
+
     pub fn daemon(&mut self, response: Response) -> Vec<Out> {
         match response {
             Response::Results {
@@ -287,7 +304,16 @@ impl Frontend {
                     }
                 }
             }
-            Response::Error { message, .. } => {
+            Response::Error {
+                message,
+                generation,
+                ..
+            } => {
+                // An error for the current query ends it (a bad scope, say).
+                if generation == Some(self.generation) {
+                    self.finished = true;
+                    self.waiting = false;
+                }
                 self.message = Some(message);
                 vec![Out::Page(self.page(None))]
             }
@@ -416,6 +442,9 @@ pub fn run() -> Result<(), String> {
     let mut frontend = Frontend::new();
     let mut outs = frontend.start();
     let mut stdout = std::io::stdout();
+    // The last time we sent the daemon something or heard from it: silence is
+    // measured from there, and only while a request is in flight.
+    let mut last_contact = std::time::Instant::now();
     loop {
         for out in outs {
             match out {
@@ -424,17 +453,34 @@ pub fn run() -> Result<(), String> {
                         .and_then(|()| stdout.flush())
                         .map_err(|e| format!("cannot write to rofi: {e}"))?;
                 }
-                Out::Send(request) => writer
-                    .send(&request)
-                    .map_err(|e| format!("lost the daemon: {e}"))?,
+                Out::Send(request) => {
+                    last_contact = std::time::Instant::now();
+                    writer
+                        .send(&request)
+                        .map_err(|e| format!("lost the daemon: {e}"))?
+                }
                 Out::Exit => return Ok(()),
             }
         }
-        outs = match rx.recv() {
+        outs = match rx.recv_timeout(std::time::Duration::from_secs(1)) {
             Ok(Message::Rofi(event)) => frontend.event(event),
-            Ok(Message::Daemon(response)) => frontend.daemon(response),
-            Ok(Message::RofiClosed) | Err(_) => return Ok(()),
+            Ok(Message::Daemon(response)) => {
+                last_contact = std::time::Instant::now();
+                frontend.daemon(response)
+            }
+            Ok(Message::RofiClosed) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(Message::DaemonLost(e)) => return Err(format!("lost the daemon: {e}")),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if frontend.in_flight() && last_contact.elapsed() > client::SILENCE {
+                    last_contact = std::time::Instant::now();
+                    frontend.stalled(format!(
+                        "The daemon has not answered for {} s. Try again, or run `manifold doctor`.",
+                        client::SILENCE.as_secs()
+                    ))
+                } else {
+                    Vec::new()
+                }
+            }
         };
     }
 }
@@ -779,5 +825,29 @@ mod tests {
             message: "bad <thing>".into(),
         });
         assert_eq!(page(&outs)["message"], "bad &lt;thing&gt;");
+    }
+
+    #[test]
+    fn an_error_for_the_current_query_ends_it_and_silence_gives_up_with_a_message() {
+        let mut f = Frontend::new();
+        f.start();
+        assert!(f.in_flight(), "the first query is waiting for the daemon");
+        f.daemon(Response::Error {
+            id: None,
+            generation: Some(1),
+            message: "unknown scope 'x'".into(),
+        });
+        assert!(!f.in_flight(), "an error for the query ends it");
+
+        let mut f = Frontend::new();
+        f.start();
+        let outs = f.stalled("The daemon has not answered for 10 s.".into());
+        assert!(!f.in_flight());
+        assert!(
+            page(&outs)["message"]
+                .as_str()
+                .unwrap()
+                .contains("has not answered")
+        );
     }
 }

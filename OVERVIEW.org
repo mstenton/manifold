@@ -215,6 +215,22 @@ old =gen=. Results stream as batches, then a final message with =done: true=,
 =partial= (more existed; the search was cut short) and, for a scoped query,
 =parent=.
 
+** Errors, silence and saved files
+- A query whose scope is unknown or ambiguous (including the scope a prefix
+  points at) fails with an =error= message naming the scope; it is never an
+  empty successful result.
+- While a query runs the daemon sends an empty, not-done =results= message every
+  2 s. A client that hears nothing for 10 s (=client::SILENCE=) fails with
+  "the daemon has not answered for 10 s; it may be stuck". So the limit is on
+  silence, never on how long a query takes. A message that arrives in two
+  pieces across a timeout is kept, not lost. =Client::split= removes the
+  deadline (a frontend is idle between requests) and rofi watches for silence
+  itself while a request is in flight, then shows the message on its page.
+- Every file the daemon saves (usage counts now) has one writer: the owner
+  holds a lock around "take the state, write it", and the write
+  (=persist::write_atomic=) goes to a uniquely named temporary file, is synced
+  and renamed. Concurrent acts cannot lose counts or leave half a file.
+
 ** Other requests
 =act= (default action if none is named; the reply may carry =browse=), =status=,
 =doctor=, =reload=, =shutdown=. Anything before =hello= is refused.
@@ -330,7 +346,7 @@ as with =ls=. The daemon ignores that signal, so it survives a client hanging up
 =manifold status= shows the pid, version, uptime, clients and the registered
 components. =manifold doctor= shows the core's checks, whatever each component
 reports (what was looked for, what was found, what its absence costs), and the
-client's own lines about the frontend. Today: the socket, the usage file, how
+client's own lines about the frontend. Today: the socket, the daemon version (degraded while it is still 0.0.0), the usage file, the prefixes, how
 many domains, the config (where it came from, or that there is none, or that the
 last reload failed), apps and directories, the app watcher, the terminal, the
 file index, the file opener, any action conflict or replacement, and whether
