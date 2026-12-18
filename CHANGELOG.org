@@ -5,8 +5,8 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
-* 0.1.0 (draft: not yet tagged)
-The first release of the rewrite. It replaces the earlier Manifold.
+* 0.1.0
+The first release.
 
 ** Added
 - A background service and a command-line client. The first =manifold= command
@@ -46,9 +46,7 @@ The first release of the rewrite. It replaces the earlier Manifold.
 - Not applicable (first release of the rewrite).
 
 ** Removed
-- Everything from the earlier Manifold: its daemon, shell and workers are not
-  part of this release. Its data is not read; move it aside (for example to
-  =manifold-v2= in your config, data and state folders) before first use.
+- Not applicable (first release of the rewrite).
 
 ** Fixed
 - =manifold <command> | head -1= no longer prints a panic when the pipe closes.

@@ -787,8 +787,8 @@ None.
 | Target        | Command                       | Result  |
 |---------------+-------------------------------+---------|
 | Arch (local)  | =scripts/friend-test local=   | passed  |
-| Arch (image)  | =scripts/friend-test arch=    | not run |
-| Debian stable | =scripts/friend-test debian=  | not run |
+| Arch (image)  | =scripts/friend-test arch=    | passed  |
+| Debian stable | =scripts/friend-test debian=  | passed    |
 
 ** Decisions and why
 - *The test makes its own app and file.* A bare container may have no desktop
