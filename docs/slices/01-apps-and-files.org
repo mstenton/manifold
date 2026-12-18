@@ -13,6 +13,27 @@ milestone finishes.
 Give apps and files one shared meaning so any frontend can find and act on
 them, and use it every day from rofi.
 
+* Plan changes made before building
+Recorded so a reader isn't confused by the milestone numbers in the original
+brief.
+- *Milestones 3 and 4 swapped (Marcus).* The files domain is milestone 3 and
+  Lua is milestone 4. A project folder must not pose as an =apps= item, since
+  that breaks "items keep their meaning": the folder example needs a real
+  files domain first. With files built first, the Lua settings =file_roots=,
+  =ignore= and =opener= take effect the moment they exist, and Lua examples
+  and tests use real folder items. The brief's milestones 0-2 and 5-6 keep
+  their numbers.
+- *Lua actions are rules, with plain params (Marcus, approved for milestone 4).*
+  A rule offers an action on any item matching =applies_to= (domain, type,
+  properties present). Core =Action.params= carries the resolved command; it is
+  plain, documented data (strings and lists of strings for now), not a
+  general-purpose bag.
+- *Lua is declarative only in 0.1 (Marcus, approved).* =init.lua= runs when
+  config loads and produces data; no Lua runs per query. This is a *known
+  limit, not a permanent rule*: a provider that needs per-query logic (a
+  calculator, say) is a reasonable later slice and would need its own plan,
+  including how it keeps keystrokes fast.
+
 * Milestone 0: check the ground
 ** What was done
 - Created the git repository; first commit holds =AGENT.org= and
@@ -56,7 +77,7 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now. In short:
   Marcus folded that into the freedesktop plugin and the binary instead. M1
   therefore has the binary keep its own small detached spawn.
 - *Threads, not async.* One thread per client connection, and a thread per
-  query or action. The file walk in milestone 4 is blocking anyway, and
+  query or action. The file walk in milestone 3 is blocking anyway, and
   threads are easier to follow. Revisit only if it hurts.
 - *Core takes paths as arguments.* The binary reads =XDG_RUNTIME_DIR= and
   passes the directory down, so tests use a temporary directory and the core
@@ -69,7 +90,7 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now. In short:
   some integrator's =can_run= says yes. A missing backend therefore removes
   the action by one generic rule, and the core names no backend.
 - *Integrator choice is registration order,* set explicitly by the binary.
-  There's no config override yet (milestone 3).
+  There's no config override yet (milestone 4, Lua).
 - *=gen= on the wire, =generation= in Rust,* because =gen= is a reserved word
   in the 2024 edition.
 
@@ -159,7 +180,7 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now.
   files exist an empty query means "top of $HOME". It is a protocol change,
   small and backwards compatible (absent means all domains).
 - *Providers score, the core ranks.* A provider that streams (the file walk,
-  milestone 4) cannot sort, so it hands over =(item, score)= and the core adds
+  milestone 3) cannot sort, so it hands over =(item, score)= and the core adds
   usage and orders each batch. For apps the single batch is the whole answer.
   The boost is =6 ln(1 + n)= capped at 32 because =nucleo= scores a good short
   match at several dozen points; the constants are one place to tune
@@ -167,7 +188,7 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now.
 - *The domain defines the command; the plugin only runs it.*
   =manifold_domains::apps::command_for= turns (item, action) into argv plus a
   =terminal= flag. The desktop-entry provider writes those properties and the
-  process integrator reads them, and neither knows the other exists. M3's Lua
+  process integrator reads them, and neither knows the other exists. M4's Lua
   items can use the same properties and get launching for free.
 - *Own desktop-entry parser and =Exec= splitter,* not a crate. The subset we
   need is small, the rules matter (quoting, shadowing) and are easy to test
@@ -242,7 +263,7 @@ the ranking survives.
 - Passing the client's environment to launched apps, so they match the
   session the client is in rather than the one that started the daemon.
 - A result limit for =search=; plain output prints every match.
-- Re-detecting the terminal without a restart (a milestone 3 =reload= can).
+- Re-detecting the terminal without a restart (a milestone 4 =reload= can).
 
 ** Proposed changes to FOUNDATION.org
 None.
