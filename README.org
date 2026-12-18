@@ -1,0 +1,44 @@
+#+title: Manifold
+#+startup: showall
+
+Manifold is a service that gives the things on a Linux desktop (apps and
+files, to start) one shared meaning, so any frontend can find them and act on
+them. It is written in Rust. See [[file:OVERVIEW.org][OVERVIEW.org]] for how it works and
+[[file:docs/FOUNDATION.org][docs/FOUNDATION.org]] for the ideas behind it.
+
+*Status:* early. Only the service skeleton exists (no apps, files or
+frontends yet), so there is nothing to search. The wire protocol, JSON output
+and Lua surface are unstable until 1.0.
+
+* Build
+You need a Rust toolchain (stable). Then:
+#+begin_src sh
+cargo build --release
+#+end_src
+
+The binary is =target/release/manifold=. An install command, and the other
+sections this file will get as the slice completes (try it, bind a key in
+rofi), are not written yet.
+
+* Try it
+#+begin_src sh
+cargo run -- status    # starts the daemon if needed, shows what's running
+cargo run -- doctor    # what was found, what's missing, what that costs
+cargo run -- status --json
+#+end_src
+
+The first client call starts the daemon in the background. It lives in
+=$XDG_RUNTIME_DIR/manifold/=. After you rebuild or reinstall, the next call
+replaces the old daemon automatically.
+
+* Develop
+#+begin_src sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+#+end_src
+
+How we work on this repository is in [[file:AGENT.org][AGENT.org]].
+
+* Licence
+GPL-3.0-or-later. See [[file:LICENSE][LICENSE]].

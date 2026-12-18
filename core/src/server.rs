@@ -2,7 +2,7 @@
 //!
 //! One thread reads each connection. Queries and actions run on their own
 //! threads so a slow one never blocks the next request from that client.
-//! Everything a client does is held in that connection's [`ClientState`];
+//! Everything a client does is held in that connection's `ClientState`;
 //! the only things shared between clients are the read-only [`Engine`] and
 //! counters.
 

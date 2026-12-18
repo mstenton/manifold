@@ -1,0 +1,135 @@
+#+title: Slice 01: apps and files
+#+date: [2026-12-18 Fri]
+#+startup: showall
+
+A journal, not rules. A later slice may overturn anything here; if it does,
+it says so. This slice is release 0.1.0: a launcher for apps and files,
+searched and opened from rofi through rofi-blocks, with Lua for config.
+
+Milestones done so far: 0 and 1. The rest of this document is added as each
+milestone finishes.
+
+* Goal
+Give apps and files one shared meaning so any frontend can find and act on
+them, and use it every day from rofi.
+
+* Milestone 0: check the ground
+** What was done
+- Created the git repository; first commit holds =AGENT.org= and
+  =docs/FOUNDATION.org=.
+- Checked rofi-blocks against the installed rofi.
+- Chose the licence: GPL-3.0-or-later (Marcus's decision), text from the
+  system SPDX set.
+
+** rofi-blocks
+- rofi =2.1.2-dirty=; =rofi-blocks-git r170.d75a9da= installed from the AUR
+  at =/usr/lib/rofi/blocks.so=. No missing libraries.
+- The package ships no examples. =examples/show_lines.sh= was taken from the
+  same commit in the paru cache and run on Hyprland (Wayland). It rendered
+  lines, markup, urgent/highlight flags, a folder icon, and live updates.
+- rofi prints =Mode 'blocks' does not have a type set= on start. Harmless; the
+  launch script (milestone 5) should keep it out of the way.
+- Only the display direction was exercised. The input direction
+  (=INPUT_CHANGE=, =SELECT_ENTRY=) is tested in milestone 5.
+
+* Milestone 1: the service skeleton
+** What was built
+See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now. In short:
+- =manifold-core=: the item/action model, the unstable wire protocol, the
+  server, the client library, and the =Provider=, =Adapter= and =Integrator=
+  traits. Depends on serde only.
+- =manifold=: the =daemon=, =status= and =doctor= commands, daemon
+  auto-start, and replacement of a daemon from a different build.
+- Tests: 14, covering the empty daemon, cancellation, client isolation,
+  action offering, socket permissions, auto-start, replacement after a
+  reinstall, and the crate dependency rules.
+
+** Decisions and why
+- *Plugins are packaging, domains are meaning* (Marcus, during planning).
+  Domains hold item types, properties and the actions that apply, with no OS
+  knowledge. One plugin per ecosystem a user would add or remove as a whole
+  (freedesktop, filesystem, Lua) holds the providers and integrators. Plugins
+  depend on core and domains, never on each other; the binary registers them.
+  The planned layout is enforced by =manifold/tests/layout.rs= even though
+  most of those crates don't exist yet.
+- *No =manifold-sys= crate.* I proposed one for shared spawn and XDG code;
+  Marcus folded that into the freedesktop plugin and the binary instead. M1
+  therefore has the binary keep its own small detached spawn.
+- *Threads, not async.* One thread per client connection, and a thread per
+  query or action. The file walk in milestone 4 is blocking anyway, and
+  threads are easier to follow. Revisit only if it hurts.
+- *Core takes paths as arguments.* The binary reads =XDG_RUNTIME_DIR= and
+  passes the directory down, so tests use a temporary directory and the core
+  never reads XDG variables.
+- *Version check uses the executable's mtime* read from =/proc/self/exe=
+  (the inode actually running), not a build id. No build script, and every
+  reinstall is noticed. Cost: a rebuild with no change also counts as a new
+  build and restarts the daemon once.
+- *Integrators decide whether an action exists.* An action is listed only if
+  some integrator's =can_run= says yes. A missing backend therefore removes
+  the action by one generic rule, and the core names no backend.
+- *Integrator choice is registration order,* set explicitly by the binary.
+  There's no config override yet (milestone 3).
+- *=gen= on the wire, =generation= in Rust,* because =gen= is a reserved word
+  in the 2024 edition.
+
+** What we learned
+- A client that sent a request before =hello= waited forever, because the
+  daemon's refusal had no request id to match. Found by the test cleanup
+  hanging; the client now fails with the daemon's message.
+- Killing the daemon with SIGTERM leaves its socket file behind. The next
+  daemon removes it (it holds the lock first), so this is harmless, but only
+  =shutdown= exits cleanly.
+
+** Walkthrough: =manifold status= on a cold machine
+Follow one real input from the shell to its effect.
+1. =main.rs= parses the command with clap and calls =connect::connect()=.
+2. =connect.rs= resolves =$XDG_RUNTIME_DIR/manifold/manifold.sock= and
+   =probe=s it. Nothing is listening (=NotFound=), so the result is
+   =NotRunning=.
+3. =start_daemon()= runs =current_exe daemon= with stdio on =/dev/null= and a
+   =setsid= call before exec, so the daemon has its own session and survives
+   the shell closing.
+4. The new process runs =daemon.rs=: create the 0700 directory, take the
+   =daemon.lock= file lock, bind the socket (0600), and call
+   =server::serve= with an empty =Registry=.
+5. The client polls every 25 ms until =probe= connects, sends =hello=, and the
+   daemon answers with the same fields plus its pid. They match, so the
+   client keeps the connection.
+6. The client sends ={"type":"status","id":2}=. The server's connection
+   thread builds a =StatusInfo= from the engine and counters and writes one
+   line back. =main.rs= prints it.
+
+*Where to change it.* How the daemon starts: =connect.rs=. What it reports:
+=handle_request= in =server.rs=. What counts as "the same build":
+=identity.rs= and =probe=.
+
+*Which test catches a mistake.* =first_client_call_starts_the_daemon...= and
+=a_reinstalled_binary_replaces_the_old_daemon= in =manifold/tests/lifecycle.rs=
+run the real binary. The empty-daemon test in =core/tests/server.rs= covers the
+core boundary.
+
+** Reading the Rust (notes for Marcus)
+- =Arc<Mutex<UnixStream>>= (in =server.rs=): several threads write replies to
+  one client, so the stream is shared (=Arc=, a reference-counted pointer) and
+  locked (=Mutex=) so two replies never interleave on one line.
+- =trait Provider: Send + Sync=: a trait is a contract; =Send + Sync= says
+  the implementer can be used from several threads, which the server does.
+- =Registry= is a builder: each =.provider(..)= takes =self= and returns it,
+  so setup reads as one chain.
+- =Cancel= is an =Arc<AtomicBool>=: one thread sets it, another polls it,
+  no lock needed for a single flag.
+- Tests use fake components defined inside the test file; the core can't name
+  a real domain, so the test proves it doesn't need one.
+
+** Left out on purpose (ideas, not built)
+- Push updates (watcher events) over the socket; a new app shows up on the next
+  query in milestone 2.
+- A =manifold stop= command, and a daemon log file (an auto-started daemon's
+  errors are invisible today; the client's timeout message points at
+  =manifold daemon=).
+- Parallel providers; M1 asks them in turn.
+- A test for two clients racing to start the daemon.
+
+** Proposed changes to FOUNDATION.org
+None.

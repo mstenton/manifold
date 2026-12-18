@@ -1,0 +1,98 @@
+#+title: How Manifold works
+#+date: [2026-12-18 Fri]
+#+startup: showall
+
+This describes the system as it is *now*. When the code changes in a way that
+makes a line here false, the same change fixes the line. Words like "item",
+"provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
+
+Status: the service skeleton only (slice 01, milestone 1). There are no
+domains yet, so nothing can be searched. See "Not built yet" at the end.
+
+* The shape
+One binary, =manifold=, plays two parts:
+- =manifold daemon= is the service. It holds shared state and answers clients.
+- Every other subcommand is a client. The first one starts the daemon if it
+  isn't running.
+
+They talk over a Unix socket using newline-delimited JSON. The protocol and
+every =--json= output are *unstable* until 1.0.
+
+* Crates
+- =core/= (=manifold-core=, a library): the generic concepts and nothing else.
+  Items, actions, queries, the wire messages, the server, the client library,
+  and three traits (=Provider=, =Adapter=, =Integrator=) that anything
+  contributing to Manifold implements. It depends only on serde. It has no
+  code, type or name for any particular domain or backend, and it starts and
+  answers queries with none loaded.
+- =manifold/= (the binary): the CLI, the daemon's start-up, and the
+  auto-start and version handshake. It is the only place that will decide
+  what gets registered with the core (today: nothing).
+
+A test (=manifold/tests/layout.rs=) reads the real dependency graph and fails
+if a crate depends on something its role doesn't allow. It already knows the
+rules for crates that don't exist yet (domains, plugins, Lua).
+
+* An item and its actions
+An item is what a client sees: =id=, =domain=, =type=, =label=, optional
+=detail= and =icon=, free-form =properties=, and a list of =actions=
+(=id= and =label=). The core never reads =properties=.
+
+Actions are not stored on items. When an item goes out to a client, the core
+asks every adapter "what can be done with this item?" (using only its type and
+properties), then drops any action that no integrator says it can carry out
+right now. So a missing backend removes an action quietly, and no provider is
+involved in that decision.
+
+* The daemon and its clients
+** Where things live
+- Socket: =$XDG_RUNTIME_DIR/manifold/manifold.sock=, mode 0600, in a 0700
+  directory.
+- Lock: =daemon.lock= beside it, so only one daemon runs.
+- If =XDG_RUNTIME_DIR= is unset, clients say so and stop.
+
+** Starting and replacing the daemon
+A client connects and sends =hello= (version, protocol, and the modification
+time of its own executable). The daemon answers with the same plus its pid.
+- Same build: carry on.
+- Different build: the client sends =shutdown=, waits for the socket to go,
+  and starts a new daemon. Comparing the executable's mtime means a reinstall
+  is noticed even if the version number didn't change.
+- Nothing listening: the client starts =manifold daemon= detached (its own
+  session, stdio to =/dev/null=) and waits up to three seconds.
+
+** Queries and cancelling
+A =query= carries a generation number (=gen=) that increases on one
+connection. Each client's state (its latest generation and a cancel flag) is
+its own; nothing a client does changes another's.
+
+A newer query from the same client sets the older one's cancel flag. Providers
+check that flag between units of work and stop. The daemon sends nothing more
+for a cancelled generation, and clients drop any result with an old =gen=
+(there is a tiny window where one can slip out).
+
+Results stream as batches, then a final message with =done: true= and a
+=partial= flag meaning "more existed, the search was cut short".
+
+** Other requests
+=act= (carry out an action on an item id; the first offered action if none is
+named), =status=, =doctor=, =shutdown=. Any request sent before =hello= is
+refused.
+
+* Doctor and status
+=manifold status= shows the pid, version, uptime, connected clients and the
+registered components. =manifold doctor= shows the core's own checks and
+whatever each component reports through its =diagnose()=: what was looked for,
+what was found, and what its absence costs. Both take =--json=.
+
+* Where to change what
+- A new kind of thing: implement =Provider= (items) and =Adapter= (actions)
+  and register them in the binary.
+- A new way of carrying out an action: implement =Integrator=.
+- The wire format: =core/src/protocol.rs= (and bump the "unstable" docs).
+- How the daemon is started or replaced: =manifold/src/connect.rs=.
+
+* Not built yet
+Apps, files, Lua config, ranking, the rofi-blocks frontend, and the =list=,
+=search=, =act= and =reload= commands. There is no config file, no log file and
+no way to stop the daemon from the CLI.
