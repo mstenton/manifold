@@ -189,8 +189,10 @@ written to disk) which every query from every client filters.
   query starts a fresh walk in the background and keeps answering from the old
   list. A file made after the walk can take up to a minute to be searchable.
 - A root over a million entries is cut short (always partial; =doctor= says so).
-  Per query: at most 200 results (the best; not partial) and 1.5 s of filtering
-  (partial if hit). Memory is roughly 150 bytes per entry (73 MB for 459,000).
+  Per query: at most 200 results (the best by match, ties broken by path so the
+  set does not depend on walk order) and 1.5 s of filtering. *When more than 200
+  matched, or the time ran out, the result is =partial=*; exactly 200 is not. A file
+  under two overlapping roots is one result (the better match). Memory is roughly 150 bytes per entry (73 MB for 459,000).
 
 *Opening.* =open= runs =settings.opener=, else =xdg-open=, with the path,
 detached like an app. With neither, files and folders have no =open= action and

@@ -35,12 +35,18 @@ impl Settings {
     }
 }
 
+/// A search hit: (class, closeness, root, chunk, index in chunk).
+type Hit = (Class, std::cmp::Reverse<i32>, u16, u32, u32);
+
 pub struct Filesystem {
     home: Option<PathBuf>,
     roots: Vec<RootIndex>,
     limits: Limits,
     bad_patterns: Vec<String>,
     walks_started: Arc<AtomicUsize>,
+    /// Some root lies inside another: the same file can be a hit from both, so
+    /// search deduplicates by path (and costs nothing when no root overlaps).
+    overlapping: bool,
 }
 
 impl Filesystem {
@@ -49,10 +55,18 @@ impl Filesystem {
     pub fn new(settings: Settings) -> Self {
         let walks_started = Arc::new(AtomicUsize::new(0));
         let mut bad_patterns = Vec::new();
-        let roots = settings
-            .roots
+        // A root named twice is one root.
+        let mut distinct: Vec<&PathBuf> = Vec::new();
+        for root in &settings.roots {
+            if root.is_dir() && !distinct.contains(&root) {
+                distinct.push(root);
+            }
+        }
+        let overlapping = distinct
             .iter()
-            .filter(|r| r.is_dir())
+            .any(|a| distinct.iter().any(|b| a != b && a.starts_with(b)));
+        let roots = distinct
+            .into_iter()
             .map(|root| {
                 let (ignores, bad) = rules::build(root, &settings.extra_ignore);
                 bad_patterns = bad;
@@ -70,6 +84,7 @@ impl Filesystem {
             limits: settings.limits,
             bad_patterns,
             walks_started,
+            overlapping,
         }
     }
 
@@ -96,7 +111,7 @@ impl Filesystem {
         let mut partial = false;
         // (class, closeness, root, chunk, index): small, so a broad query
         // stays cheap. The core rates what is kept again, adding use.
-        let mut hits: Vec<(Class, std::cmp::Reverse<i32>, u16, u32, u32)> = Vec::new();
+        let mut hits: Vec<Hit> = Vec::new();
         let views: Vec<_> = self.roots.iter().map(RootIndex::view).collect();
 
         'scan: for (r, view) in views.iter().enumerate() {
@@ -124,17 +139,44 @@ impl Filesystem {
                 }
             }
         }
-        // Best class first, then closest; among equals, shorter paths.
-        let key = |&(class, score, r, c, i): &(Class, std::cmp::Reverse<i32>, u16, u32, u32)| {
-            let len = views[r as usize].chunks[c as usize][i as usize].rel.len();
-            (class, score, len)
+        let path_of = |&(_, _, r, c, i): &Hit| {
+            self.roots[r as usize]
+                .root
+                .join(&*views[r as usize].chunks[c as usize][i as usize].rel)
+        };
+        // The same file under two roots is one result: keep the better match.
+        if self.overlapping {
+            let mut best: std::collections::HashMap<PathBuf, Hit> =
+                std::collections::HashMap::new();
+            for hit in hits.drain(..) {
+                let path = path_of(&hit);
+                match best.get(&path) {
+                    Some(have) if (have.0, have.1) <= (hit.0, hit.1) => {}
+                    _ => {
+                        best.insert(path, hit);
+                    }
+                }
+            }
+            hits.extend(best.into_values());
+        }
+        // Best class first, then closest, then shorter paths, then the path
+        // itself: a total order, so which hits survive the cut never depends
+        // on the order the walk found them in.
+        let len =
+            |&(_, _, r, c, i): &Hit| views[r as usize].chunks[c as usize][i as usize].rel.len();
+        let order = |a: &Hit, b: &Hit| {
+            (a.0, a.1, len(a))
+                .cmp(&(b.0, b.1, len(b)))
+                .then_with(|| path_of(a).cmp(&path_of(b)))
         };
         let keep = self.limits.max_results.min(hits.len());
         if keep < hits.len() {
-            hits.select_nth_unstable_by_key(keep, key);
+            // More matched than are returned: say so, whatever the order.
+            partial = true;
+            hits.select_nth_unstable_by(keep, order);
             hits.truncate(keep);
         }
-        hits.sort_by_key(key);
+        hits.sort_by(order);
 
         let offered: Vec<Candidate> = hits
             .into_iter()

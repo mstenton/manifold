@@ -2,7 +2,7 @@
 //! home folder.
 
 use manifold_core::engine::{Engine, QueryOutcome};
-use manifold_core::{Cancel, Item, Outcome, Registry};
+use manifold_core::{Action, Cancel, Context, Integrator, Item, Outcome, Registry};
 use manifold_domains::files::FilesAdapter;
 use manifold_plugin_filesystem::{Filesystem, Limits, Navigate, Settings};
 use std::os::unix::ffi::OsStrExt;
@@ -324,17 +324,66 @@ fn a_spent_time_budget_or_the_entry_limit_means_partial() {
     );
 }
 
+/// Which files a search returned, as paths relative to the home folder.
+fn ids_of(items: &[Item]) -> Vec<String> {
+    items.iter().map(|i| i.id.clone()).collect()
+}
+
 #[test]
-fn only_the_best_results_are_returned_and_that_is_not_partial() {
+fn a_cut_is_partial_at_201_matches_and_not_at_200_or_199() {
+    for (count, cut) in [(199, false), (200, false), (201, true)] {
+        let h = Home::new();
+        for n in 0..count {
+            h.write(&format!("bulk/item{n:04}.txt"), "");
+        }
+        let r = rig(h.settings());
+        r.ready();
+        let (items, outcome) = r.query(None, "item");
+        assert_eq!(items.len(), count.min(200), "{count} matches");
+        assert_eq!(outcome.partial, cut, "{count} matches: partial");
+    }
+}
+
+#[test]
+fn a_late_exact_hit_beats_earlier_scattered_ones() {
     let h = Home::new();
     for n in 0..300 {
-        h.write(&format!("bulk/item{n}.txt"), "");
+        // These all match "zq" only as a word start inside a longer name.
+        h.write(&format!("bulk/aa-zq{n:04}.txt"), "");
     }
+    h.write("zzz/zq", "");
     let r = rig(h.settings());
     r.ready();
-    let (items, outcome) = r.query(None, "item");
+    let (items, outcome) = r.query(None, "zq");
     assert_eq!(items.len(), 200);
-    assert!(!outcome.partial);
+    assert!(outcome.partial);
+    assert!(
+        items.iter().any(|i| i.id.ends_with("/zzz/zq")),
+        "the exact name must survive the cut, wherever the walk met it"
+    );
+}
+
+#[test]
+fn which_hits_survive_the_cut_does_not_depend_on_the_order_roots_are_walked() {
+    let h = Home::new();
+    for n in 0..150 {
+        h.write(&format!("one/item{n:04}.txt"), "");
+        h.write(&format!("two/item{n:04}.txt"), "");
+    }
+    let run = |roots: [&str; 2]| {
+        let mut settings = h.settings();
+        settings.roots = roots.iter().map(|r| h.p(r)).collect();
+        let r = rig(settings);
+        r.ready();
+        let (items, outcome) = r.query(None, "item");
+        assert!(outcome.partial);
+        let mut ids = ids_of(&items);
+        ids.sort();
+        ids
+    };
+    let forward = run(["one", "two"]);
+    assert_eq!(forward.len(), 200);
+    assert_eq!(forward, run(["two", "one"]), "same set, either way round");
 }
 
 #[test]
@@ -436,4 +485,78 @@ fn doctor_describes_the_walk_and_a_missing_home() {
     let checks = none.diagnose();
     assert_eq!(checks[0].name, "file search");
     assert!(checks[0].cost.as_deref().unwrap().contains("no files"));
+}
+
+/// Can open any file, so a result that was decorated shows an `open` action.
+struct Opener;
+
+impl Integrator for Opener {
+    fn name(&self) -> &str {
+        "opener"
+    }
+    fn can_run(&self, _: &Item, action: &Action) -> bool {
+        action.id == "open"
+    }
+    fn run(&self, _: &Item, _: &Action, _: &Context) -> Result<Outcome, String> {
+        Ok(Outcome::Done)
+    }
+}
+
+#[test]
+fn one_file_under_overlapping_or_repeated_roots_is_one_item_and_the_same_as_item() {
+    let h = Home::new();
+    h.write("work/src/main.rs", "");
+    h.write("work/readme.txt", "");
+    for roots in [
+        vec!["work", "work/src"],
+        vec!["work/src", "work"],
+        vec!["work", "work"],
+        vec!["work", "work/src", "work/src", "work"],
+    ] {
+        let mut settings = h.settings();
+        settings.roots = roots.iter().map(|r| h.p(r)).collect();
+        let fs = Arc::new(Filesystem::new(settings));
+        let engine = Engine::new(
+            Registry::new()
+                .provider(fs.clone())
+                .unwrap()
+                .adapter(Arc::new(FilesAdapter))
+                .integrator(Arc::new(Opener)),
+        );
+        assert!(fs.wait_ready(Duration::from_secs(10)));
+        let mut items = Vec::new();
+        engine.query("main.rs", Some("files"), None, &Cancel::new(), &mut |b| {
+            items.extend(b)
+        });
+        assert_eq!(items.len(), 1, "{roots:?}: {:?}", ids_of(&items));
+        assert!(
+            items[0].actions.iter().any(|a| a.id == "open"),
+            "{roots:?}: the one result has its actions"
+        );
+        let looked_up = engine.item(&items[0].id).unwrap().unwrap();
+        assert_eq!(
+            items[0], looked_up,
+            "{roots:?}: the result is what `item` gives"
+        );
+    }
+}
+
+#[test]
+fn a_file_found_through_both_roots_keeps_the_better_match() {
+    // Under /work the path is src/main.rs; under /work/src it is main.rs.
+    // "src/main" only matches the first; "main.rs" matches both, best by name.
+    let h = Home::new();
+    h.write("work/src/main.rs", "");
+    let mut settings = h.settings();
+    settings.roots = vec![h.p("work"), h.p("work/src")];
+    let fs = Arc::new(Filesystem::new(settings));
+    let engine = Engine::new(Registry::new().provider(fs.clone()).unwrap());
+    assert!(fs.wait_ready(Duration::from_secs(10)));
+    for text in ["src/main", "main.rs"] {
+        let mut items = Vec::new();
+        engine.query(text, Some("files"), None, &Cancel::new(), &mut |b| {
+            items.extend(b)
+        });
+        assert_eq!(items.len(), 1, "{text}");
+    }
 }

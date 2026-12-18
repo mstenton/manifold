@@ -304,3 +304,35 @@ fn doctor_has_a_ranking_line_with_the_model_the_half_life_the_use_and_the_weight
         line.detail
     );
 }
+
+#[test]
+fn the_cores_own_cap_is_partial_in_both_orders_and_at_the_cap_it_is_not() {
+    use manifold_core::Order;
+    for (count, partial) in [(5000, false), (5001, true)] {
+        let e = Engine::new(
+            Registry::new()
+                .provider(Arc::new(Offer {
+                    name: "many",
+                    domain: "many",
+                    delay: Duration::ZERO,
+                    make: |_| {
+                        let n = std::env::var("MANIFOLD_TEST_COUNT")
+                            .ok()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
+                        (0..n)
+                            .map(|i| thing("many", &format!("m{i:05}"), &format!("item{i}")))
+                            .collect()
+                    },
+                }))
+                .unwrap(),
+        );
+        // The provider reads the count from the environment: one test sets it.
+        // SAFETY: this test is the only one that touches the variable.
+        unsafe { std::env::set_var("MANIFOLD_TEST_COUNT", count.to_string()) };
+        for by in [Order::Ranked, Order::Stable] {
+            let outcome = e.query_ordered("item", None, None, by, &Cancel::new(), &|_| {});
+            assert_eq!(outcome.partial, partial, "{count} items, {by:?}");
+        }
+    }
+}
