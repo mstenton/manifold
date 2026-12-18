@@ -1,0 +1,45 @@
+# One path per line, relative to the home folder. A trailing / is a folder.
+# (Parents are created.) Hidden folders are real: ~/.config matters.
+.config/hypr/
+.config/hypr/hyprland.conf
+.config/hypr/hyprpaper.conf
+.config/emacs/
+.config/emacs/init.el
+.config/emacs/early-init.el
+.config/qutebrowser/
+.config/qutebrowser/config.py
+.config/kitty/
+.config/kitty/kitty.conf
+.config/fish/config.fish
+.config/nvim/init.lua
+.config/nvim/lua/config/options.lua
+.config/manifold/init.lua
+.local/share/Steam/
+.local/share/Steam/steamapps/common/readme.txt
+org/todo.org
+org/inbox.org
+org/roam/notes.org
+org/roam/projects.org
+Documents/inbox.org
+Documents/org-mode-cheatsheet.pdf
+Documents/model-notes.txt
+Documents/remodel-plan.txt
+Documents/report/
+Documents/report/q1.txt
+Documents/report-final-old.txt
+Documents/reports-2019.txt
+Documents/firefox-notes.txt
+Documents/docker-compose.yml
+Projects/dotfiles/.config/hypr/hyprland.conf
+Projects/app2/.config/settings
+Projects/app/.config.json
+Projects/readme.md
+Projects/deep/a/b/c/d/e/readme.md
+# What really ranked above ~/.config (shape taken from the real home folder, no
+# real names): the "." of a version number, then a name that starts with
+# "config". The matcher gives these 178 and the folder .config 176.
+Projects/vendor/lib-1.2/config-sample.yml
+Documents/archive/foo-2.4.1/config-example.ini
+Projects/app/v1.0/configure.ac
+# A deep path where "readme" is a plain prefix match.
+Projects/work/oss/network/fonts/images/generated/readme.txt

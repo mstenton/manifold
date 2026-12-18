@@ -1,0 +1,275 @@
+//! Ranking, tested against real queries.
+//!
+//! `tests/ranking/` holds a tree (made in a private home folder), a list of
+//! apps, what has been used, past commands, and `queries`: each query and
+//! what should be on top of the result, in order. The real daemon runs and the
+//! real CLI searches, so this is the whole path a query takes.
+//!
+//! A case marked `pending:` fails today. The milestone that fixes it removes
+//! the mark; a pending case that passes fails the suite, so marks cannot rot.
+//! To add a case: add a line to `queries` (and whatever it needs to the other
+//! files), run `cargo test -p manifold --test ranking`, and read the table.
+
+mod common;
+
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const TREE: &str = include_str!("ranking/tree");
+const APPS: &str = include_str!("ranking/apps");
+const USAGE: &str = include_str!("ranking/usage");
+const HISTORY: &str = include_str!("ranking/history");
+const QUERIES: &str = include_str!("ranking/queries");
+
+/// The lines of a fixture file that are not blank or comments.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+}
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let w = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for d in [
+            "run",
+            "state/manifold",
+            "config",
+            "data/applications",
+            "home",
+        ] {
+            std::fs::create_dir_all(w.p(d)).unwrap();
+        }
+        for line in lines(TREE) {
+            let path = w.p("home").join(line.trim_end_matches('/'));
+            if line.ends_with('/') {
+                std::fs::create_dir_all(&path).unwrap();
+            } else {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "").unwrap();
+            }
+        }
+        for line in lines(APPS) {
+            let (name, generic) = line
+                .split_once('|')
+                .map_or((line, None), |(n, g)| (n, Some(g)));
+            let name = name.trim();
+            let generic = generic
+                .map(|g| format!("GenericName={}\n", g.trim()))
+                .unwrap_or_default();
+            // Exec=true: harmless, and these are only ever searched, never run.
+            std::fs::write(
+                w.p(&format!(
+                    "data/applications/{}.desktop",
+                    name.to_lowercase()
+                )),
+                format!("[Desktop Entry]\nType=Application\nName={name}\n{generic}Exec=true\n"),
+            )
+            .unwrap();
+        }
+        w.write_usage();
+        w.write_history();
+        w
+    }
+
+    fn p(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    /// The usage file, in the format the daemon reads today (plain counts).
+    fn write_usage(&self) {
+        let home = self.p("home").display().to_string();
+        let counts: serde_json::Map<String, Value> = lines(USAGE)
+            .map(|l| {
+                let (id, n) = l.rsplit_once('|').expect("usage lines are `id | count`");
+                (
+                    id.trim().replace('~', &home),
+                    Value::from(n.trim().parse::<u64>().unwrap()),
+                )
+            })
+            .collect();
+        std::fs::write(
+            self.p("state/manifold/usage.json"),
+            serde_json::json!({ "counts": counts }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn write_history(&self) {
+        let total = lines(HISTORY).count() as u64;
+        let commands: Vec<Value> = lines(HISTORY)
+            .enumerate()
+            .map(|(n, line)| serde_json::json!({"line": line, "last": 1_800_000_000 + total - n as u64}))
+            .collect();
+        std::fs::write(
+            self.p("state/manifold/commands.json"),
+            serde_json::json!({ "commands": commands }).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Search until the file walk has finished; the items, best first.
+    fn search(&self, query: &str) -> Vec<Item> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let out = Command::new(env!("CARGO_BIN_EXE_manifold"))
+                .args(["search", query, "--json"])
+                .env("XDG_RUNTIME_DIR", self.p("run"))
+                .env("XDG_CONFIG_HOME", self.p("config"))
+                .env("XDG_DATA_HOME", self.p("nothing-here"))
+                .env("XDG_DATA_DIRS", self.p("data"))
+                .env("XDG_STATE_HOME", self.p("state"))
+                .env("HOME", self.p("home"))
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            if v["partial"] == false {
+                return v["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| Item {
+                        kind: i["type"].as_str().unwrap().into(),
+                        label: i["label"].as_str().unwrap().into(),
+                        detail: i["detail"].as_str().unwrap_or("").into(),
+                    })
+                    .collect();
+            }
+            assert!(Instant::now() < deadline, "the file walk never finished");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        common::reap(&self.p("run"));
+    }
+}
+
+struct Item {
+    kind: String,
+    label: String,
+    detail: String,
+}
+
+impl Item {
+    fn show(&self) -> String {
+        if self.detail.is_empty() {
+            format!("{}:{}", self.kind, self.label)
+        } else {
+            format!("{}:{}@{}", self.kind, self.label, self.detail)
+        }
+    }
+}
+
+/// `[type:]label[@detail]`: does `item` fit?
+fn fits(spec: &str, item: &Item) -> bool {
+    // A label may hold ':' (a command line); the type is only the part before
+    // the first ':' when it is one of ours.
+    let (kind, rest) = match spec.split_once(':') {
+        Some((k, r)) if ["app", "file", "folder", "command", "invocation"].contains(&k) => {
+            (Some(k), r)
+        }
+        _ => (None, spec),
+    };
+    let (label, detail) = match rest.rsplit_once('@') {
+        Some((l, d)) => (l, Some(d)),
+        None => (rest, None),
+    };
+    kind.is_none_or(|k| k == item.kind)
+        && label == item.label
+        && detail.is_none_or(|d| d == item.detail)
+}
+
+struct Case {
+    pending: bool,
+    query: String,
+    expected: Vec<String>,
+}
+
+fn cases() -> Vec<Case> {
+    lines(QUERIES)
+        .map(|line| {
+            let (pending, line) = match line.strip_prefix("pending:") {
+                Some(rest) => (true, rest.trim_start()),
+                None => (false, line),
+            };
+            let (query, expected) = line.split_once("=>").expect("`query => spec | spec`");
+            Case {
+                pending,
+                query: query.trim().to_string(),
+                expected: expected
+                    .split(" | ")
+                    .map(|s| s.trim().to_string())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn every_query_has_the_result_it_should() {
+    let w = World::new();
+    let mut report = Vec::new();
+    let mut problems = Vec::new();
+    for case in cases() {
+        let items = w.search(&case.query);
+        let ok = case.expected.len() <= items.len()
+            && case
+                .expected
+                .iter()
+                .zip(&items)
+                .all(|(spec, item)| fits(spec, item));
+        let tag = match (ok, case.pending) {
+            (true, false) => "ok",
+            (false, true) => "pending (fails, as marked)",
+            (true, true) => "PENDING CASE NOW PASSES: remove its `pending:`",
+            (false, false) => "FAILS",
+        };
+        report.push(format!(
+            "{tag:>28}  {:<10} wanted {}\n{:>28}  got    {}",
+            case.query,
+            case.expected.join(" | "),
+            "",
+            items
+                .iter()
+                .take(case.expected.len().max(4))
+                .map(Item::show)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ));
+        if ok == case.pending {
+            problems.push(case.query.clone());
+        }
+    }
+    println!("{}", report.join("\n"));
+    assert!(
+        problems.is_empty(),
+        "wrong: {problems:?}\n{}",
+        report.join("\n")
+    );
+}
+
+#[test]
+fn the_fixture_files_agree_with_each_other() {
+    // Every query's specs are well formed, and the file reading helpers work.
+    for case in cases() {
+        assert!(!case.expected.is_empty() && case.expected.iter().all(|s| !s.is_empty()));
+    }
+    assert!(lines(TREE).count() > 20 && lines(APPS).count() >= 5);
+}

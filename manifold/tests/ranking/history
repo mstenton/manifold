@@ -1,0 +1,4 @@
+# Commands run before, newest first.
+git status
+git log --oneline
+ls -la

@@ -1,0 +1,36 @@
+# query => what should come first, in order: spec | spec | ...
+# A spec is [type:]label[@detail]; the type is app, folder, file, command...
+# "pending:" marks a case that fails today. The milestone that fixes it removes
+# the mark; a pending case that starts passing fails the suite, so marks cannot rot.
+#
+# --- Marcus's real queries
+Steam => app:Steam
+# (the version-number files above beat it today; one of them is used 100 times)
+pending: .config => folder:.config@~
+pending: org => folder:org@~
+pending: emacs => app:Emacs | folder:emacs@~/.config
+pending: hypr => folder:hypr@~/.config
+qute => app:qutebrowser
+#
+# --- Rules in conflict
+# An app and a folder with the same name: the shallower, the app.
+kitty => app:Kitty | folder:kitty@~/.config
+# Exact folders (shallower first) beat a prefix match in another domain.
+pending: hypr => folder:hypr@~/.config | folder:hypr@~/Projects/dotfiles/.config | app:Hyprland
+# Half typed: an app and a file with the same start.
+firef => app:Firefox | file:firefox-notes.txt@~/Documents
+# An alias (the generic name) beats a name that merely contains the word.
+browser => app:Firefox | app:qutebrowser
+# A better name match beats a heavily used worse one (40 uses of report-final-old).
+pending: report => folder:report@~/Documents | file:report-final-old.txt@~/Documents
+# Equal matches: the one you use beats the one you don't.
+inbox => file:inbox.org@~/Documents | file:inbox.org@~/org
+# Equal matches: the shallower beats the deeper.
+pending: readme => file:readme.md@~/Projects | file:readme.txt@~/.local/share/Steam/steamapps/common
+# Prefix, then start of a word, then inside a word.
+mode => file:model-notes.txt@~/Documents | file:org-mode-cheatsheet.pdf@~/Documents | file:remodel-plan.txt@~/Documents
+# More of the name covered ranks higher among prefixes.
+pending: doc => folder:Documents@~ | file:docker-compose.yml@~/Documents
+# A command from history: what you typed first, then what you use most.
+>git => command:git | command:git log --oneline | command:git status
+>sta => command:sta | command:git status

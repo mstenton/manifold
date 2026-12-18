@@ -1,0 +1,6 @@
+# What has been used, as "id | count". ~ is the home folder. (M4 gives these
+# times as well; until then the harness writes plain counts.)
+~/Documents/report-final-old.txt | 40
+~/Documents/inbox.org | 12
+~/Projects/vendor/lib-1.2/config-sample.yml | 100
+command:git log --oneline | 5
