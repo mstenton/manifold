@@ -373,3 +373,112 @@ fn the_same_when_the_daemon_exits() {
     stop_captured(&w.store);
     wait_for("the child to be killed", || !alive(child));
 }
+
+/// `sleep 30 &` keeps the output pipe open after the shell has gone. Returns
+/// the run id and that child's pid, once the shell has ended and the child
+/// still holds the pipe.
+fn run_whose_shell_ended_but_whose_child_holds_the_pipe(
+    w: &World,
+    pidfile: &std::path::Path,
+) -> (String, i64) {
+    let run = w.show(&format!(
+        "sleep 30 & echo $! > {}; echo done",
+        pidfile.display()
+    ));
+    wait_for("the shell to end", || w.state(&run) == "exited");
+    let child: i64 = std::fs::read_to_string(pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(child));
+    (run, child)
+}
+
+#[test]
+fn a_run_is_owned_until_its_pipe_closes_and_stop_can_still_reach_it() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (run, child) =
+        run_whose_shell_ended_but_whose_child_holds_the_pipe(&w, &dir.path().join("c.pid"));
+    // History says ended; ownership says the group is still ours.
+    let held = w.store.get(&run).unwrap();
+    assert!(held.ended.is_some() && held.holds_output);
+    assert_eq!(w.store.owned_captured(), std::slice::from_ref(&run));
+    // The item says so and offers `stop` (and still `rerun`).
+    let item = w.engine.item(&run).unwrap().unwrap();
+    assert_eq!(item.properties["holds_output"], true);
+    let actions: Vec<_> = item.actions.iter().map(|a| a.id.as_str()).collect();
+    assert!(
+        actions.contains(&"stop") && actions.contains(&"rerun"),
+        "{actions:?}"
+    );
+    // Stopping it ends the child, and the history still says "exited".
+    w.act_on(&run, "stop").unwrap();
+    wait_for("the child to be killed", || !alive(child));
+    wait_for("the pipe to close", || w.store.owned_captured().is_empty());
+    assert_eq!(w.state(&run), "exited");
+    let after = w.engine.item(&run).unwrap().unwrap();
+    assert!(!after.properties.contains_key("holds_output"));
+    assert!(after.actions.iter().all(|a| a.id != "stop"));
+    assert!(w.act_on(&run, "stop").is_err(), "nothing left to stop");
+}
+
+#[test]
+fn shutdown_kills_what_a_finished_shell_left_holding_the_pipe() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (run, child) =
+        run_whose_shell_ended_but_whose_child_holds_the_pipe(&w, &dir.path().join("c.pid"));
+    let problems = stop_captured(&w.store);
+    assert!(problems.is_empty(), "{problems:?}");
+    wait_for("the child to be killed", || !alive(child));
+    assert!(w.store.owned_captured().is_empty());
+    assert_eq!(w.state(&run), "exited");
+}
+
+#[test]
+fn a_run_that_holds_its_pipe_is_not_forgotten_to_make_room() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (run, child) =
+        run_whose_shell_ended_but_whose_child_holds_the_pipe(&w, &dir.path().join("c.pid"));
+    for n in 0..60 {
+        w.act(&format!("echo filler{n}"), "run");
+    }
+    wait_for("the fillers to end", || w.store.counts().0 == 0);
+    assert!(w.store.get(&run).is_some(), "its group is still owned");
+    assert!(alive(child));
+}
+
+#[test]
+fn what_could_not_be_waited_for_or_signalled_is_reported_by_doctor() {
+    let w = World::new();
+    assert!(w.engine.doctor().iter().all(|c| c.name != "shell runs"));
+    // Never a real group: the guard kills every run's group on drop, and a pid
+    // of 1 would be `kill(-1)`, which signals everything the user owns.
+    let id = w.store.start("echo x", "run", FAKE_PID, None);
+    w.store.finish_unknown(&id, "no child processes");
+    w.store
+        .note_problem("could not signal process group 9: Operation not permitted".into());
+    let run = w.store.get(&id).unwrap();
+    assert_eq!(
+        (run.state, run.ended.is_some()),
+        ("failed", true),
+        "ended, outcome unknown"
+    );
+    let checks = w.engine.doctor();
+    let check = checks
+        .iter()
+        .find(|c| c.name == "shell runs")
+        .expect("a doctor line");
+    assert_eq!(check.state, manifold_core::protocol::CheckState::Degraded);
+    assert!(
+        check.detail.contains("2 problem(s)") && check.detail.contains("Operation not permitted"),
+        "{}",
+        check.detail
+    );
+}
+
+/// A pid no process has (above any `pid_max`), safe to signal as a group.
+const FAKE_PID: u32 = 2_000_000_000;

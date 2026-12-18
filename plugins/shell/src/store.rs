@@ -31,6 +31,10 @@ pub struct Run {
     pub ended: Option<u64>,
     /// Whether its output was captured (only `show` runs).
     pub captured: bool,
+    /// The shell has ended but something it started still holds the pipe its
+    /// output is read from, so the run's process group is still owned and can
+    /// still be stopped. Set when the run is read; history still shows it ended.
+    pub holds_output: bool,
     /// A stop was asked for: the end counts as `stopped`.
     stopping: bool,
 }
@@ -49,14 +53,35 @@ struct Inner {
     next: u64,
     runs: Vec<Run>,
     captures: Vec<(String, Arc<Capture>)>,
+    /// Things that went wrong that no caller was in a position to hear (a
+    /// failed wait or signal), newest last; shown by `doctor`.
+    problems: Vec<String>,
 }
 
+/// How many problems are kept.
+const KEEP_PROBLEMS: usize = 20;
+
 impl Inner {
-    /// Forget the oldest ended runs beyond the limit.
+    fn note(&mut self, problem: String) {
+        self.problems.push(problem);
+        let extra = self.problems.len().saturating_sub(KEEP_PROBLEMS);
+        self.problems.drain(..extra);
+    }
+
+    /// Whether this run's output pipe is still open.
+    fn holds(&self, id: &str) -> bool {
+        self.captures
+            .iter()
+            .any(|(c, capture)| c == id && !capture.is_complete())
+    }
+
+    /// Forget the oldest ended runs beyond the limit. A run that still holds
+    /// its pipe is not ended for this purpose: its group is still owned.
     fn forget_old(&mut self) {
-        let ended = self.runs.iter().filter(|r| r.ended.is_some()).count();
+        let forgettable = |inner: &Inner, r: &Run| r.ended.is_some() && !inner.holds(&r.id);
+        let ended = self.runs.iter().filter(|r| forgettable(self, r)).count();
         for _ in KEEP_ENDED..ended {
-            if let Some(at) = self.runs.iter().position(|r| r.ended.is_some()) {
+            if let Some(at) = self.runs.iter().position(|r| forgettable(self, r)) {
                 let gone = self.runs.remove(at);
                 self.captures.retain(|(id, _)| *id != gone.id);
             }
@@ -154,6 +179,7 @@ impl Store {
             started: now(),
             ended: None,
             captured: capture.is_some(),
+            holds_output: false,
             stopping: false,
         });
         if let Some(capture) = capture {
@@ -182,20 +208,54 @@ impl Store {
         inner.forget_old();
     }
 
-    /// Ask for a stop: the run is marked so that its end counts as `stopped`,
-    /// and its process group id (its pid, it leads its own session) is
-    /// returned. An error says why it cannot be stopped.
+    /// The shell could not be waited for: the run is over, how it ended is not
+    /// known, and `doctor` says why.
+    pub fn finish_unknown(&self, id: &str, reason: &str) {
+        let mut inner = self.lock();
+        let mut line = None;
+        if let Some(run) = inner.runs.iter_mut().find(|r| r.id == id) {
+            run.ended = Some(now());
+            run.exit_code = None;
+            if run.state == state::RUNNING {
+                run.state = state::FAILED;
+            }
+            line = Some(run.line.clone());
+        }
+        if let Some(line) = line {
+            inner.note(format!("could not wait for `{line}`: {reason}"));
+        }
+        inner.forget_old();
+    }
+
+    /// Remember something that went wrong, for `doctor`.
+    pub fn note_problem(&self, problem: String) {
+        self.lock().note(problem);
+    }
+
+    /// What has gone wrong that nobody was told at the time, oldest first.
+    pub fn problems(&self) -> Vec<String> {
+        self.lock().problems.clone()
+    }
+
+    /// Ask for a stop: a running run is marked so that its end counts as
+    /// `stopped`, and its process group id (its pid, it leads its own session)
+    /// is returned. A run whose shell has ended but whose output pipe is still
+    /// held can be stopped too (what it left running is the group's), and keeps
+    /// the state it ended in. An error says why it cannot be stopped.
     pub fn request_stop(&self, id: &str) -> Result<u32, String> {
         let mut inner = self.lock();
+        let holds = inner.holds(id);
         let run = inner
             .runs
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or("no such run")?;
-        if run.ended.is_some() {
+        if run.ended.is_some() && !holds {
             return Err(format!("that run already ended ({})", run.state));
         }
-        run.stopping = true;
+        if run.ended.is_none() {
+            run.stopping = true;
+        }
         Ok(run.pid)
     }
 
@@ -214,25 +274,39 @@ impl Store {
             .map(|(_, c)| Arc::clone(c))
     }
 
-    /// The runs that hold a pipe to the daemon (running, captured): they
-    /// cannot outlive it, so the daemon stops them when it exits.
-    pub fn running_captured(&self) -> Vec<String> {
+    /// The runs that hold a pipe to the daemon: captured, and the pipe is still
+    /// open, whether or not the shell has ended (a child it left running can
+    /// hold it). They cannot outlive the daemon, so it stops them when it exits.
+    pub fn owned_captured(&self) -> Vec<String> {
         let inner = self.lock();
         inner
             .runs
             .iter()
-            .filter(|r| r.ended.is_none() && r.captured)
+            .filter(|r| inner.holds(&r.id))
             .map(|r| r.id.clone())
             .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Run> {
-        self.lock().runs.iter().find(|r| r.id == id).cloned()
+        let inner = self.lock();
+        inner.runs.iter().find(|r| r.id == id).map(|r| Run {
+            holds_output: r.ended.is_some() && inner.holds(&r.id),
+            ..r.clone()
+        })
     }
 
     /// Running first, then ended, each newest first.
     pub fn all(&self) -> Vec<Run> {
-        let mut runs = self.lock().runs.clone();
+        let inner = self.lock();
+        let mut runs: Vec<Run> = inner
+            .runs
+            .iter()
+            .map(|r| Run {
+                holds_output: r.ended.is_some() && inner.holds(&r.id),
+                ..r.clone()
+            })
+            .collect();
+        drop(inner);
         runs.sort_by_key(|r| std::cmp::Reverse((r.ended.is_none(), r.n)));
         runs
     }
@@ -249,7 +323,11 @@ impl Store {
     #[doc(hidden)]
     pub fn kill_all_for_tests(&self) {
         for run in self.all() {
-            if let Ok(pid) = i32::try_from(run.pid) {
+            // 0 and 1 are never a group of ours: -0 is our own group and -1 is
+            // every process the user owns.
+            if let Ok(pid) = i32::try_from(run.pid)
+                && pid > 1
+            {
                 // SAFETY: signals a process group this store started.
                 unsafe { libc::kill(-pid, libc::SIGKILL) };
             }

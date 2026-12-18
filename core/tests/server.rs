@@ -752,3 +752,73 @@ fn a_rebound_or_removed_prefix_says_so_in_the_table() {
         (None, true, "lua")
     );
 }
+
+/// An action that takes a while to finish, and says when it has.
+struct Slow(Arc<std::sync::atomic::AtomicBool>);
+
+impl Integrator for Slow {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn can_run(&self, _: &Item, action: &Action) -> bool {
+        action.id == "greet"
+    }
+    fn run(&self, _: &Item, _: &Action, _: &Context) -> Result<Outcome, String> {
+        std::thread::sleep(Duration::from_millis(400));
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(Outcome::Done)
+    }
+}
+
+#[test]
+fn shutdown_waits_for_an_action_that_was_already_started_and_refuses_new_ones() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("manifold");
+    let listener = server::bind(&run_dir).unwrap();
+    let registered = Arc::new(AtomicBool::new(false));
+    let registry = Registry::new()
+        .provider(Arc::new(Ranked))
+        .unwrap()
+        .adapter(Arc::new(Greets))
+        .integrator(Arc::new(Slow(Arc::clone(&registered))));
+    let info = ServerInfo {
+        version: "test".into(),
+        build: "test".into(),
+    };
+    let server = std::thread::spawn(move || server::serve(registry, info, listener));
+    let socket = run_dir.join(server::SOCKET_NAME);
+
+    let mut starter = raw_client(&socket);
+    let mut late = raw_client(&socket);
+    let mut stopper = raw_client(&socket);
+    // The action begins, and the shutdown comes while it is still starting.
+    starter
+        .send(&Request::Act {
+            id: 7,
+            item: "a".into(),
+            action: None,
+            context: None,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    stopper.shutdown().unwrap();
+    // An action asked for after the shutdown began is refused, by name.
+    let refused = late.act("b", None).unwrap().unwrap_err();
+    assert!(refused.contains("shutting down"), "{refused}");
+    // `serve` does not return until the one in flight has finished.
+    server.join().unwrap().unwrap();
+    assert!(
+        registered.load(Ordering::SeqCst),
+        "serve returned before the start finished"
+    );
+    // And its caller can still hear how it went.
+    assert!(matches!(
+        starter.recv().unwrap(),
+        Response::ActResult {
+            id: 7,
+            ok: true,
+            ..
+        }
+    ));
+}

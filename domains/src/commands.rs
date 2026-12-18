@@ -63,6 +63,17 @@ pub mod prop {
     pub const PID: &str = "pid";
     pub const STARTED: &str = "started";
     pub const ENDED: &str = "ended";
+    /// True on an ended run that still holds the pipe its output is read from
+    /// (something it started is still running), so it can still be stopped.
+    pub const HOLDS_OUTPUT: &str = "holds_output";
+}
+
+/// Whether an ended run still holds its output pipe (see [`prop::HOLDS_OUTPUT`]).
+pub fn holds_output(item: &Item) -> bool {
+    item.properties
+        .get(prop::HOLDS_OUTPUT)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 pub mod state {
@@ -149,12 +160,18 @@ impl Adapter for CommandsAdapter {
                     .not_a_use(),
                 Action::new(ACTION_STOP, "Stop").not_a_use(),
             ],
-            Some(_) => vec![
-                Action::new(ACTION_SHOW, "Show output")
-                    .as_default()
-                    .not_a_use(),
-                Action::new(ACTION_RERUN, "Run again").not_a_use(),
-            ],
+            Some(_) => {
+                let mut actions = vec![
+                    Action::new(ACTION_SHOW, "Show output")
+                        .as_default()
+                        .not_a_use(),
+                    Action::new(ACTION_RERUN, "Run again").not_a_use(),
+                ];
+                if holds_output(item) {
+                    actions.push(Action::new(ACTION_STOP, "Stop what it left running").not_a_use());
+                }
+                actions
+            }
             None => Vec::new(),
         }
     }

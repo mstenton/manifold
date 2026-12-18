@@ -98,7 +98,11 @@ fn prepared(argv: &[String], context: &Context) -> Result<(Command, String), Str
     // SAFETY: setsid is async-signal-safe and touches no Rust state.
     unsafe {
         command.pre_exec(|| {
-            libc::setsid();
+            // Without its own session there is no group to stop later, and a
+            // close of the daemon's session would reach it: refuse to start it.
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }

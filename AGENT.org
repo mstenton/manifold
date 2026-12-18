@@ -126,6 +126,9 @@ cannot leave processes behind.
   group of every process whose environment names that directory. Use it from the
   =Drop= of your test's world. Tests that drive the engine in process use a guard
   that calls =Store::kill_all_for_tests=.
+- A fake run in a test never gets a real-looking pid: use one no process can
+  have (2_000_000_000). Pid 1 in a guard's group kill is =kill(-1)=, which
+  signals everything the user owns and logs them out.
 - Never clean up with =pkill= or by command name; stop only what the test started.
 - =a_panicking_test_leaves_nothing_running= (=manifold/tests/cli.rs=) checks
   this; keep it passing.

@@ -14,8 +14,8 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 pub const SOCKET_NAME: &str = "manifold.sock";
 
@@ -79,6 +79,71 @@ struct Shared {
     started: Instant,
     clients: AtomicUsize,
     shutdown: AtomicBool,
+    /// Actions in flight. A shutdown stops admitting new ones and waits for
+    /// these, so what an action started is registered before the daemon's owner
+    /// stops what it owns.
+    actions: Arc<Admission>,
+}
+
+/// How long a shutdown waits for actions already running to finish.
+const ACTIONS_GRACE: Duration = Duration::from_secs(5);
+
+/// Counts actions in flight, and refuses new ones once closed.
+struct Admission {
+    state: Mutex<(bool, usize)>,
+    idle: Condvar,
+}
+
+impl Admission {
+    fn new() -> Arc<Self> {
+        Arc::new(Admission {
+            state: Mutex::new((false, 0)),
+            idle: Condvar::new(),
+        })
+    }
+
+    /// A place for one action, or `None` once shutdown has begun.
+    fn admit(self: &Arc<Self>) -> Option<Admitted> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.0 {
+            return None;
+        }
+        state.1 += 1;
+        Some(Admitted(Arc::clone(self)))
+    }
+
+    /// From now on, `admit` says no.
+    fn close(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
+    }
+
+    /// Wait until no action is in flight, or `limit` passes. Whether it is idle.
+    fn wait_idle(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.1 > 0 {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            state = self
+                .idle
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
+}
+
+/// One admitted action; dropping it says it is finished.
+struct Admitted(Arc<Admission>);
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.1 -= 1;
+        self.0.idle.notify_all();
+    }
 }
 
 /// Serve until a client sends `shutdown`. Removes the socket on the way out.
@@ -108,6 +173,7 @@ pub fn serve_with(
         started: Instant::now(),
         clients: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
+        actions: Admission::new(),
     });
     for stream in listener.incoming() {
         if shared.shutdown.load(Ordering::SeqCst) {
@@ -119,6 +185,9 @@ pub fn serve_with(
         }
     }
     let _ = std::fs::remove_file(&socket_path);
+    // An action that was admitted before the shutdown finishes, and registers
+    // whatever it started, before the caller (which stops what it owns) goes on.
+    shared.actions.wait_idle(ACTIONS_GRACE);
     Ok(())
 }
 
@@ -302,8 +371,17 @@ fn handle_request(
             action,
             context,
         } => {
+            let Some(admitted) = shared.actions.admit() else {
+                return writer.send(&Response::ActResult {
+                    id,
+                    ok: false,
+                    error: Some("the daemon is shutting down".into()),
+                    browse: None,
+                });
+            };
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
+                let _admitted = admitted;
                 let result =
                     shared
                         .engine()
@@ -375,6 +453,7 @@ fn handle_request(
             scopes: shared.engine().scope_table(),
         }),
         Request::Shutdown { id } => {
+            shared.actions.close();
             writer.send(&Response::ActResult {
                 id,
                 ok: true,

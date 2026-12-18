@@ -63,6 +63,9 @@ pub fn invocation_item(run: &Run) -> Item {
     if let Some(ended) = run.ended {
         props.insert(prop::ENDED.into(), ended.into());
     }
+    if run.holds_output {
+        props.insert(prop::HOLDS_OUTPUT.into(), true.into());
+    }
     item
 }
 

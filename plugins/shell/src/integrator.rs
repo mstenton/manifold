@@ -64,10 +64,9 @@ impl Shell {
         let id = self.store.start(line, via, child.id(), capture);
         self.store.history().record(line);
         let (store, waiting_for) = (Arc::clone(&self.store), id.clone());
-        std::thread::spawn(move || {
-            if let Ok(status) = child.wait() {
-                store.finish(&waiting_for, status);
-            }
+        std::thread::spawn(move || match child.wait() {
+            Ok(status) => store.finish(&waiting_for, status),
+            Err(e) => store.finish_unknown(&waiting_for, &e.to_string()),
         });
         Ok(id)
     }
@@ -98,6 +97,7 @@ impl Integrator for Shell {
         match (cmd::state_of(item), action.id.as_str()) {
             (Some(_), ACTION_SHOW) => true,
             (Some(state::RUNNING), ACTION_STOP) => true,
+            (Some(_), ACTION_STOP) => cmd::holds_output(item),
             (Some(s), ACTION_RERUN) if s != state::RUNNING => true,
             _ => false,
         }
@@ -139,6 +139,19 @@ impl Integrator for Shell {
                 "commands cannot be run",
             )
         }];
+        let problems = self.store.problems();
+        if !problems.is_empty() {
+            checks.push(Check {
+                name: "shell runs".into(),
+                state: manifold_core::protocol::CheckState::Degraded,
+                detail: format!(
+                    "{} problem(s), latest: {}",
+                    problems.len(),
+                    problems.last().unwrap()
+                ),
+                cost: Some("a run may not have been stopped or its end not seen".into()),
+            });
+        }
         if self.terminal.is_none() {
             checks.push(Check::missing(
                 "commands in a terminal",

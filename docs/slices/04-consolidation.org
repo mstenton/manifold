@@ -126,6 +126,12 @@ protocol spec (0.3.3), performance (0.3.4), the snapshot model (0.4).
   ended with the reason; =kill= failures other than "no such group" come back from
   =stop=, and =stop_captured= collects them. Both are kept in the store and shown
   as a degraded line in =doctor= (the daemon has no log file).
+- *Never signal group 0 or 1.* =kill(-0)= is the caller's own group and
+  =kill(-1)= is every process the user owns. Found the hard way: a step 5 test
+  registered a fake run with pid 1, and the guard's =kill_all_for_tests= ended
+  the user's login session (twice). Now =signal_group= (stop) refuses a pid
+  of 1 or below with an error, =kill_all_for_tests= skips them, and tests that
+  need a fake run use a pid no process has (=FAKE_PID=, 2_000_000_000).
 - Tests (the private reaper; nothing left running): leader exits while a child
   holds the pipe, then stop kills it, and separately shutdown kills it; shutdown
   during a slow start waits for the start to register and then stops its group;
