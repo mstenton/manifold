@@ -1,0 +1,83 @@
+#+title: Manifold foundation
+#+date: [2026-12-18 Fri]
+#+startup: showall
+
+Manifold gives the things on my computer (apps, files, commands, music) one
+shared meaning, so I can find them and act on them from whatever frontend I'm
+using. A launcher is the first use of it, not what it is.
+
+Only lines tagged =:invariant:= can block work. Everything else here is
+direction, and can be overturned by what a slice teaches.
+
+* Concepts
+The words we use. These are boundaries of responsibility, not crates,
+traits or processes: one piece of code may play several roles. A slice may
+show that a role is wrong; propose the change in its slice doc.  :hypothesis:
+
+- *Item*: a thing Manifold knows about (an app, a file, a folder). It has a
+  stable id, a domain, a type and properties.
+- *Action*: something that can be done with or to an item (launch, open,
+  enter a folder).
+- *Domain*: a kind of thing, owned by Manifold: apps, files, later commands
+  and music.
+- *Provider*: contributes items to a domain (desktop entries, a filesystem
+  walk, a Lua script).
+- *Adapter*: contributes actions, offered because of what an item is, never
+  because of which provider made it.
+- *Integrator*: connects Manifold to something outside it to carry an action
+  out (xdg-open, a terminal emulator, MPD). "Backend" means an integrator.
+- *Core*: coordinates providers, adapters and integrators. See the
+  invariant below: it knows nothing about any of them in particular.
+- *Client*: anything that talks to the core: the CLI, rofi-blocks, a future
+  frontend. Each client has its own interaction state.
+- *Context*: what the core knows about the moment (which client, the query,
+  later the focused window or time of day) that changes what's offered.
+
+* Invariants
+
+** The core knows nothing below it                               :invariant:
+The core knows only the generic concepts: items, actions, queries, clients.
+It contains no code, types or names for any particular domain, provider,
+adapter or integrator, and it starts and answers queries with none of them
+loaded. Domains reach the core only through the same contracts an outside
+extension would use. Likewise, a provider doesn't know which adapters or
+clients use its items, and an adapter doesn't know which provider made one.
+
+** Domains are first-class, backends never                        :invariant:
+No backend name (MPD, qutebrowser, Hyprland, rofi, Emacs and the like) appears
+in the core or in a shared contract. Which backend serves a domain is chosen
+explicitly, never by whichever one loaded first.
+
+** No frontend is privileged                                      :invariant:
+Everything Manifold can do is reachable from the CLI, with machine-readable
+output. A frontend presents and invokes what the core offers; it never holds
+logic the core depends on.
+
+** Items keep their meaning                                       :invariant:
+An action applies to an item because of what the item is (its type and
+properties), not because of which provider produced it.
+
+** The friend test                                                :invariant:
+On a common Linux distro, with none of my own tools installed, Manifold builds
+with one command and works with no config. A missing optional piece removes
+abilities quietly; it never causes an error. This is checked in a clean
+container before every release.
+
+** Daily use first                                                :invariant:
+Every release is something I use every day. Nothing is built ahead of the
+slice that needs it.
+
+* Hypotheses
+
+** One shared runtime                                            :hypothesis:
+A persistent daemon holds shared state; each client keeps its own interaction
+state and lifecycle. The first CLI call starts it if it isn't running.
+
+** Extensions are equals                                         :hypothesis:
+Lua and external process plugins are the extension paths. First-party
+features get no privileged access that an extension couldn't also have.
+
+* Ideas
+
+** Linux first, not Linux only                                         :idea:
+Platform-specific behaviour stays out of the core.

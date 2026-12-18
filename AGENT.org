@@ -1,0 +1,114 @@
+#+title: Working on Manifold
+#+date: [2026-12-18 Fri]
+#+startup: showall
+
+Instructions for any agent working in this repository. AGENTS.md and
+CLAUDE.md only point here.
+
+* Who decides
+Marcus owns the direction. You build bounded pieces of work he asks for.
+He is learning Rust and this system by reading what you write, so build at a
+pace he can follow and explain as you go.
+
+* The authority rule
+1. Marcus's current request beats anything written in the repo.
+2. Only a line tagged =:invariant:= in FOUNDATION.org can block work. If a
+   request conflicts with one, stop and name the line. Don't work around it.
+3. Everything else is evidence, never a veto: slice docs, the roadmap,
+   rustdoc, old commits and the v2 archive. Don't stop because "we decided
+   this earlier". If something earlier looks relevant, say so in one line and
+   carry on with what was asked.
+4. v2 (a separate, older repo) is evidence about what was hard. It is not a design
+   to port, and no code is copied from it.
+
+* One piece of work at a time
+- Work on one milestone of the current prompt until it's done, then stop and
+  report. Don't start the next milestone until Marcus says go.
+- Before a milestone that adds or changes a contract (the wire protocol, the
+  item or action shape, the Lua surface, the CLI's machine-readable output),
+  say in a few lines what you'll build, what you'll leave out and how you'll
+  know it works, and wait for a yes. Anything else, just build.
+- Don't add domains, backends, config options or abstractions the current
+  work doesn't need. Write the idea in your report instead.
+- Prefer fewer crates, fewer traits and plain code. Every abstraction must
+  have at least two real users today, or a line in your report saying why not.
+
+* Documents: who writes what
+| File                    | Written by                    | What it is                                                     |
+|-------------------------+-------------------------------+----------------------------------------------------------------|
+| README.org              | agent drafts, Marcus edits    | What Manifold is, how to build, install and try it             |
+| OVERVIEW.org            | agent, Marcus accepts         | How the system works *now*. Always true. Readable in one sitting. |
+| FOUNDATION.org          | Marcus                        | Invariants, hypotheses and ideas. Agents propose, never edit.  |
+| ROADMAP.org             | Marcus                        | His notebook. Read it; don't edit it.                          |
+| docs/slices/NN-name.org | agent, one per slice          | Goal, what was built, walkthrough, what was learned            |
+| CHANGELOG.org           | agent drafts, Marcus edits    | One entry per release                                          |
+| rustdoc                 | agent                         | Implementation detail, next to the code                        |
+
+- Slice docs are a journal, not rules. A later slice may overturn an earlier
+  one; say so in the new doc.
+- There is no decisions folder. Reasons go in the slice doc.
+- When OVERVIEW.org stops being true, fix it in the same change.
+- Org mode for all project docs.
+
+* Propose foundation changes; don't make them
+If work shows an invariant is missing, wrong or too strict, put the proposed
+wording under "Proposed changes" in the slice doc and mention it in your
+report. Marcus edits FOUNDATION.org.
+
+* Keep backends out of the core
+- Domains are first-class: apps, files, and later commands and music.
+- A backend is one way of serving a domain: xdg-open, MPD, Hyprland, a
+  specific terminal emulator.
+- No backend name appears in the core or in a shared contract.
+- Which backend serves a request is chosen explicitly (config, then a
+  documented fallback order), never by whichever loaded first.
+- A missing optional backend degrades quietly: its items or actions are
+  absent and everything else works. Say what's missing in =manifold doctor=.
+
+* Releases
+A slice is done when it works end to end in Marcus's daily use and the
+friend test passes. Then:
+1. Finish the slice doc.
+2. Draft the CHANGELOG.org entry under the new version (Added, Changed,
+   Removed, Fixed). Say what changed for someone using it, not which files moved.
+3. Rewrite OVERVIEW.org so it's true.
+4. Marcus edits the entry and the overview.
+5. Bump the version, commit and tag (=v0.1.0= and so on). Patches between
+   slices are =0.x.y=.
+
+Semver before 1.0: anything may break between minor versions. The wire
+protocol, CLI JSON output and Lua surface are all marked unstable until 1.0.
+
+* The friend test (every release)
+In clean containers of Arch Linux and Debian stable, with no Hyprland, MPD,
+qutebrowser, rofi or rofi-blocks installed:
+- One documented command builds and installs it.
+- It works with no config file.
+- The first CLI call starts the daemon.
+- =manifold list apps= returns the container's apps; launching one works.
+- Missing optional pieces (rofi, rofi-blocks, a terminal, xdg-open) only remove abilities, and =manifold doctor= says which.
+- File search finds files under =$HOME=.
+- Config, state, cache and the socket live in XDG locations.
+
+Keep the test as a script in the repo (=scripts/friend-test=). Record the
+distro, the command and the result in the slice doc.
+
+* Handoffs
+- Notes for unfinished work go in =.agent/handoff.org=, which git ignores.
+- Keep them short: the goal, where it stands, the next safe step.
+- Anything worth keeping goes in the slice doc or rustdoc instead.
+
+* Teaching while you work
+- Explain consequential choices while they can still change.
+- In walkthroughs, follow one real input to its effect (a keypress in rofi
+  to an app launching), say where a reader would change the behaviour, and
+  which test would catch a mistake.
+- Keep routine updates short.
+
+* Before you finish any piece
+- Run =cargo fmt --check=, =cargo clippy --all-targets -- -D warnings= and
+  =cargo test=.
+- Read the whole diff.
+- Report what changed, what you checked, what you didn't, and anything left
+  uncommitted.
+- Commit with a message that says why, not just what.
