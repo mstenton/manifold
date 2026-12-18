@@ -71,6 +71,9 @@ struct Build {
     /// Stopped at `max_entries`.
     truncated: AtomicBool,
     took: Mutex<Option<Duration>>,
+    /// Hashes of every relative path, made on first use (see
+    /// [`RootIndex::has`]); only for a finished, untruncated walk.
+    paths: std::sync::OnceLock<std::collections::HashSet<u64>>,
 }
 
 struct State {
@@ -173,6 +176,31 @@ impl RootIndex {
         }
     }
 
+    /// Whether the walk found `rel` (a path relative to the root): `Some` once
+    /// a whole walk is done, `None` while it is not (so nothing is known). A
+    /// path the walk skipped (ignored, hidden by a rule, not UTF-8) is not
+    /// there. Backed by a set of hashes made once per walk; a collision could
+    /// only report a path that is not there, and callers check it exists.
+    pub fn has(&self, rel: &str) -> Option<bool> {
+        let build = {
+            let state = self.lock();
+            let (build, _) = state.current.as_ref()?;
+            Arc::clone(build)
+        };
+        if build.truncated.load(Ordering::SeqCst) {
+            return None;
+        }
+        let paths = build.paths.get_or_init(|| {
+            let chunks = build.chunks.lock().unwrap_or_else(|e| e.into_inner());
+            chunks
+                .iter()
+                .flat_map(|c| c.iter())
+                .map(|e| hash_of(&e.rel))
+                .collect()
+        });
+        Some(paths.contains(&hash_of(rel)))
+    }
+
     /// For `doctor`: what the walk is doing.
     pub fn describe(&self) -> Described {
         let state = self.lock();
@@ -198,6 +226,13 @@ impl RootIndex {
     pub fn is_ready(&self) -> bool {
         self.lock().current.is_some()
     }
+}
+
+fn hash_of(rel: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    rel.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub enum Described {

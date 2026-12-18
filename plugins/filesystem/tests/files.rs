@@ -560,3 +560,192 @@ fn a_file_found_through_both_roots_keeps_the_better_match() {
         assert_eq!(items.len(), 1, "{text}");
     }
 }
+
+/// A rig whose usage the test controls.
+fn rig_with_use(settings: Settings, usage: &Arc<manifold_core::Usage>) -> Rig {
+    let fs = Arc::new(Filesystem::new(settings));
+    let engine = Engine::new(
+        Registry::new()
+            .provider(fs.clone())
+            .unwrap()
+            .adapter(Arc::new(FilesAdapter))
+            .integrator(Arc::new(Opener))
+            .usage(Arc::clone(usage)),
+    );
+    Rig { fs, engine }
+}
+
+fn ordered(
+    rig: &Rig,
+    by: manifold_core::Order,
+    domain: Option<&str>,
+    scope: Option<&str>,
+    text: &str,
+) -> (Vec<Item>, QueryOutcome) {
+    let seen = std::sync::Mutex::new(Vec::new());
+    let outcome = rig
+        .engine
+        .query_ordered(text, domain, scope, by, &Cancel::new(), &|s| {
+            *seen.lock().unwrap() = s.items
+        });
+    (seen.into_inner().unwrap(), outcome)
+}
+
+#[test]
+fn a_used_file_beyond_the_cut_reaches_a_ranked_list_and_not_a_stable_one() {
+    use manifold_core::Order::{Ranked, Stable};
+    let h = Home::new();
+    for n in 0..300 {
+        h.write(&format!("bulk/item{n:04}.txt"), "");
+    }
+    // The cut keeps the 200 that sort first by path; 0299 is far beyond it,
+    // and 0001 is inside it.
+    let (beyond, inside) = (h.p("bulk/item0299.txt"), h.p("bulk/item0001.txt"));
+    let usage = Arc::new(manifold_core::Usage::in_memory());
+    for _ in 0..5 {
+        usage.record(beyond.to_str().unwrap());
+        usage.record(inside.to_str().unwrap());
+    }
+    let r = rig_with_use(h.settings(), &usage);
+    r.ready();
+
+    let (stable, outcome) = ordered(&r, Stable, None, None, "item");
+    assert!(outcome.partial);
+    assert!(
+        !ids_of(&stable).contains(&beyond.to_string_lossy().into_owned()),
+        "stable reads no use"
+    );
+
+    let (ranked, outcome) = ordered(&r, Ranked, None, None, "item");
+    assert!(outcome.partial, "the list is still a cut");
+    let ids = ids_of(&ranked);
+    let beyond_id = beyond.to_string_lossy().into_owned();
+    let inside_id = inside.to_string_lossy().into_owned();
+    assert_eq!(
+        ids.iter().filter(|i| **i == beyond_id).count(),
+        1,
+        "rescued"
+    );
+    assert_eq!(
+        ids.iter().filter(|i| **i == inside_id).count(),
+        1,
+        "one item, not two"
+    );
+    assert_eq!(ids.len(), 201, "the shortlist plus the one that was cut");
+    // Used, so it ranks above unused ones of the same match.
+    assert!(
+        ids.iter().position(|i| *i == beyond_id)
+            < ids.iter().position(|i| i.ends_with("item0100.txt"))
+    );
+    // A rescued item is decorated like any other.
+    let found = ranked.iter().find(|i| i.id == beyond_id).unwrap();
+    assert!(found.actions.iter().any(|a| a.id == "open"));
+    assert_eq!(found, &r.engine.item(&beyond_id).unwrap().unwrap());
+}
+
+#[test]
+fn a_used_id_that_is_gone_outside_every_root_or_ignored_is_skipped() {
+    use manifold_core::Order::Ranked;
+    let h = Home::new();
+    h.write("bulk/item-live.txt", "");
+    h.write("bulk/item-doomed.txt", "");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("item-outside.txt"), "").unwrap();
+    let usage = Arc::new(manifold_core::Usage::in_memory());
+    let doomed = h.p("bulk/item-doomed.txt");
+    let ignored = [
+        h.p("Projects/web/build/item-built.js"),
+        h.p("Projects/web/node_modules/pkg/item-dep.js"),
+    ];
+    for p in &ignored {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "").unwrap();
+    }
+    let used: Vec<PathBuf> = [
+        doomed.clone(),
+        outside.path().join("item-outside.txt"),
+        h.p("bulk/item-never-existed.txt"),
+    ]
+    .into_iter()
+    .chain(ignored.iter().cloned())
+    .collect();
+    for p in &used {
+        usage.record(p.to_str().unwrap());
+    }
+    let r = rig_with_use(h.settings(), &usage);
+    r.ready();
+    std::fs::remove_file(&doomed).unwrap(); // deleted after the walk saw it
+    let (items, _) = ordered(&r, Ranked, None, None, "item");
+    let ids = ids_of(&items);
+    // (The search of a walk that is a few seconds old still lists the file
+    // deleted a moment ago; that is the index, not the rescue. Everything else
+    // here is only reachable by the rescue, and none of it is.)
+    for p in used.iter().filter(|p| **p != doomed) {
+        assert!(
+            !ids.contains(&p.to_string_lossy().into_owned()),
+            "{p:?} must not be rescued: {ids:?}"
+        );
+    }
+    assert!(ids.iter().any(|i| i.ends_with("item-live.txt")), "{ids:?}");
+    assert_eq!(
+        usage.entries(),
+        used.len(),
+        "the usage entries are left alone"
+    );
+    // And describe says so directly.
+    use manifold_core::Provider;
+    for p in &used {
+        assert!(r.fs.describe(p.to_str().unwrap()).is_none(), "{p:?}");
+    }
+    assert!(
+        r.fs.describe(h.p("bulk/item-live.txt").to_str().unwrap())
+            .is_some()
+    );
+}
+
+#[test]
+fn rescue_stays_inside_the_domain_and_the_scope_the_query_targets() {
+    use manifold_core::Order::Ranked;
+    let h = Home::new();
+    for n in 0..5 {
+        h.write(&format!("bulk/item{n}.txt"), "");
+        h.write(&format!("other/item{n}.txt"), "");
+    }
+    let usage = Arc::new(manifold_core::Usage::in_memory());
+    let elsewhere = h.p("other/item3.txt");
+    usage.record(elsewhere.to_str().unwrap());
+    let r = rig_with_use(h.settings(), &usage);
+    r.ready();
+    let elsewhere = elsewhere.to_string_lossy().into_owned();
+
+    // Inside a folder, the listing is the whole answer: nothing from outside it.
+    let scope = h.p("bulk");
+    let (items, _) = ordered(
+        &r,
+        Ranked,
+        Some("files"),
+        Some(scope.to_str().unwrap()),
+        "item",
+    );
+    assert_eq!(items.len(), 5);
+    assert!(
+        items
+            .iter()
+            .all(|i| i.id.starts_with(scope.to_str().unwrap())),
+        "{:?}",
+        ids_of(&items)
+    );
+    // A query limited to another domain asks no one that does not serve it.
+    let (items, _) = ordered(&r, Ranked, Some("apps"), None, "item");
+    assert!(items.is_empty(), "{:?}", ids_of(&items));
+    // With nothing typed there is no search to rescue for: just the listing.
+    let (items, _) = ordered(&r, Ranked, Some("files"), None, "");
+    assert!(!ids_of(&items).contains(&elsewhere), "{:?}", ids_of(&items));
+    // And the plain search does find it, once, since it matched anyway.
+    let (items, outcome) = ordered(&r, Ranked, None, None, "item");
+    assert_eq!(
+        ids_of(&items).iter().filter(|i| **i == elsewhere).count(),
+        1
+    );
+    assert!(!outcome.partial, "ten matches fit; nothing was cut");
+}

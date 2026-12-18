@@ -34,6 +34,9 @@ pub struct QueryOutcome {
 pub const FIRST_SNAPSHOT: Duration = Duration::from_millis(60);
 /// Later snapshots of a slow query go out at most this often.
 pub const SNAPSHOT_EVERY: Duration = Duration::from_millis(100);
+/// How many of the most-used ids a ranked search asks providers to describe.
+pub const RESCUE_LIMIT: usize = 200;
+
 /// The most results one query keeps (the rest are cut, and the query is partial).
 pub const MAX_RESULTS: usize = 5000;
 
@@ -71,7 +74,7 @@ impl<'a> Merged<'a> {
         }
     }
 
-    /// Add a batch (already ordered); decorate what stays in the list.
+    /// Add a batch and order the whole list once; decorate what stays in it.
     fn merge(
         &mut self,
         batch: Vec<Ranked>,
@@ -250,17 +253,11 @@ impl Engine {
         })
     }
 
-    /// Rate and order one batch of candidates: those that do not match the
-    /// query are dropped, the rest are sorted by [`rank::order`](crate::rank::order).
-    /// `scoped`: the query is inside a scope, so explicit groups count.
-    pub fn rank(
-        &self,
-        scorer: &mut Scorer,
-        offered: Vec<Candidate>,
-        scoped: bool,
-        by: Order,
-    ) -> Vec<Ranked> {
-        let mut ranked: Vec<Ranked> = offered
+    /// Rate one batch of candidates: those that do not match the query are
+    /// dropped. The batch is not sorted: the merged list is ordered once, when
+    /// the batch is merged (see `Merged::merge`).
+    pub fn rank(&self, scorer: &mut Scorer, offered: Vec<Candidate>, by: Order) -> Vec<Ranked> {
+        let ranked: Vec<Ranked> = offered
             .into_iter()
             .filter_map(|c| {
                 let rating = if c.pinned {
@@ -285,7 +282,6 @@ impl Engine {
                 Some(Ranked::new(c, rank))
             })
             .collect();
-        ranked.sort_by(|a, b| compare(by, a, b, scoped));
         ranked
     }
 
@@ -405,7 +401,7 @@ impl Engine {
                     continue;
                 }
                 let mut take = |offered: Vec<Candidate>| {
-                    let ranked = self.rank(&mut scorer, offered, scoped, by);
+                    let ranked = self.rank(&mut scorer, offered, by);
                     let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
                     list.merge(ranked, scoped, by, |item| self.decorate_or_note(item));
                     list.send_if_due();
@@ -413,6 +409,20 @@ impl Engine {
                 let mut sink = Sink::new(&mut take);
                 provider.query(&query, cancel, &mut sink);
                 partial |= sink.is_partial();
+            }
+            // A ranked search of text brings in what you use a lot, even if a
+            // provider's shortlist cut it.
+            if by == Order::Ranked
+                && query.scope.is_none()
+                && !query.text.trim().is_empty()
+                && !cancel.is_cancelled()
+            {
+                let found = self.rescue(&query, &list);
+                if !found.is_empty() {
+                    let ranked = self.rank(&mut scorer, found, by);
+                    let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+                    list.merge(ranked, scoped, by, |item| self.decorate_or_note(item));
+                }
             }
             finished.store(true, std::sync::atomic::Ordering::Relaxed);
         });
@@ -447,6 +457,40 @@ impl Engine {
             emit(last);
         }
         outcome
+    }
+
+    /// The most-used ids that are not in the list yet, described by the
+    /// providers the query targets (a `domain` limits which are asked, and an
+    /// item of another domain is never brought in). A provider that no longer
+    /// offers an id describes it as nothing and it is skipped. An id already in
+    /// the list is not added again.
+    fn rescue(&self, query: &Query, list: &std::sync::Mutex<Merged>) -> Vec<Candidate> {
+        let present: std::collections::HashSet<String> = list
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ranked
+            .iter()
+            .map(|r| r.item.id.clone())
+            .collect();
+        let mut found: Vec<Candidate> = Vec::new();
+        for id in self.registry.usage.most_used(RESCUE_LIMIT) {
+            if present.contains(&id) {
+                continue;
+            }
+            let described = self
+                .registry
+                .providers
+                .iter()
+                .filter(|p| query.domain.as_deref().is_none_or(|d| p.serves(d)))
+                .find_map(|p| p.describe(&id));
+            if let Some(c) = described
+                && c.item.id == id
+                && query.domain.as_deref().is_none_or(|d| c.item.domain == d)
+            {
+                found.push(c);
+            }
+        }
+        found
     }
 
     /// If `text` starts with a bound prefix: the rest (one separating space

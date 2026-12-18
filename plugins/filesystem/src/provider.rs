@@ -243,6 +243,30 @@ impl Provider for Filesystem {
         }
     }
 
+    fn describe(&self, id: &str) -> Option<Candidate> {
+        let path = Path::new(id);
+        if !path.is_absolute() {
+            return None;
+        }
+        // Only what a search of a finished walk would offer: under a root, not
+        // skipped by its rules; then it must still be there.
+        let (rel, _) = self.roots.iter().find_map(|index| {
+            let rel = path.strip_prefix(&index.root).ok()?.to_str()?;
+            (!rel.is_empty() && index.has(rel) == Some(true)).then_some((rel, ()))
+        })?;
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_dir() && !meta.is_file() {
+            return None;
+        }
+        let item = listing::item_for(path, meta.is_dir(), self.home.as_deref())?;
+        Some(
+            Candidate::new(item)
+                .name(name_of(rel))
+                .context(rel)
+                .depth(depth_of(rel)),
+        )
+    }
+
     fn scopes(&self) -> Vec<Item> {
         self.roots
             .iter()

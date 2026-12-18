@@ -171,6 +171,19 @@ pub trait Provider: Send + Sync {
     fn prefixes(&self) -> Vec<Prefix> {
         Vec::new()
     }
+    /// Describe the item with this id as a candidate, exactly as this provider
+    /// would offer it for a search that matched it, or `None` if a search of
+    /// this provider would not offer it now (it is gone, outside what the
+    /// provider searches, or ignored by its rules). The core uses it to bring a
+    /// frequently used item into a ranked query's list when the provider's own
+    /// shortlist cut it: the provider never learns that use exists, and the core
+    /// rates the candidate like any other. The default is `None`: a provider
+    /// that returns everything it has (apps) needs no rescue, and one whose
+    /// plain search offers nothing (the commands prompt) must not have its
+    /// items appear in it.
+    fn describe(&self, _id: &str) -> Option<Candidate> {
+        None
+    }
     /// Places this provider offers as standing scopes (a query's `scope` can
     /// name them): the commands prompt, a file root. Not every scope: any
     /// folder can be one, and they are not listed. Empty by default.

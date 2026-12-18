@@ -126,6 +126,19 @@ impl Usage {
         lock(&self.entries).get(id).map_or(0.0, |e| e.at(now))
     }
 
+    /// The ids with the most use now, best first, at most `limit` (ties by id).
+    pub fn most_used(&self, limit: usize) -> Vec<String> {
+        let now = now();
+        let mut all: Vec<(f64, String)> = lock(&self.entries)
+            .iter()
+            .map(|(id, e)| (e.at(now), id.clone()))
+            .filter(|(f, _)| *f > 0.0)
+            .collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        all.truncate(limit);
+        all.into_iter().map(|(_, id)| id).collect()
+    }
+
     /// How many entries are held (for `doctor`).
     pub fn entries(&self) -> usize {
         lock(&self.entries).len()
