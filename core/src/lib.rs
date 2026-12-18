@@ -11,11 +11,15 @@
 
 pub mod client;
 pub mod engine;
+pub mod matching;
 pub mod model;
 pub mod plugin;
 pub mod protocol;
 pub mod server;
+pub mod usage;
 
 pub use client::Client;
+pub use matching::Matcher;
 pub use model::{Action, Item};
 pub use plugin::{Adapter, Cancel, Integrator, Provider, Query, Registry, Sink};
+pub use usage::Usage;

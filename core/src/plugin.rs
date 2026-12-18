@@ -13,9 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a client typed. Empty text means "show me your default list".
+/// `domain`, when set, limits the question to one domain; the core only asks
+/// providers that say they [`serve`](Provider::serves) it.
 #[derive(Debug, Clone)]
 pub struct Query {
     pub text: String,
+    pub domain: Option<String>,
 }
 
 /// Set when a newer query from the same client replaces this one. Providers
@@ -40,19 +43,27 @@ impl Cancel {
 /// Where a provider sends results while it works. Each `emit` reaches the
 /// client straight away, so a long search can stream.
 pub struct Sink<'a> {
-    emit: &'a mut dyn FnMut(Vec<Item>),
+    emit: &'a mut dyn FnMut(Vec<(Item, u32)>),
     partial: bool,
 }
 
 impl<'a> Sink<'a> {
-    pub(crate) fn new(emit: &'a mut dyn FnMut(Vec<Item>)) -> Self {
+    pub(crate) fn new(emit: &'a mut dyn FnMut(Vec<(Item, u32)>)) -> Self {
         Sink {
             emit,
             partial: false,
         }
     }
 
+    /// Send items that have no match score (everything ranks equally, then
+    /// by how much each is used).
     pub fn emit(&mut self, items: Vec<Item>) {
+        self.emit_scored(items.into_iter().map(|i| (i, 0)).collect());
+    }
+
+    /// Send items with a match score (higher is better, see
+    /// [`Matcher`](crate::Matcher)). The core adds usage and orders each batch.
+    pub fn emit_scored(&mut self, items: Vec<(Item, u32)>) {
         if !items.is_empty() {
             (self.emit)(items);
         }
@@ -71,6 +82,11 @@ impl<'a> Sink<'a> {
 
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
+    /// Whether this provider has anything to say about `domain`. The core
+    /// skips it for queries limited to another domain.
+    fn serves(&self, _domain: &str) -> bool {
+        true
+    }
     fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink);
     /// Find an item again by the id this provider gave it, so it can be acted on.
     fn resolve(&self, id: &str) -> Option<Item>;
@@ -106,6 +122,7 @@ pub struct Registry {
     pub(crate) providers: Vec<Arc<dyn Provider>>,
     pub(crate) adapters: Vec<Arc<dyn Adapter>>,
     pub(crate) integrators: Vec<Arc<dyn Integrator>>,
+    pub(crate) usage: crate::usage::Usage,
 }
 
 impl Registry {
@@ -125,6 +142,12 @@ impl Registry {
 
     pub fn integrator(mut self, i: Arc<dyn Integrator>) -> Self {
         self.integrators.push(i);
+        self
+    }
+
+    /// Where usage counts are kept. Without this they live in memory only.
+    pub fn usage(mut self, usage: crate::usage::Usage) -> Self {
+        self.usage = usage;
         self
     }
 }

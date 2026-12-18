@@ -34,16 +34,38 @@ impl Engine {
         item.actions = actions;
     }
 
-    /// Ask every provider in turn, streaming batches through `emit`.
-    /// Returns whether the results were partial.
-    pub fn query(&self, text: &str, cancel: &Cancel, emit: &mut dyn FnMut(Vec<Item>)) -> bool {
-        let query = Query { text: text.into() };
+    /// Ask every provider that serves `domain` in turn, streaming batches
+    /// through `emit`. Each batch is ordered by match score plus a usage
+    /// boost, then label. Returns whether the results were partial.
+    pub fn query(
+        &self,
+        text: &str,
+        domain: Option<&str>,
+        cancel: &Cancel,
+        emit: &mut dyn FnMut(Vec<Item>),
+    ) -> bool {
+        let query = Query {
+            text: text.into(),
+            domain: domain.map(Into::into),
+        };
         let mut partial = false;
         for provider in &self.registry.providers {
             if cancel.is_cancelled() {
                 break;
             }
-            let mut decorated = |mut items: Vec<Item>| {
+            if domain.is_some_and(|d| !provider.serves(d)) {
+                continue;
+            }
+            let mut decorated = |scored: Vec<(Item, u32)>| {
+                let mut ranked: Vec<(u32, Item)> = scored
+                    .into_iter()
+                    .map(|(item, score)| (score + self.registry.usage.boost(&item.id), item))
+                    .collect();
+                ranked.sort_by(|(a, x), (b, y)| {
+                    b.cmp(a)
+                        .then_with(|| x.label.to_lowercase().cmp(&y.label.to_lowercase()))
+                });
+                let mut items: Vec<Item> = ranked.into_iter().map(|(_, item)| item).collect();
                 for item in &mut items {
                     self.decorate(item);
                 }
@@ -85,7 +107,9 @@ impl Engine {
             .iter()
             .find(|i| i.can_run(&item, action))
             .ok_or_else(|| format!("nothing can carry out '{}' right now", action.id))?;
-        integrator.run(&item, action)
+        integrator.run(&item, action)?;
+        self.registry.usage.record(&item.id);
+        Ok(())
     }
 
     pub fn components(&self) -> Vec<Component> {
@@ -103,7 +127,7 @@ impl Engine {
 
     pub fn doctor(&self) -> Vec<Check> {
         let r = &self.registry;
-        let mut checks = Vec::new();
+        let mut checks = vec![r.usage.diagnose()];
         if r.providers.is_empty() {
             checks.push(Check::missing(
                 "domains",

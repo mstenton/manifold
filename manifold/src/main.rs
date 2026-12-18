@@ -4,10 +4,10 @@
 mod connect;
 mod daemon;
 mod identity;
+mod output;
 mod paths;
 
 use clap::{Parser, Subcommand};
-use manifold_core::protocol::{Check, CheckState, StatusInfo};
 use std::process::ExitCode;
 
 /// One shared meaning for the things on your desktop.
@@ -31,13 +31,33 @@ enum Command {
     Status,
     /// What was found, what is missing, and what that costs.
     Doctor,
+    /// Everything in one domain, best first (for example `manifold list apps`).
+    List {
+        /// A domain name: apps.
+        domain: String,
+    },
+    /// Search every domain.
+    Search {
+        /// What to look for; several words are joined.
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Carry out an action on an item. Without an action, the first one offered.
+    Act {
+        /// An item id from `list` or `search`, for example firefox.desktop.
+        item: String,
+        /// An action id, for example launch.
+        action: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("manifold: {message}");
+            if !message.is_empty() {
+                eprintln!("manifold: {message}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -48,56 +68,39 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Daemon => daemon::run(),
         Command::Status => {
             let status = connect::connect()?.status().map_err(|e| e.to_string())?;
-            print_status(&status, cli.json);
+            output::status(&status, cli.json);
             Ok(())
         }
         Command::Doctor => {
             let checks = connect::connect()?.doctor().map_err(|e| e.to_string())?;
-            print_doctor(&checks, cli.json);
+            output::doctor(&checks, cli.json);
             Ok(())
         }
-    }
-}
-
-fn print_status(status: &StatusInfo, json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(status).expect("status serialises")
-        );
-        return;
-    }
-    println!("manifold {} (daemon pid {})", status.version, status.pid);
-    println!(
-        "up {}s, {} connected client(s)",
-        status.uptime_s, status.clients
-    );
-    if status.components.is_empty() {
-        println!("components: none loaded");
-    } else {
-        for c in &status.components {
-            println!("{:<11} {}", c.role, c.name);
+        Command::List { domain } => {
+            let result = connect::connect()?
+                .query_in(Some(&domain), "")
+                .map_err(|e| e.to_string())?;
+            output::items(&result, cli.json);
+            Ok(())
         }
-    }
-}
-
-fn print_doctor(checks: &[Check], json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(checks).expect("checks serialise")
-        );
-        return;
-    }
-    for check in checks {
-        let tag = match check.state {
-            CheckState::Ok => "ok",
-            CheckState::Missing => "missing",
-            CheckState::Degraded => "degraded",
-        };
-        println!("{tag:<9}{}: {}", check.name, check.detail);
-        if let Some(cost) = &check.cost {
-            println!("{:<9}costs: {cost}", "");
+        Command::Search { query } => {
+            let result = connect::connect()?
+                .query(&query.join(" "))
+                .map_err(|e| e.to_string())?;
+            output::items(&result, cli.json);
+            Ok(())
+        }
+        Command::Act { item, action } => {
+            let outcome = connect::connect()?
+                .act(&item, action.as_deref())
+                .map_err(|e| e.to_string())?;
+            output::acted(&item, action.as_deref(), &outcome, cli.json);
+            match outcome {
+                Ok(()) => Ok(()),
+                // In --json mode the error is already on stdout.
+                Err(_) if cli.json => Err(String::new()),
+                Err(e) => Err(e),
+            }
         }
     }
 }

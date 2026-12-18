@@ -6,7 +6,7 @@ A journal, not rules. A later slice may overturn anything here; if it does,
 it says so. This slice is release 0.1.0: a launcher for apps and files,
 searched and opened from rofi through rofi-blocks, with Lua for config.
 
-Milestones done so far: 0 and 1. The rest of this document is added as each
+Milestones done so far: 0, 1 and 2. The rest of this document is added as each
 milestone finishes.
 
 * Goal
@@ -130,6 +130,119 @@ core boundary.
   =manifold daemon=).
 - Parallel providers; M1 asks them in turn.
 - A test for two clients racing to start the daemon.
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 2: the apps domain
+** What was built
+See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now.
+- Core: =matching.rs= (fuzzy, via =nucleo-matcher=), =usage.rs= (counts in
+  XDG state), scored results (=Sink::emit_scored=), and a =domain= on queries
+  with =Provider::serves=. Successful actions count as use.
+- =manifold-domains=: the =app= type, its properties, =command_for= and the
+  apps adapter. No OS code.
+- =manifold-plugin-freedesktop=: desktop-entry provider with a watcher, and
+  the process integrator with the terminal fallback.
+- CLI: =list <domain>=, =search <words>=, =act <id> [action]=, all with
+  =--json=.
+- Tests: 59 in total (core 18, domains 4, plugin 28, binary 9). The plugin
+  tests run over a fake filesystem and environment; the binary tests run the
+  real binary and daemon against private XDG directories.
+- A real-data check (private runtime and state dirs, real desktop entries,
+  counts only, nothing launched) found 39 apps, all launchable, 6 needing a
+  terminal, 4 with extra actions.
+
+** Decisions and why
+- *Query got an optional =domain=.* =list apps= means "the apps domain, empty
+  text"; filtering in the client would ask every provider anyway, and once
+  files exist an empty query means "top of $HOME". It is a protocol change,
+  small and backwards compatible (absent means all domains).
+- *Providers score, the core ranks.* A provider that streams (the file walk,
+  milestone 4) cannot sort, so it hands over =(item, score)= and the core adds
+  usage and orders each batch. For apps the single batch is the whole answer.
+  The boost is =6 ln(1 + n)= capped at 32 because =nucleo= scores a good short
+  match at several dozen points; the constants are one place to tune
+  (=core/src/usage.rs=).
+- *The domain defines the command; the plugin only runs it.*
+  =manifold_domains::apps::command_for= turns (item, action) into argv plus a
+  =terminal= flag. The desktop-entry provider writes those properties and the
+  process integrator reads them, and neither knows the other exists. M3's Lua
+  items can use the same properties and get launching for free.
+- *Own desktop-entry parser and =Exec= splitter,* not a crate. The subset we
+  need is small, the rules matter (quoting, shadowing) and are easy to test
+  here, and it is fewer dependencies for the friend test.
+- *Terminal chosen once at daemon start.* =can_run= runs for every item on
+  every query, so it must be cheap. Cost: installing a terminal needs a daemon
+  restart (=doctor= says what was found). The per-terminal "run this" flag
+  table is in =terminal.rs=; an unknown terminal gets =-e=.
+- *=Hidden= entries still shadow.* An earlier =Hidden=true= hides the same id
+  in later directories, as the spec intends.
+- *Launching cwd is =$HOME=.* The daemon's own cwd is wherever the first
+  client ran; that would leak into every app.
+
+** What we learned
+- Locale =sr_RS.UTF-8@latin= lost its modifier: the encoding sits *between*
+  country and modifier, so splitting on '.' first threw =@latin= away. Found
+  by a unit test.
+- The watcher must ignore read events. Scanning reads every file, and with
+  access events counted that rescans forever. A test checks rescans stay
+  still when nothing changes.
+- The milestone-1 lifecycle test was reading Marcus's real XDG directories
+  once the daemon started registering the real plugin. All tests now run with
+  private =XDG_*=, =HOME= and runtime directories.
+- Marcus's v2 install keeps its runtime files in =/run/user/<uid>/manifold/=,
+  the same directory name v3 uses. The file names differ (=daemon.sock= vs
+  =manifold.sock=), so they coexist today, but v3 sets that directory to 0700
+  and would conflict if v2 ever used =manifold.sock= or =daemon.lock=.
+
+** Walkthrough: =manifold act beta.desktop=
+1. =main.rs= parses the command and connects as in milestone 1.
+2. The client sends ={"type":"act","id":2,"item":"beta.desktop"}=.
+3. =handle_request= runs it on a new thread: =Engine::act= asks each
+   provider to =resolve= the id. The desktop-entry provider finds the item in
+   its index.
+4. =Engine::decorate= asks the apps adapter for actions (=launch=, plus
+   extras) and keeps those some integrator =can_run=. With no action named,
+   the first, =launch=, is chosen.
+5. The process integrator asks =command_for= for the argv, wraps it in the
+   terminal command if =terminal= is true, finds the program in =$PATH=, and
+   spawns it in a new session with stdio on =/dev/null=. A thread =wait=s on
+   it so it can't become a zombie.
+6. The engine records one use for =beta.desktop= and saves the usage file, so
+   the next =list apps= puts Beta first.
+7. The daemon replies ={"type":"act_result","id":2,"ok":true}=; the CLI exits 0.
+
+*Where to change it.* What counts as an app: =index.rs=. How a command line is
+built: =terminal.rs= and =process.rs=. How usage orders results:
+=usage.rs=/=engine.rs=.
+
+*Which test catches a mistake.* =launching_starts_the_app_in_its_own_session=
+(plugin) checks the child isn't in our session.
+=act_launches_detached_and_remembers_what_you_use_across_restarts= (binary)
+runs this exact path through the real CLI and restarts the daemon to prove
+the ranking survives.
+
+** Reading the Rust (notes for Marcus)
+- =Env= (plugin) is plain data: every environment variable the plugin reads,
+  filled in by =Env::from_process()= in the real daemon and by hand in tests.
+  That is why the plugin tests never touch your home.
+- =trait Integrator= has =can_run= and =run=: the first says "I could do
+  this now", the second does it. The core uses =can_run= to decide which
+  actions to show at all.
+- =RwLock<Index>= lets many queries read the app list at once while the
+  watcher thread swaps in a fresh one.
+- =let ... && let ...= chains (edition 2024) are used in a few =if= tests.
+
+** Left out on purpose (ideas, not built)
+- Watching an applications directory that doesn't exist when the daemon
+  starts (for example =~/.local/share/applications= created later).
+- Icons, =Path=, =StartupNotify=, =Keywords=, =DBusActivatable=, field-code
+  expansion (open-with-file).
+- Passing the client's environment to launched apps, so they match the
+  session the client is in rather than the one that started the daemon.
+- A result limit for =search=; plain output prints every match.
+- Re-detecting the terminal without a restart (a milestone 3 =reload= can).
 
 ** Proposed changes to FOUNDATION.org
 None.

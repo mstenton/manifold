@@ -6,8 +6,8 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: the service skeleton only (slice 01, milestone 1). There are no
-domains yet, so nothing can be searched. See "Not built yet" at the end.
+Status: slice 01, milestone 2. Apps can be listed, searched and launched from
+the CLI. Files, Lua and the rofi frontend are not built yet; see the end.
 
 * The shape
 One binary, =manifold=, plays two parts:
@@ -19,19 +19,27 @@ They talk over a Unix socket using newline-delimited JSON. The protocol and
 every =--json= output are *unstable* until 1.0.
 
 * Crates
-- =core/= (=manifold-core=, a library): the generic concepts and nothing else.
-  Items, actions, queries, the wire messages, the server, the client library,
-  and three traits (=Provider=, =Adapter=, =Integrator=) that anything
-  contributing to Manifold implements. It depends only on serde. It has no
+- =core/= (=manifold-core=): the generic concepts and nothing else. Items,
+  actions, queries, the wire messages, the server, the client library, fuzzy
+  matching, usage counts, and three traits (=Provider=, =Adapter=,
+  =Integrator=) that anything contributing to Manifold implements. It has no
   code, type or name for any particular domain or backend, and it starts and
   answers queries with none loaded.
+- =domains/= (=manifold-domains=): what kinds of things mean. Today only
+  apps: the =app= item type, its properties, the actions that apply
+  (=launch= and the app's own extra actions) and the adapter that offers them.
+  No OS code.
+- =plugins/freedesktop/= (=manifold-plugin-freedesktop=): everything about
+  freedesktop systems. A provider that reads desktop entries and watches for
+  changes, and an integrator that starts processes. One package for one
+  ecosystem; it depends on core and domains only.
 - =manifold/= (the binary): the CLI, the daemon's start-up, and the
-  auto-start and version handshake. It is the only place that will decide
-  what gets registered with the core (today: nothing).
+  auto-start and version handshake. It is the only place that decides what
+  gets registered (=manifold/src/daemon.rs=).
 
 A test (=manifold/tests/layout.rs=) reads the real dependency graph and fails
 if a crate depends on something its role doesn't allow. It already knows the
-rules for crates that don't exist yet (domains, plugins, Lua).
+rules for crates that don't exist yet (Lua, a files plugin).
 
 * An item and its actions
 An item is what a client sees: =id=, =domain=, =type=, =label=, optional
@@ -44,11 +52,60 @@ properties), then drops any action that no integrator says it can carry out
 right now. So a missing backend removes an action quietly, and no provider is
 involved in that decision.
 
+* Apps
+** Finding them
+The freedesktop provider scans =applications/= under =$XDG_DATA_HOME= then
+each of =$XDG_DATA_DIRS= (defaults =~/.local/share= and
+=/usr/local/share:/usr/share=), including subdirectories (=kde/x.desktop=
+becomes id =kde-x.desktop=).
+- An earlier directory shadows a later one by desktop id, even when the
+  earlier entry is hidden. That is how a user hides a system app.
+- Not shown: =Type= other than =Application=, =Hidden=, =NoDisplay=,
+  =OnlyShowIn= not matching =$XDG_CURRENT_DESKTOP=, =NotShowIn= matching it,
+  a =TryExec= that isn't found, no =Name= or no usable =Exec=.
+- Names are localised from =$LANGUAGE= / =$LC_ALL= / =$LC_MESSAGES= /
+  =$LANG=, most specific first. The unlocalised name is searched too.
+- =Exec= is split into an argument list without a shell. Field codes (=%f=,
+  =%U=...) are dropped; =%%= is a percent sign.
+- =[Desktop Action]= groups become extra actions, offered as =action:<id>=.
+- A watcher on those directories rescans 300 ms after the last change, so a
+  newly installed app shows up without a restart. It reacts only to creates,
+  modifies and removes, never to reads. It watches directories that exist
+  when the daemon starts.
+
+** Launching
+The =launch= action runs the app's =argv= through the process integrator:
+its own session (=setsid=), stdio on =/dev/null=, working directory =$HOME=,
+reaped by a small thread. Closing a frontend never kills a launched app. The
+app inherits the *daemon's* environment, which is the environment of whichever
+client started the daemon.
+
+** Terminal apps
+Apps with =Terminal=true= run inside a terminal chosen in this order: the
+configured terminal (no config exists yet), =$TERMINAL=, =xdg-terminal-exec=,
+then =x-terminal-emulator, kitty, alacritty, foot, wezterm, gnome-terminal,
+konsole, xfce4-terminal, xterm=. Each known terminal gets its own "run this"
+flag; an unknown one gets =-e=. The terminal is chosen when the daemon starts.
+If none is found, those apps simply have no =launch= action, and
+=manifold doctor= says so.
+
+* Ranking
+The core, not apps, ranks. A provider scores each match
+(=manifold_core::Matcher=: fuzzy, smart-case, all words must match) and the
+core adds a usage boost: the more often an item has been acted on
+successfully, the higher it sits, =6 * ln(1 + uses)= capped at 32 points, so
+usage breaks ties and nudges close calls but never lets a poor match beat a
+good one. Each batch is ordered by total, then label. An empty query scores
+everything 0, so the most used come first.
+
+Counts are kept in =$XDG_STATE_HOME/manifold/usage.json= (default
+=~/.local/state=), written after each successful action. A missing or corrupt
+file means starting fresh, and =doctor= says so.
+
 * The daemon and its clients
 ** Where things live
 - Socket: =$XDG_RUNTIME_DIR/manifold/manifold.sock=, mode 0600, in a 0700
-  directory.
-- Lock: =daemon.lock= beside it, so only one daemon runs.
+  directory. Lock: =daemon.lock= beside it, so only one daemon runs.
 - If =XDG_RUNTIME_DIR= is unset, clients say so and stop.
 
 ** Starting and replacing the daemon
@@ -63,7 +120,8 @@ time of its own executable). The daemon answers with the same plus its pid.
 
 ** Queries and cancelling
 A =query= carries a generation number (=gen=) that increases on one
-connection. Each client's state (its latest generation and a cancel flag) is
+connection, the text, and optionally a =domain= that limits which providers
+are asked. Each client's state (its latest generation and a cancel flag) is
 its own; nothing a client does changes another's.
 
 A newer query from the same client sets the older one's cancel flag. Providers
@@ -77,22 +135,39 @@ Results stream as batches, then a final message with =done: true= and a
 ** Other requests
 =act= (carry out an action on an item id; the first offered action if none is
 named), =status=, =doctor=, =shutdown=. Any request sent before =hello= is
-refused.
+refused. A successful =act= counts as a use.
+
+* The command line
+All take =--json= (the same objects the daemon sends; unstable).
+- =manifold list <domain>=: everything in a domain, best first. =list apps=.
+- =manifold search <words...>=: across every domain.
+- =manifold act <item-id> [action]=: carry out an action. Plain output is
+  silent on success; failure prints a message and exits 1.
+- =manifold status=, =manifold doctor=.
+
+Plain list output is one line per item: label, id, the action ids on offer.
 
 * Doctor and status
 =manifold status= shows the pid, version, uptime, connected clients and the
 registered components. =manifold doctor= shows the core's own checks and
 whatever each component reports through its =diagnose()=: what was looked for,
-what was found, and what its absence costs. Both take =--json=.
+what was found, and what its absence costs. Today: the socket, the usage
+file, whether any domain is loaded, how many apps from how many directories,
+the watcher, and the terminal.
 
 * Where to change what
 - A new kind of thing: implement =Provider= (items) and =Adapter= (actions)
-  and register them in the binary.
+  and register them in =manifold/src/daemon.rs=. Put its meaning in
+  =domains/=, its sources and backends in a plugin.
 - A new way of carrying out an action: implement =Integrator=.
-- The wire format: =core/src/protocol.rs= (and bump the "unstable" docs).
+- Which desktop entries show: =plugins/freedesktop/src/index.rs=.
+- How an =Exec= line is split: =plugins/freedesktop/src/exec.rs=.
+- Terminal choice and flags: =plugins/freedesktop/src/terminal.rs=.
+- How usage affects order: =core/src/usage.rs= and =core/src/engine.rs=.
+- The wire format: =core/src/protocol.rs= (and keep the "unstable" docs).
 - How the daemon is started or replaced: =manifold/src/connect.rs=.
 
 * Not built yet
-Apps, files, Lua config, ranking, the rofi-blocks frontend, and the =list=,
-=search=, =act= and =reload= commands. There is no config file, no log file and
-no way to stop the daemon from the CLI.
+Files, Lua config (so no config file: the terminal, for one, can't be set),
+the rofi-blocks frontend, icon lookup, =reload=, and any way to stop the
+daemon from the CLI. There is no log file.

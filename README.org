@@ -6,8 +6,8 @@ files, to start) one shared meaning, so any frontend can find them and act on
 them. It is written in Rust. See [[file:OVERVIEW.org][OVERVIEW.org]] for how it works and
 [[file:docs/FOUNDATION.org][docs/FOUNDATION.org]] for the ideas behind it.
 
-*Status:* early. Only the service skeleton exists (no apps, files or
-frontends yet), so there is nothing to search. The wire protocol, JSON output
+*Status:* early. Apps can be listed, searched and launched from the command
+line. Files, Lua config and the rofi frontend are not built yet. The wire protocol, JSON output
 and Lua surface are unstable until 1.0.
 
 * Build
@@ -22,14 +22,23 @@ rofi), are not written yet.
 
 * Try it
 #+begin_src sh
-cargo run -- status    # starts the daemon if needed, shows what's running
-cargo run -- doctor    # what was found, what's missing, what that costs
-cargo run -- status --json
+cargo run -- list apps              # every app, best first
+cargo run -- search fire            # fuzzy search
+cargo run -- act firefox.desktop    # launch (any id from list/search)
+cargo run -- doctor                 # what was found, what's missing, what that costs
+cargo run -- search fire --json     # the same, for scripts
 #+end_src
 
 The first client call starts the daemon in the background. It lives in
 =$XDG_RUNTIME_DIR/manifold/=. After you rebuild or reinstall, the next call
-replaces the old daemon automatically.
+replaces the old daemon automatically. Apps you launch most often rise to the
+top; the counts are kept in =$XDG_STATE_HOME/manifold/usage.json=. New apps
+show up without restarting anything.
+
+Apps that need a terminal use =$TERMINAL=, then =xdg-terminal-exec=, then the
+first of kitty, alacritty, foot, wezterm, gnome-terminal, konsole,
+xfce4-terminal, xterm that is installed. If none is, those apps can't be
+launched and =manifold doctor= says so.
 
 * Develop
 #+begin_src sh

@@ -20,6 +20,19 @@ pub fn socket_path() -> Result<PathBuf, String> {
     Ok(runtime_dir()?.join(SOCKET_NAME))
 }
 
+/// `$XDG_STATE_HOME/manifold/usage.json` (default `~/.local/state`).
+pub fn usage_file() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let state = var("XDG_STATE_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| var("HOME").map(|h| h.join(".local/state")))?;
+    Some(state.join("manifold/usage.json"))
+}
+
 pub fn lock_path() -> Result<PathBuf, String> {
     Ok(runtime_dir()?.join("daemon.lock"))
 }

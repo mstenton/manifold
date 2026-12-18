@@ -27,6 +27,11 @@ impl Sandbox {
         Command::new(exe)
             .args(args)
             .env("XDG_RUNTIME_DIR", self.dir.path())
+            // Never read or write the real home: everything is private.
+            .env("XDG_DATA_HOME", self.dir.path().join("data-home"))
+            .env("XDG_DATA_DIRS", self.dir.path().join("data"))
+            .env("XDG_STATE_HOME", self.dir.path().join("state"))
+            .env("HOME", self.dir.path().join("home"))
             .output()
             .unwrap()
     }
@@ -73,8 +78,10 @@ fn first_client_call_starts_the_daemon_and_later_calls_reuse_it() {
 
     let out = sb.run(&exe(), &["doctor"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("no domains loaded"), "{text}");
-    assert!(text.contains("nothing to search"), "{text}");
+    // The daemon registers the freedesktop plugin; with no entries in the
+    // private data dirs it says so, and says what that costs.
+    assert!(text.contains("socket:"), "{text}");
+    assert!(text.contains("no apps to list"), "{text}");
 }
 
 #[test]

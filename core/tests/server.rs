@@ -182,6 +182,7 @@ fn old_generations_are_refused() {
         c.send(&Request::Query {
             generation: 5,
             text: text.into(),
+            domain: None,
         })
         .unwrap();
     }
@@ -283,4 +284,62 @@ fn shutdown_stops_the_server_and_removes_the_socket() {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("socket still there after shutdown");
+}
+
+/// Two equally good matches, in the "alpha" domain only.
+struct Ranked;
+
+impl Provider for Ranked {
+    fn name(&self) -> &str {
+        "ranked"
+    }
+
+    fn serves(&self, domain: &str) -> bool {
+        domain == "alpha"
+    }
+
+    fn query(&self, _: &Query, _: &Cancel, sink: &mut Sink) {
+        let item = |id: &str| Item::new(id, "alpha", "thing", id);
+        sink.emit_scored(vec![(item("a"), 50), (item("b"), 50), (item("c"), 10)]);
+    }
+
+    fn resolve(&self, id: &str) -> Option<Item> {
+        Some(Item::new(id, "alpha", "thing", id))
+    }
+}
+
+fn labels(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|i| i.label.as_str()).collect()
+}
+
+#[test]
+fn results_are_ordered_by_score_then_by_how_much_you_use_them() {
+    let greeter = Arc::new(Greeter {
+        available: true,
+        ..Default::default()
+    });
+    let (_d, socket) = start(
+        Registry::new()
+            .provider(Arc::new(Ranked))
+            .adapter(Arc::new(Greets))
+            .integrator(Arc::new(GreeterHandle(greeter))),
+    );
+    let mut c = client(&socket);
+    // Equal scores tie-break on label; the weaker match is last.
+    assert_eq!(labels(&c.query("x").unwrap().items), ["a", "b", "c"]);
+    // Using "b" lifts it above "a", but not above a much better match.
+    c.act("b", None).unwrap().unwrap();
+    assert_eq!(labels(&c.query("x").unwrap().items), ["b", "a", "c"]);
+    // A failed action does not count as use.
+    c.act("c", Some("nope")).unwrap().unwrap_err();
+    assert_eq!(labels(&c.query("x").unwrap().items), ["b", "a", "c"]);
+}
+
+#[test]
+fn a_domain_limited_query_only_asks_providers_that_serve_it() {
+    let (_d, socket) = start(Registry::new().provider(Arc::new(Ranked)));
+    let mut c = client(&socket);
+    assert_eq!(c.query_in(Some("alpha"), "x").unwrap().items.len(), 3);
+    assert!(c.query_in(Some("beta"), "x").unwrap().items.is_empty());
+    assert_eq!(c.query_in(None, "x").unwrap().items.len(), 3);
 }

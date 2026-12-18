@@ -15,7 +15,7 @@ pub struct Client {
 }
 
 /// The finished answer to one query.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct QueryResult {
     pub items: Vec<Item>,
     pub partial: bool,
@@ -136,18 +136,29 @@ impl Client {
     /// Start a query and return its generation without waiting, for frontends
     /// that stream results and supersede them.
     pub fn start_query(&mut self, text: &str) -> io::Result<u64> {
+        self.start_query_in(None, text)
+    }
+
+    /// Like [`start_query`](Self::start_query), limited to one domain.
+    pub fn start_query_in(&mut self, domain: Option<&str>, text: &str) -> io::Result<u64> {
         let generation = self.next_gen;
         self.next_gen += 1;
         self.send(&Request::Query {
             generation,
             text: text.into(),
+            domain: domain.map(Into::into),
         })?;
         Ok(generation)
     }
 
     /// Run a query to completion, collecting every batch.
     pub fn query(&mut self, text: &str) -> io::Result<QueryResult> {
-        let generation = self.start_query(text)?;
+        self.query_in(None, text)
+    }
+
+    /// Run a query limited to one domain (or all, if `None`) to completion.
+    pub fn query_in(&mut self, domain: Option<&str>, text: &str) -> io::Result<QueryResult> {
+        let generation = self.start_query_in(domain, text)?;
         let mut items = Vec::new();
         loop {
             match self.recv()? {

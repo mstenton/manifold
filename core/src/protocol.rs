@@ -32,6 +32,9 @@ pub enum Request {
         #[serde(rename = "gen")]
         generation: u64,
         text: String,
+        /// Limit the question to one domain (for example `apps`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
     },
     /// `action` defaults to the item's first action.
     Act {
@@ -161,7 +164,8 @@ mod tests {
             q,
             Request::Query {
                 generation: 7,
-                text: "fire".into()
+                text: "fire".into(),
+                domain: None
             }
         );
         let a: Request = serde_json::from_str(r#"{"type":"act","id":3,"item":"x"}"#).unwrap();

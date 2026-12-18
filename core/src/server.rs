@@ -184,7 +184,11 @@ fn handle_request(
                 pid: Some(std::process::id()),
             }))
         }
-        Request::Query { generation, text } => {
+        Request::Query {
+            generation,
+            text,
+            domain,
+        } => {
             if generation <= state.latest_gen {
                 return writer.send(&error(
                     None,
@@ -199,7 +203,16 @@ fn handle_request(
             let cancel = Cancel::new();
             state.current = Some(cancel.clone());
             let (shared, writer) = (Arc::clone(shared), writer.clone());
-            std::thread::spawn(move || run_query(&shared, &writer, generation, &text, &cancel));
+            std::thread::spawn(move || {
+                run_query(
+                    &shared,
+                    &writer,
+                    generation,
+                    &text,
+                    domain.as_deref(),
+                    &cancel,
+                );
+            });
             true
         }
         Request::Act { id, item, action } => {
@@ -249,8 +262,15 @@ fn handle_request(
 /// Run one query generation. Once `cancel` is set nothing more is sent for
 /// it. There is a tiny window between the check and the write, so clients
 /// must still drop results whose `generation` is older than their latest.
-fn run_query(shared: &Shared, writer: &Writer, generation: u64, text: &str, cancel: &Cancel) {
-    let partial = shared.engine.query(text, cancel, &mut |items| {
+fn run_query(
+    shared: &Shared,
+    writer: &Writer,
+    generation: u64,
+    text: &str,
+    domain: Option<&str>,
+    cancel: &Cancel,
+) {
+    let partial = shared.engine.query(text, domain, cancel, &mut |items| {
         if !cancel.is_cancelled() {
             writer.send(&Response::Results {
                 generation,

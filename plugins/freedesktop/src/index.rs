@@ -1,0 +1,144 @@
+//! Finding apps: scan the desktop entry directories and keep the ones that
+//! should be shown.
+//!
+//! Directories are searched in priority order (`$XDG_DATA_HOME` first, then
+//! `$XDG_DATA_DIRS`). A desktop id seen in an earlier directory shadows the
+//! same id in a later one, *including* when the earlier entry is hidden:
+//! that is how a user hides a system app.
+
+use crate::desktop_entry::{self, DesktopFile};
+use crate::env::Env;
+use crate::exec;
+use manifold_core::Item;
+use manifold_domains::apps::{App, ExtraAction};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+pub struct Indexed {
+    pub item: Item,
+    /// Texts the fuzzy matcher tries (localised name, generic name, English name).
+    pub names: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Index {
+    pub apps: Vec<Indexed>,
+    /// How many entries need a terminal (for `doctor`).
+    pub terminal_apps: usize,
+    /// Directories that exist and were read.
+    pub scanned: Vec<PathBuf>,
+}
+
+pub fn scan(env: &Env) -> Index {
+    let mut index = Index::default();
+    let mut seen: HashSet<String> = HashSet::new();
+    for dir in env.application_dirs() {
+        if !dir.is_dir() {
+            continue;
+        }
+        index.scanned.push(dir.clone());
+        let mut files = Vec::new();
+        collect(&dir, &dir, 0, &mut files);
+        files.sort();
+        for (id, path) in files {
+            if !seen.insert(id.clone()) {
+                continue; // shadowed by an earlier directory
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(app) = build_app(&id, &desktop_entry::parse(&text), env) else {
+                continue;
+            };
+            let mut names = vec![app.name.clone()];
+            if let Some(d) = &app.detail {
+                names.push(d.clone());
+            }
+            index.terminal_apps += usize::from(app.terminal);
+            index.apps.push(Indexed {
+                names,
+                item: app.into_item(),
+            });
+        }
+    }
+    index
+}
+
+/// `.desktop` files under `dir`, with their desktop id: the path relative to
+/// the directory with `/` replaced by `-`.
+fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect(root, &path, depth + 1, out);
+        } else if path.extension().is_some_and(|e| e == "desktop")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let id = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("-");
+            out.push((id, path));
+        }
+    }
+}
+
+/// Apply the visibility rules and build the app, or `None` if it should not
+/// be shown (not an application, `Hidden`, `NoDisplay`, wrong desktop,
+/// `TryExec` missing, no usable `Exec`).
+pub fn build_app(id: &str, file: &DesktopFile, env: &Env) -> Option<App> {
+    let e = &file.entry;
+    if e.get("Type") != Some("Application") || e.bool("Hidden") || e.bool("NoDisplay") {
+        return None;
+    }
+    let desktops = env.desktops();
+    let only = e.list("OnlyShowIn");
+    if !only.is_empty() && !only.iter().any(|d| desktops.contains(d)) {
+        return None;
+    }
+    if e.list("NotShowIn").iter().any(|d| desktops.contains(d)) {
+        return None;
+    }
+    if let Some(try_exec) = e.get("TryExec")
+        && env.which(try_exec).is_none()
+    {
+        return None;
+    }
+
+    let locales = env.locales();
+    let name = e.localized("Name", &locales)?.to_string();
+    let argv = exec::split(e.get("Exec")?)?;
+
+    let extra_actions = e
+        .list("Actions")
+        .into_iter()
+        .filter_map(|action_id| {
+            let group = file.actions.get(&action_id)?;
+            Some(ExtraAction {
+                label: group.localized("Name", &locales)?.to_string(),
+                argv: exec::split(group.get("Exec")?)?,
+                id: action_id,
+            })
+        })
+        .collect();
+
+    Some(App {
+        id: id.to_string(),
+        name,
+        detail: e
+            .localized("Comment", &locales)
+            .or_else(|| e.localized("GenericName", &locales))
+            .map(String::from),
+        icon: e.get("Icon").map(String::from),
+        argv,
+        terminal: e.bool("Terminal"),
+        extra_actions,
+    })
+}

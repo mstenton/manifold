@@ -1,0 +1,17 @@
+[package]
+name = "manifold-plugin-freedesktop"
+description = "Manifold plugin for freedesktop systems: desktop entries, process launching, xdg-open."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+manifold-core = { path = "../../core" }
+manifold-domains = { path = "../../domains" }
+libc = "0.2"
+serde_json = "1"
+notify = "8"
+
+[dev-dependencies]
+tempfile = "3"

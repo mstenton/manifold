@@ -1,9 +1,12 @@
 //! `manifold daemon`: the service. This is the one place that decides what
-//! is registered with the core. In this build nothing is.
+//! is registered with the core.
 
 use crate::{identity, paths};
-use manifold_core::{Registry, server};
+use manifold_core::{Registry, Usage, server};
+use manifold_domains::apps::AppsAdapter;
+use manifold_plugin_freedesktop as freedesktop;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub fn run() -> Result<(), String> {
@@ -17,11 +20,24 @@ pub fn run() -> Result<(), String> {
         None => return Ok(()), // another daemon is running; nothing to do
     };
 
-    let registry = Registry::new();
+    let registry = registry();
     let listener = server::bind(&dir).map_err(|e| format!("cannot bind socket: {e}"))?;
     let result = server::serve(registry, identity::server_info(), listener);
     drop(lock);
     result.map_err(|e| format!("server stopped: {e}"))
+}
+
+/// What this daemon is made of. The one place that names plugins: the core
+/// knows none of them, and plugins know nothing of each other.
+fn registry() -> Registry {
+    let usage = paths::usage_file().map_or_else(Usage::in_memory, Usage::persistent);
+    let registry = Registry::new().usage(usage);
+    let registry = freedesktop::register(
+        registry,
+        freedesktop::Env::from_process(),
+        &freedesktop::Settings::default(),
+    );
+    registry.adapter(Arc::new(AppsAdapter))
 }
 
 fn lock(path: &std::path::Path) -> Result<Option<File>, String> {

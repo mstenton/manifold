@@ -1,0 +1,11 @@
+[package]
+name = "manifold-domains"
+description = "Manifold domains: what apps and files mean. Pure definitions, no OS code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+manifold-core = { path = "../core" }
+serde_json = "1"

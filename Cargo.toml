@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "manifold"]
+members = ["core", "domains", "plugins/freedesktop", "manifold"]
 
 [workspace.package]
 version = "0.0.0"
