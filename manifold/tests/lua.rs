@@ -124,7 +124,7 @@ impl Drop for World {
     fn drop(&mut self) {
         let socket = self.p("run/manifold/manifold.sock");
         if let Ok(mut c) = Client::connect(&socket)
-            && c.hello("test", 0).is_ok()
+            && c.hello("test", "test").is_ok()
         {
             let _ = c.shutdown();
         }

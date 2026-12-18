@@ -17,9 +17,12 @@ pub const PROTOCOL: &str = "0-unstable";
 pub struct Hello {
     pub version: String,
     pub protocol: String,
-    /// Modification time of the running executable, in nanoseconds since the
-    /// epoch. A reinstall changes it even when the version number doesn't.
-    pub exe_mtime: u64,
+    /// Identifies the exact build (a hash of the executable's contents). Two
+    /// builds with the same version but different code have different ids, so
+    /// a reinstall replaces a stale daemon even when the version is unchanged.
+    /// Empty from a client that does not send one.
+    #[serde(default)]
+    pub build: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
 }

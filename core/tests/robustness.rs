@@ -200,7 +200,7 @@ fn serve(registry: Registry, version: &str) -> (tempfile::TempDir, std::path::Pa
     let listener = server::bind(&run_dir).unwrap();
     let info = ServerInfo {
         version: version.into(),
-        exe_mtime: 1,
+        build: "test".into(),
     };
     std::thread::spawn(move || server::serve(registry, info, listener));
     let socket = run_dir.join(server::SOCKET_NAME);
@@ -211,7 +211,7 @@ fn serve(registry: Registry, version: &str) -> (tempfile::TempDir, std::path::Pa
 fn over_the_wire_a_bad_scope_fails_the_query_with_a_message_naming_it() {
     let (_dir, socket) = serve(registry(Arc::new(Usage::in_memory())), "test");
     let mut c = Client::connect(&socket).unwrap();
-    c.hello("test", 1).unwrap();
+    c.hello("test", "test").unwrap();
     let e = c.query_with(None, Some("nowhere"), "").unwrap_err();
     assert!(e.to_string().contains("unknown scope 'nowhere'"), "{e}");
     // The connection is still good afterwards.
@@ -249,7 +249,7 @@ fn a_message_that_arrives_in_two_pieces_across_a_timeout_is_not_lost() {
             .write_all(br#"{"type":"hello","version":"v","proto"#)
             .unwrap();
         std::thread::sleep(Duration::from_millis(600));
-        stream.write_all(b"col\":\"p\",\"exe_mtime\":1}\n").unwrap();
+        stream.write_all(b"col\":\"p\",\"build\":\"b\"}\n").unwrap();
         std::thread::sleep(Duration::from_secs(5));
     });
     let mut c = Client::connect(&socket).unwrap();
@@ -270,7 +270,7 @@ fn a_message_that_arrives_in_two_pieces_across_a_timeout_is_not_lost() {
 fn a_slow_query_outlasts_the_silence_limit_because_the_daemon_keeps_saying_it_is_alive() {
     let (_dir, socket) = serve(registry(Arc::new(Usage::in_memory())), "test");
     let mut c = Client::connect(&socket).unwrap();
-    c.hello("test", 1).unwrap();
+    c.hello("test", "test").unwrap();
     // The query takes 2.5 s; the client tolerates 2.2 s of silence. Only the
     // daemon's heartbeat (every 2 s) makes this succeed.
     c.set_silence(Duration::from_millis(2200)).unwrap();
@@ -287,7 +287,7 @@ fn doctor_flags_a_build_whose_version_was_never_bumped() {
     let version_of = |version: &str| {
         let (_dir, socket) = serve(Registry::new(), version);
         let mut c = Client::connect(&socket).unwrap();
-        c.hello(version, 1).unwrap();
+        c.hello(version, "test").unwrap();
         c.doctor()
             .unwrap()
             .into_iter()
@@ -297,9 +297,10 @@ fn doctor_flags_a_build_whose_version_was_never_bumped() {
     let bare = version_of("0.0.0");
     assert_eq!(bare.state, CheckState::Degraded);
     assert!(bare.detail.contains("0.0.0"), "{}", bare.detail);
+    let dev = version_of("0.2.0-dev");
+    assert_eq!(dev.state, CheckState::Ok);
+    assert!(dev.detail.contains("development build"), "{}", dev.detail);
     let real = version_of("0.2.0");
-    assert_eq!(
-        (real.state, real.detail.as_str()),
-        (CheckState::Ok, "0.2.0")
-    );
+    assert_eq!(real.state, CheckState::Ok);
+    assert_eq!(real.detail, "0.2.0 (build test)");
 }

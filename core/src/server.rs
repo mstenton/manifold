@@ -23,7 +23,8 @@ pub const SOCKET_NAME: &str = "manifold.sock";
 #[derive(Debug, Clone)]
 pub struct ServerInfo {
     pub version: String,
-    pub exe_mtime: u64,
+    /// Identifies the exact build; see [`Hello::build`].
+    pub build: String,
 }
 
 /// Create the runtime directory (mode 0700) if needed.
@@ -250,7 +251,7 @@ fn handle_request(
             writer.send(&Response::Hello(Hello {
                 version: shared.info.version.clone(),
                 protocol: PROTOCOL.into(),
-                exe_mtime: shared.info.exe_mtime,
+                build: shared.info.build.clone(),
                 pid: Some(std::process::id()),
             }))
         }
@@ -325,7 +326,7 @@ fn handle_request(
                 "socket",
                 shared.socket_path.display().to_string(),
             )];
-            checks.push(version_check(&shared.info.version));
+            checks.push(version_check(&shared.info.version, &shared.info.build));
             if let Some(problem) = shared.problem() {
                 checks.push(Check {
                     name: "reload".into(),
@@ -376,16 +377,21 @@ struct QueryTarget<'a> {
 /// same build only if this string (the workspace version) and the executable's
 /// modification time both match, so a build that still says `0.0.0` is not
 /// tied to any release and is called out.
-fn version_check(version: &str) -> Check {
+fn version_check(version: &str, build: &str) -> Check {
     if version == "0.0.0" {
         Check {
             name: "version".into(),
             state: crate::protocol::CheckState::Degraded,
-            detail: "0.0.0: this build is not tied to a release (the workspace version was never bumped)".into(),
+            detail: format!("0.0.0 (build {build}): this build is not tied to a release (the workspace version was never bumped)"),
             cost: Some("a reinstall of the same code is still noticed (by executable time), but the version tells you nothing".into()),
         }
     } else {
-        Check::ok("version", version.to_string())
+        let dev = if version.contains("-dev") {
+            ", a development build, not a release"
+        } else {
+            ""
+        };
+        Check::ok("version", format!("{version} (build {build}){dev}"))
     }
 }
 

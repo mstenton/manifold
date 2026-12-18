@@ -18,7 +18,7 @@ fn start(registry: Registry) -> (tempfile::TempDir, PathBuf) {
     let listener = server::bind(&run_dir).unwrap();
     let info = ServerInfo {
         version: "test".into(),
-        exe_mtime: 1,
+        build: "test".into(),
     };
     std::thread::spawn(move || server::serve(registry, info, listener));
     let socket = run_dir.join(server::SOCKET_NAME);
@@ -27,7 +27,7 @@ fn start(registry: Registry) -> (tempfile::TempDir, PathBuf) {
 
 fn client(socket: &std::path::Path) -> Client {
     let mut c = Client::connect(socket).unwrap();
-    c.hello("test", 1).unwrap();
+    c.hello("test", "test").unwrap();
     c
 }
 
@@ -114,7 +114,7 @@ impl Integrator for GreeterHandle {
 fn daemon_with_no_domains_answers_a_query_with_an_empty_result() {
     let (_dir, socket) = start(Registry::new());
     let mut c = Client::connect(&socket).unwrap();
-    let hello = c.hello("test", 1).unwrap();
+    let hello = c.hello("test", "test").unwrap();
     assert_eq!(hello.protocol, PROTOCOL);
     assert!(hello.pid.is_some());
 

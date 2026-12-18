@@ -146,7 +146,7 @@ fn start(registry: Registry, reload: Reload) -> (tempfile::TempDir, PathBuf) {
     let listener = server::bind(&run_dir).unwrap();
     let info = ServerInfo {
         version: "test".into(),
-        exe_mtime: 1,
+        build: "test".into(),
     };
     std::thread::spawn(move || server::serve_with(registry, reload, info, listener));
     (dir, run_dir.join(server::SOCKET_NAME))
@@ -154,7 +154,7 @@ fn start(registry: Registry, reload: Reload) -> (tempfile::TempDir, PathBuf) {
 
 fn client(socket: &std::path::Path) -> Client {
     let mut c = Client::connect(socket).unwrap();
-    c.hello("test", 1).unwrap();
+    c.hello("test", "test").unwrap();
     c
 }
 

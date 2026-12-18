@@ -60,7 +60,7 @@ impl Desktop {
     fn stop_daemon(&self) {
         let socket = self.p("run/manifold/manifold.sock");
         if let Ok(mut c) = Client::connect(&socket)
-            && c.hello("test", 0).is_ok()
+            && c.hello("test", "test").is_ok()
         {
             let _ = c.shutdown();
             let deadline = Instant::now() + Duration::from_secs(3);

@@ -59,11 +59,11 @@ fn probe(socket: &Path) -> Result<Probe, String> {
         Err(e) => return Err(format!("cannot connect to {}: {e}", socket.display())),
     };
     let hello = client
-        .hello(identity::VERSION, identity::exe_mtime())
+        .hello(identity::VERSION, identity::build_id())
         .map_err(|e| format!("daemon handshake failed: {e}"))?;
     if hello.version == identity::VERSION
         && hello.protocol == PROTOCOL
-        && hello.exe_mtime == identity::exe_mtime()
+        && hello.build == identity::build_id()
     {
         return Ok(Probe::Matches(client));
     }

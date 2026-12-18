@@ -295,11 +295,11 @@ fn serve(registry: Registry) -> (tempfile::TempDir, Client) {
     let listener = server::bind(&run_dir).unwrap();
     let info = ServerInfo {
         version: "test".into(),
-        exe_mtime: 1,
+        build: "test".into(),
     };
     std::thread::spawn(move || server::serve(registry, info, listener));
     let mut c = Client::connect(&run_dir.join(server::SOCKET_NAME)).unwrap();
-    c.hello("test", 1).unwrap();
+    c.hello("test", "test").unwrap();
     (dir, c)
 }
 

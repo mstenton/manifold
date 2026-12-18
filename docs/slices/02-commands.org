@@ -441,3 +441,21 @@ A code review found three things to fix in 0.2.0; Marcus asked for them with M1.
 
 ** Proposed changes to FOUNDATION.org
 None.
+
+* Standing changes made at M3 (Marcus)
+- *Version.* The workspace version on main is =0.2.0-dev= while slice 02 is
+  built, so a dev build cannot be mistaken for the release. =doctor= says
+  "(build ..., a development build, not a release)"; Marcus sets 0.2.0 at release.
+- *Build id.* The handshake compares =version=, =protocol= and a *build id*,
+  a 64-bit FNV-1a hash of the running executable's contents (replaces the
+  executable's modification time on the wire: =hello.build=, 16 hex digits).
+  Different code with the same version replaces the daemon; a reinstall of
+  identical bytes does not (nothing is stale). A content hash was chosen over
+  the git commit because it also changes for uncommitted edits, which is the
+  stale-daemon case during development. It costs about one read of the binary
+  per client start (measured below in M3 notes). Tests: two builds with the same
+  version replace each other; identical bytes reuse the daemon; doctor shows
+  version and build.
+- *Friend test in containers.* Marcus ran it for 0.1.0 (both passed; recorded
+  in slice 01). From now on I run =scripts/friend-test= in the Arch and Debian
+  containers at each release milestone (M5 here) and record the result here.

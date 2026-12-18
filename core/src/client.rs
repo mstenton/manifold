@@ -71,11 +71,11 @@ impl Client {
     }
 
     /// Introduce ourselves; returns the daemon's hello.
-    pub fn hello(&mut self, version: &str, exe_mtime: u64) -> io::Result<Hello> {
+    pub fn hello(&mut self, version: &str, build: &str) -> io::Result<Hello> {
         self.send(&Request::Hello(Hello {
             version: version.into(),
             protocol: PROTOCOL.into(),
-            exe_mtime,
+            build: build.into(),
             pid: None,
         }))?;
         match self.recv()? {

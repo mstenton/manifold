@@ -778,17 +778,22 @@ None.
   existed at start; the file list is refreshed every 60 s), so the test makes
   its fixtures first. Both limits are documented in OVERVIEW.org and the
   CHANGELOG.
-- *Arch Linux and Debian stable containers: NOT RUN.* Neither podman nor docker
+- *(Superseded by the table below.) Arch Linux and Debian stable containers: NOT RUN when I wrote this.* Neither podman nor docker
   is installed here, and I did not install one. Command to run it where one
   exists: =scripts/friend-test= (or =arch= / =debian=). Record the result below.
   Debian's packaged Rust may be too old, so the script installs Rust with
   rustup there; that path has never run.
 
-| Target        | Command                       | Result  |
-|---------------+-------------------------------+---------|
-| Arch (local)  | =scripts/friend-test local=   | passed  |
-| Arch (image)  | =scripts/friend-test arch=    | passed  |
-| Debian stable | =scripts/friend-test debian=  | passed    |
+| Target        | Command                       | Result                              |
+|---------------+-------------------------------+-------------------------------------|
+| Arch (local)  | =scripts/friend-test local=   | passed (me, this machine)           |
+| Arch (image)  | =scripts/friend-test arch=    | passed (Marcus, podman, 0.1.0)      |
+| Debian stable | =scripts/friend-test debian=  | passed (Marcus, podman, 0.1.0)      |
+
+Marcus ran =scripts/friend-test= (both containers) for 0.1.0 after podman was
+installed, and both passed; so the "not run" note above is out of date for 0.1.0.
+From slice 02 on, the container run is mine at each release milestone, with the
+result recorded in that slice's doc.
 
 ** Decisions and why
 - *The test makes its own app and file.* A bare container may have no desktop
