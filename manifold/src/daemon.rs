@@ -30,34 +30,49 @@ pub fn run() -> Result<(), String> {
     let usage = Arc::new(paths::usage_file().map_or_else(Usage::in_memory, Usage::persistent));
     // A broken config must not stop the daemon: start on the defaults and
     // let `doctor` say what is wrong until a reload succeeds.
-    let (registry, problem) = match build(&usage) {
+    // The record of runs outlives every reload (a reload rebuilds the engine,
+    // not what is running).
+    let runs = Arc::new(shell::Store::default());
+    let (registry, problem) = match build(&usage, &runs) {
         Ok(registry) => (registry, None),
-        Err(problem) => (assemble(&usage, &lua::Config::default())?, Some(problem)),
+        Err(problem) => (
+            assemble(&usage, &runs, &lua::Config::default())?,
+            Some(problem),
+        ),
     };
     let reload = Reload {
-        rebuild: Some(Box::new(move || build(&usage))),
+        rebuild: Some(Box::new({
+            let runs = Arc::clone(&runs);
+            move || build(&usage, &runs)
+        })),
         problem,
     };
     let listener = server::bind(&dir).map_err(|e| format!("cannot bind socket: {e}"))?;
     let result = server::serve_with(registry, reload, identity::server_info(), listener);
+    // Runs that hold a pipe to this daemon cannot outlive it: stop them.
+    shell::stop_captured(&runs);
     drop(lock);
     result.map_err(|e| format!("server stopped: {e}"))
 }
 
 /// Read the configuration and build what the daemon is made of from it. Used
 /// at start-up and by every `reload`; an `Err` means "keep what is running".
-fn build(usage: &Arc<Usage>) -> Result<Registry, String> {
+fn build(usage: &Arc<Usage>, runs: &Arc<shell::Store>) -> Result<Registry, String> {
     let config = match paths::config_file() {
         Some(path) => lua::load(&path, paths::home().as_deref())?,
         None => lua::Config::default(),
     };
-    assemble(usage, &config)
+    assemble(usage, runs, &config)
 }
 
 /// What this daemon is made of. The one place that names plugins: the core
 /// knows none of them, and plugins know nothing of each other. Settings from
 /// the configuration are handed to the plugin each one belongs to here.
-fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String> {
+fn assemble(
+    usage: &Arc<Usage>,
+    runs: &Arc<shell::Store>,
+    config: &lua::Config,
+) -> Result<Registry, String> {
     let settings = &config.settings;
     let registry = Registry::new().usage(Arc::clone(usage));
     let registry = lua::register_items(registry, config)?;
@@ -79,6 +94,7 @@ fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String
         shell::Settings {
             terminal,
             shell: None,
+            store: Some(Arc::clone(runs)),
         },
     )?;
     let mut files = filesystem::Settings::new(paths::home());

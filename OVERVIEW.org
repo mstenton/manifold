@@ -7,8 +7,7 @@ makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
 Status: release 0.1.0 (slice 01); slice 02 (commands) is in progress and adds
-prefixes, the act context, and running commands (output, stop and history are
-not built yet). Manifold finds apps and files, and lets you
+prefixes, the act context, and running commands (history is not built yet). Manifold finds apps and files, and lets you
 launch, open and browse them from the command line or from rofi. =init.lua=
 adds settings, items and actions.
 
@@ -191,9 +190,12 @@ command.
   one run of a command (id =run:<start>-<n>=; properties =command=, =state=
   =running|exited|failed|stopped=, =exit_code=, =pid=, =started=, =ended=). The
   =prompt= (=commands:prompt=) is what the prefix scopes to.
-- *Actions on a command:* =run= (the default; fire and forget) and =terminal=
-  (run it in a terminal; offered only if one was found, and the terminal is the
-  same choice as for apps, handed in by the binary).
+- *Actions on a command:* =run= (the default; fire and forget), =show= (run it
+  and show its output when it ends) and =terminal= (run it in a terminal;
+  offered only if one was found, and the terminal is the same choice as for apps,
+  handed in by the binary). *On an invocation:* =show= (its output page, the
+  default), =stop= (while it runs) and =rerun= (once it ended; it starts the same
+  way the original did, so a rerun of a =show= run shows the new run).
 - *Running.* =sh -c <line>=, detached in its own session, output discarded, in
   the client's environment and directory (see Context), else the daemon's
   environment and =$HOME=. A line over 4096 bytes, blank, or with a NUL is refused.
@@ -205,8 +207,27 @@ command.
   the prompt. This is the pattern for any item an action brings into being: the
   integrator that carries the action and the provider that answers share a
   store inside one plugin, and the ordinary id rules apply.
-- *Not yet built (slice 02):* seeing a run's output, stopping and rerunning,
-  history, =settings.shell=.
+- *Output.* Only =show= captures: stdout and stderr go to one pipe (so their
+  order is kept), drained by a thread so the command never blocks. The last
+  256 KiB are kept in memory (older bytes are dropped and the page says how
+  many); a line is cut at 4 KiB; the page shows the last 2000 lines. The
+  output page is a query scoped to the invocation: it *waits until the run
+  ends* (the daemon's heartbeat keeps the client from timing out, and a newer
+  query or Escape ends the wait), then answers whole: a status row (=exited (0)
+  after 3 s=), a note if anything was dropped or hidden, then the lines in
+  order, as =output-line= items with no actions. Typing filters the lines. A run
+  started with =run= or =terminal= has no output kept: its page shows the status
+  and says so at once. Its parent is the prompt, so "back" returns to the list.
+- *Stop.* Every run is its own session, so SIGTERM goes to the whole process
+  group (the shell and what it started), and SIGKILL follows after 3 s if it is
+  still there; the run ends as =stopped=. A child that makes its own session
+  escapes.
+- *When the daemon exits* (a reinstall replaces it), runs that show output are
+  stopped the same way, because their pipe cannot outlive it. Runs started with
+  =run= or =terminal= have no pipe and keep running; only the daemon's record of
+  them is lost. A reload keeps the record. SIGTERM to the daemon itself is not
+  handled: those runs are then left to get SIGPIPE.
+- *Not yet built (slice 02):* history, =settings.shell=, =manifold.default=.
 
 * Ranking
 The core, not a domain, ranks. A provider scores each match

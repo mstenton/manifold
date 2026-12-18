@@ -1,11 +1,15 @@
-//! Carries out `run` and `terminal` on a command item: starts the line under
-//! the shell, detached, and records the invocation.
+//! Carries out the commands domain's actions: starts a line under the shell,
+//! detached, and records the invocation; stops and reruns invocations.
 
+use crate::capture::Capture;
 use crate::spawn;
+use crate::stop;
 use crate::store::Store;
 use manifold_core::protocol::Check;
 use manifold_core::{Action, Context, Integrator, Item, Outcome};
-use manifold_domains::commands::{self as cmd, ACTION_RUN, ACTION_TERMINAL};
+use manifold_domains::commands::{
+    self as cmd, ACTION_RERUN, ACTION_RUN, ACTION_SHOW, ACTION_STOP, ACTION_TERMINAL, prop, state,
+};
 use std::sync::Arc;
 
 /// Wraps a command in a terminal emulator; see the freedesktop plugin's
@@ -39,6 +43,42 @@ impl Shell {
             .first()
             .is_some_and(|s| spawn::which(s, &spawn::path_for(&Context::default())).is_some())
     }
+
+    /// Start `line` the way action `via` says, record it, and return the id of
+    /// the new invocation. Only `show` captures output.
+    fn start(&self, line: &str, via: &str, context: &Context) -> Result<String, String> {
+        let argv = match via {
+            ACTION_RUN | ACTION_SHOW => self.shell_argv(line),
+            ACTION_TERMINAL => {
+                let wrap = self.terminal.as_ref().ok_or("no terminal was found")?;
+                wrap(&self.shell_argv(line))
+            }
+            other => return Err(format!("the shell cannot '{other}'")),
+        };
+        let (mut child, capture): (_, Option<Arc<Capture>>) = if via == ACTION_SHOW {
+            let (child, capture) = spawn::capturing(&argv, context)?;
+            (child, Some(capture))
+        } else {
+            (spawn::detached(&argv, context)?, None)
+        };
+        let id = self.store.start(line, via, child.id(), capture);
+        let (store, waiting_for) = (Arc::clone(&self.store), id.clone());
+        std::thread::spawn(move || {
+            if let Ok(status) = child.wait() {
+                store.finish(&waiting_for, status);
+            }
+        });
+        Ok(id)
+    }
+
+    /// What starting with `via` leads to: look at the output, or nothing more.
+    fn outcome(via: &str, id: String) -> Outcome {
+        if via == ACTION_SHOW {
+            Outcome::Browse(id)
+        } else {
+            Outcome::Done
+        }
+    }
 }
 
 impl Integrator for Shell {
@@ -47,33 +87,44 @@ impl Integrator for Shell {
     }
 
     fn can_run(&self, item: &Item, action: &Action) -> bool {
-        cmd::command_line(item).is_some()
-            && match action.id.as_str() {
-                ACTION_RUN => true,
+        if cmd::command_line(item).is_some() {
+            return match action.id.as_str() {
+                ACTION_RUN | ACTION_SHOW => true,
                 ACTION_TERMINAL => self.terminal.is_some(),
                 _ => false,
-            }
+            };
+        }
+        match (cmd::state_of(item), action.id.as_str()) {
+            (Some(_), ACTION_SHOW) => true,
+            (Some(state::RUNNING), ACTION_STOP) => true,
+            (Some(s), ACTION_RERUN) if s != state::RUNNING => true,
+            _ => false,
+        }
     }
 
     fn run(&self, item: &Item, action: &Action, context: &Context) -> Result<Outcome, String> {
-        let line = cmd::command_line(item).ok_or("this item has no command line")?;
-        let argv = match action.id.as_str() {
-            ACTION_RUN => self.shell_argv(line),
-            ACTION_TERMINAL => {
-                let wrap = self.terminal.as_ref().ok_or("no terminal was found")?;
-                wrap(&self.shell_argv(line))
+        if let Some(line) = cmd::command_line(item) {
+            let id = self.start(line, &action.id, context)?;
+            return Ok(Self::outcome(&action.id, id));
+        }
+        match action.id.as_str() {
+            ACTION_SHOW => Ok(Outcome::Browse(item.id.clone())),
+            ACTION_STOP => stop::stop(&self.store, &item.id).map(|()| Outcome::Done),
+            ACTION_RERUN => {
+                let run = self
+                    .store
+                    .get(&item.id)
+                    .ok_or("that run is no longer remembered")?;
+                let line = item
+                    .properties
+                    .get(prop::COMMAND)
+                    .and_then(|c| c.as_str())
+                    .unwrap_or(&run.line);
+                let id = self.start(line, &run.via, context)?;
+                Ok(Self::outcome(&run.via, id))
             }
-            other => return Err(format!("the shell cannot '{other}'")),
-        };
-        let mut child = spawn::detached(&argv, context)?;
-        let id = self.store.start(line, &action.id, child.id());
-        let store = Arc::clone(&self.store);
-        std::thread::spawn(move || {
-            if let Ok(status) = child.wait() {
-                store.finish(&id, status);
-            }
-        });
-        Ok(Outcome::Done)
+            other => Err(format!("the shell cannot '{other}'")),
+        }
     }
 
     fn diagnose(&self) -> Vec<Check> {

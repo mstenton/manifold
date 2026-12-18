@@ -1,0 +1,321 @@
+//! Showing output, stopping and rerunning, through the real engine. Only
+//! harmless commands run (echo, printf, yes|head, sleep, trap loops of sleep).
+
+use manifold_core::engine::Engine;
+use manifold_core::{Adapter, Cancel, Context, Item, Outcome, Registry};
+use manifold_domains::commands::CommandsAdapter;
+use manifold_plugin_shell::{Settings, Store, register, stop_captured};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct World {
+    engine: Engine,
+    store: Arc<Store>,
+}
+
+impl World {
+    fn new() -> Self {
+        let store = Arc::new(Store::default());
+        let registry = register(
+            Registry::new(),
+            Settings {
+                store: Some(Arc::clone(&store)),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .adapter(Arc::new(CommandsAdapter) as Arc<dyn Adapter>);
+        World {
+            engine: Engine::new(registry),
+            store,
+        }
+    }
+
+    /// Run `line` with `action`; returns the outcome.
+    fn act(&self, line: &str, action: &str) -> Outcome {
+        self.engine
+            .act(
+                &format!("command:{line}"),
+                Some(action),
+                &Context::default(),
+            )
+            .unwrap()
+    }
+
+    /// Run with `show` and return the invocation id.
+    fn show(&self, line: &str) -> String {
+        match self.act(line, "show") {
+            Outcome::Browse(id) => id,
+            other => panic!("expected to browse, got {other:?}"),
+        }
+    }
+
+    /// The page of a run (waits for it to end, like a client would).
+    fn page(&self, run: &str, text: &str) -> (Vec<Item>, Option<String>) {
+        let mut items = Vec::new();
+        let outcome = self
+            .engine
+            .query(text, None, Some(run), &Cancel::new(), &mut |b| {
+                items.extend(b)
+            });
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        (items, outcome.parent)
+    }
+
+    fn state(&self, run: &str) -> String {
+        self.store.get(run).unwrap().state.to_string()
+    }
+
+    fn act_on(&self, id: &str, action: &str) -> Result<Outcome, String> {
+        self.engine.act(id, Some(action), &Context::default())
+    }
+}
+
+fn labels(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|i| i.label.as_str()).collect()
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i64) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+        && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .unwrap_or_default()
+            .contains(") Z ")
+}
+
+#[test]
+fn show_returns_the_run_and_its_page_has_status_then_output_in_order_stderr_included() {
+    let w = World::new();
+    let run = w.show("echo one; echo two 1>&2; echo three");
+    assert!(run.starts_with("run:"));
+    let (items, parent) = w.page(&run, "");
+    let l = labels(&items);
+    assert!(l[0].starts_with("exited (0)"), "{l:?}");
+    assert_eq!(&l[1..], ["one", "two", "three"], "{l:?}");
+    assert!(items.iter().all(|i| i.kind == "output-line"));
+    assert_eq!(
+        items[0].detail.as_deref(),
+        Some("$ echo one; echo two 1>&2; echo three")
+    );
+    assert_eq!(
+        parent.as_deref(),
+        Some("commands:prompt"),
+        "back goes to the prompt"
+    );
+    // A failing command says so.
+    let bad = w.show("echo boom; exit 3");
+    let (items, _) = w.page(&bad, "");
+    assert!(
+        labels(&items)[0].starts_with("failed (3)"),
+        "{:?}",
+        labels(&items)
+    );
+}
+
+#[test]
+fn the_page_waits_for_the_run_to_end_and_a_cancel_stops_the_wait() {
+    let w = World::new();
+    let run = w.show("sleep 1; echo late");
+    let start = Instant::now();
+    let (items, _) = w.page(&run, "");
+    assert!(
+        start.elapsed() >= Duration::from_millis(900),
+        "came back before it ended"
+    );
+    assert_eq!(labels(&items)[1..], ["late"]);
+
+    // Waiting on a long run, a newer query (cancel) ends the wait at once.
+    let slow = w.show("sleep 20");
+    let cancel = Cancel::new();
+    let waiting = {
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            c.cancel();
+        })
+    };
+    let start = Instant::now();
+    let mut got = Vec::new();
+    w.engine
+        .query("", None, Some(&slow), &cancel, &mut |b| got.extend(b));
+    waiting.join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(got.is_empty());
+    w.act_on(&slow, "stop").unwrap();
+}
+
+#[test]
+fn a_run_started_with_run_keeps_no_output_and_says_so_at_once() {
+    let w = World::new();
+    w.act("sleep 3", "run");
+    let run = w.store.all()[0].id.clone();
+    let start = Instant::now();
+    let (items, _) = w.page(&run, "");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "must not wait for a run that keeps no output"
+    );
+    assert!(labels(&items)[0].starts_with("running for"));
+    assert!(labels(&items)[1].starts_with("No output was kept"));
+    w.act_on(&run, "stop").unwrap();
+}
+
+#[test]
+fn only_the_tail_is_kept_the_page_shows_the_last_lines_and_says_what_was_dropped() {
+    let w = World::new();
+    // 400,000 short lines is far more than the 256 KiB kept.
+    let run = w.show("yes line | head -n 400000");
+    let (items, _) = w.page(&run, "");
+    let l = labels(&items);
+    assert!(l[0].starts_with("exited (0)"));
+    assert!(
+        l[1].contains("bytes of older output were dropped"),
+        "{:?}",
+        l[1]
+    );
+    assert!(l[1].contains("256 KiB"), "{:?}", l[1]);
+    assert_eq!(l.len(), 2 + 2000, "status, one note, the last 2000 lines");
+    assert!(l[2..].iter().all(|x| *x == "line"));
+}
+
+#[test]
+fn typing_on_the_page_filters_the_lines_and_keeps_the_status() {
+    let w = World::new();
+    let run = w.show("printf 'apple\\nbanana\\ncherry\\napricot\\n'");
+    let (items, _) = w.page(&run, "ap");
+    let l = labels(&items);
+    assert!(l[0].starts_with("exited"));
+    assert_eq!(&l[1..], ["apple", "apricot"]);
+}
+
+#[test]
+fn a_line_has_no_actions_and_still_resolves() {
+    let w = World::new();
+    let run = w.show("echo hi");
+    let (items, _) = w.page(&run, "");
+    let line = &items[1];
+    assert_eq!(line.id, format!("{run}#0"));
+    assert!(line.actions.is_empty());
+    let err = w
+        .engine
+        .act(&line.id, None, &Context::default())
+        .unwrap_err();
+    assert!(err.contains("no actions"), "{err}");
+}
+
+#[test]
+fn an_invocations_default_is_to_show_its_page() {
+    let w = World::new();
+    let run = w.show("echo x");
+    wait_for("it to end", || w.state(&run) == "exited");
+    let outcome = w.engine.act(&run, None, &Context::default()).unwrap();
+    assert_eq!(outcome, Outcome::Browse(run.clone()));
+}
+
+#[test]
+fn stop_ends_the_whole_process_group_and_marks_the_run_stopped() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("child.pid");
+    // A shell that starts a background sleep and waits: two processes.
+    let run = w.show(&format!("sleep 30 & echo $! > {}; wait", pidfile.display()));
+    wait_for("the child to start", || {
+        std::fs::read_to_string(&pidfile).is_ok_and(|p| !p.trim().is_empty())
+    });
+    let child: i64 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(child));
+
+    // While running: stop and show are offered, rerun is not.
+    let item = w
+        .engine
+        .query("", Some("commands"), None, &Cancel::new(), &mut |_| {});
+    assert!(item.error.is_none());
+    let ids = |state_running: bool| -> Vec<String> {
+        let mut found = Vec::new();
+        w.engine
+            .query("", Some("commands"), None, &Cancel::new(), &mut |b| {
+                found.extend(b)
+            });
+        let item = found.into_iter().find(|i| i.id == run).unwrap();
+        assert_eq!(item.properties["state"] == "running", state_running);
+        item.actions.into_iter().map(|a| a.id).collect()
+    };
+    assert_eq!(ids(true), ["show", "stop"]);
+
+    w.act_on(&run, "stop").unwrap();
+    wait_for("the run to be stopped", || w.state(&run) == "stopped");
+    wait_for("the child to die", || !alive(child));
+    assert_eq!(ids(false), ["show", "rerun"]);
+    // The page says stopped.
+    assert!(labels(&w.page(&run, "").0)[0].starts_with("stopped"));
+    // Stopping again is refused with a message, and stop is no longer offered.
+    assert!(w.act_on(&run, "stop").is_err());
+}
+
+#[test]
+fn a_run_that_ignores_sigterm_is_killed_after_the_grace_period() {
+    let w = World::new();
+    // TERM is ignored by the shell and (inherited) by its sleeps.
+    let run = w.show("trap '' TERM; while :; do sleep 0.2; done");
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    w.act_on(&run, "stop").unwrap();
+    wait_for("the run to be killed", || w.state(&run) == "stopped");
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_secs(2),
+        "killed too early ({took:?}): TERM was ignored"
+    );
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+#[test]
+fn rerun_starts_a_new_invocation_the_same_way_and_only_once_ended() {
+    let w = World::new();
+    let first = w.show("echo again");
+    wait_for("it to end", || w.state(&first) == "exited");
+    let outcome = w.act_on(&first, "rerun").unwrap();
+    let Outcome::Browse(second) = outcome else {
+        panic!("a rerun of a show run browses the new run");
+    };
+    assert_ne!(first, second);
+    assert_eq!(labels(&w.page(&second, "").0)[1..], ["again"]);
+
+    // A run started with `run` reruns as `run`: nothing to browse.
+    w.act("true", "run");
+    let plain = w.store.all()[0].id.clone();
+    wait_for("it to end", || w.state(&plain) == "exited");
+    assert_eq!(w.act_on(&plain, "rerun").unwrap(), Outcome::Done);
+
+    // Not while it runs.
+    let running = w.show("sleep 20");
+    assert!(w.act_on(&running, "rerun").is_err());
+    w.act_on(&running, "stop").unwrap();
+}
+
+#[test]
+fn when_the_daemon_exits_runs_that_show_output_are_stopped_and_plain_runs_are_left_alone() {
+    let w = World::new();
+    let shown = w.show("sleep 30");
+    w.act("sleep 30", "run");
+    let plain = w.store.all().into_iter().find(|r| !r.captured).unwrap().id;
+    stop_captured(&w.store);
+    assert_eq!(w.state(&shown), "stopped");
+    assert_eq!(
+        w.state(&plain),
+        "running",
+        "a run with no pipe outlives the daemon"
+    );
+    w.act_on(&plain, "stop").unwrap();
+}

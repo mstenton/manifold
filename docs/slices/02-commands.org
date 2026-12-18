@@ -8,7 +8,7 @@ code, and anything that changes a contract (wire protocol, a trait, the Lua
 surface, CLI subcommands) waits for Marcus's yes.
 
 Status: plan approved by Marcus with the answers below; M1 built (see its
-section at the end), M2 built (see its section), M3 next. Sections
+section at the end), M2 and M3 built (see their sections), M4 next. Sections
 below marked "(superseded)" were changed by the answers.
 
 * Goal
@@ -459,3 +459,66 @@ None.
 - *Friend test in containers.* Marcus ran it for 0.1.0 (both passed; recorded
   in slice 01). From now on I run =scripts/friend-test= in the Arch and Debian
   containers at each release milestone (M5 here) and record the result here.
+
+* Milestone 3: show, stop, rerun and the output page (built)
+** What was built
+- *Actions.* Command: =run= (default), =show=, =terminal=. Invocation: =show=
+  (default; browses its page), =stop= (only while running), =rerun= (only once
+  ended). New item type =output-line= (ids =<run>#status=, =#note=, =#<n>=).
+- *Capture* (=plugins/shell/src/capture.rs=): only =show= runs. One pipe for
+  stdout and stderr, drained by a thread; last 256 KiB kept in a ring, older
+  bytes counted as dropped; first fragment dropped when bytes were dropped;
+  lines cut at 4 KiB on a character boundary; bad UTF-8 replaced; the page shows
+  the last 2000 lines.
+- *The output page.* =Commands::query= with a scope that is a run waits (30 ms
+  polls of the cancel flag) until the run has ended and its pipe is closed or
+  300 ms have passed (a background child may keep the pipe open), then emits one
+  batch: status row, a note if needed, the lines scored so the output's order
+  survives the core's sorting. A run that keeps no output is answered at
+  once with its status and a note. Text filters lines (the status row stays).
+  The heartbeat from the review fixes keeps the client alive while it waits.
+- *Stop* (=stop.rs=): SIGTERM to the process group (=-pid=; each run is a
+  session leader), SIGKILL after 3 s; the store marks the run =stopped=.
+  =stop_captured= does this for every running =show= run at daemon exit.
+- *Rerun:* a new invocation started the way the original was (its =via=); a
+  =show= run's rerun browses the new run.
+- *Store shared across reloads* (=Settings.store=; the daemon makes one and
+  passes it every time), so a reload does not lose what is running.
+- *Daemon exit.* =daemon::run= calls =stop_captured= after the server returns.
+- *Tests (231 in all; 212 before M3, the other 19 are M3's):* output in order with stderr merged, failed code, waiting
+  and cancelling the wait, no output for =run=, tail and dropped note, filter,
+  line has no actions and resolves, default is show, stop kills the whole group
+  (a background =sleep= dies) and the run is =stopped=, SIGTERM ignored then
+  killed after the grace period, rerun both ways and refused while running,
+  =stop_captured= spares plain runs, capture unit tests (order, tail, hidden
+  lines, long and bad lines, drain), CLI end to end (show/browse/rerun/stop
+  refused; real daemon exit stops the shown run and spares the plain one).
+
+** Decisions and why
+- *The output page is a query, not a new message.* No wire change: the engine's
+  scope, =parent=, heartbeat and cancel already do everything needed, and every
+  client (CLI, rofi) gets it for free.
+- *Wait for the end, answer whole.* As asked. Streaming would be one more emit
+  per chunk; it is not done because rofi re-sends the whole page per batch and
+  a noisy build would need a throttle first.
+- *Only =show= captures, so only =show= is killed at exit.* A pipe cannot
+  outlive the daemon (its child would get SIGPIPE); a run with no pipe can.
+- *=run=-started runs can still be stopped* (their group is signalled), they
+  just have no text to show.
+- *SIGTERM to the daemon is not handled.* Only a requested shutdown (what a
+  reinstall does) stops =show= runs. Handling signals would need its own plan.
+
+** Limits worth knowing
+A process that makes its own session (=setsid=, =nohup= does not, a daemonizing
+program does) escapes =stop=. =stop= signals by pid: if the process ended and
+its pid was reused in the instant between the check and the signal, the wrong
+group could be signalled (the window is microseconds, and only runs the store
+still shows as running are signalled).
+
+** Not done in M3 (as planned)
+History and its file, the leading-space rule, =settings.shell= and
+=manifold.default= (M4); rofi's prompt label and wording, and the container
+friend test (M5).
+
+** Proposed changes to FOUNDATION.org
+None.

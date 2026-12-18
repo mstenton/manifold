@@ -130,7 +130,10 @@ manifold search ">" echo hi | grep -q "command:echo hi" || fail "the > prefix di
 manifold act "command:touch $HOME/command-ran" || fail "act on a command failed"
 for _ in $(seq 40); do [ -e "$HOME/command-ran" ] && break; sleep 0.25; done
 [ -e "$HOME/command-ran" ] || fail "running a command did not run it"
-ok "the > prefix offers a command, and running it works"
+run=$(manifold act "command:echo friend-output" show | sed -n 's/^browse: //p')
+[ -n "$run" ] || fail "show did not say where to browse"
+manifold list commands --in "$run" | grep -q "friend-output" || fail "the output page does not show the command's output"
+ok "the > prefix offers a command; running it works, and its output can be shown"
 if [ "${FRIEND_BARE:-}" = 1 ]; then
     manifold doctor | grep -qE "^missing +commands in a terminal:" || fail "doctor should say terminal runs are unavailable"
     ok "doctor says running in a terminal is unavailable here"

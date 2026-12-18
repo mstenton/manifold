@@ -185,3 +185,73 @@ fn init_lua_can_rebind_the_prefix_and_a_typo_names_what_is_known() {
     // The old setup keeps running.
     assert!(text(&with_sh(&w, &["search", "!echo", "hi"])).contains("command:echo hi"));
 }
+
+fn alive(pid: i64) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+        && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .unwrap_or_default()
+            .contains(") Z ")
+}
+
+#[test]
+fn show_prints_where_to_browse_and_the_output_page_lists_the_lines() {
+    let w = World::new();
+    let acted = with_sh(&w, &["act", "command:echo from-show", "show"]);
+    assert!(acted.status.success(), "{}", text(&acted));
+    let out = text(&acted);
+    let run = out
+        .trim()
+        .strip_prefix("browse: ")
+        .expect("browse: <id>")
+        .to_string();
+
+    let page = text(&with_sh(&w, &["list", "commands", "--in", &run]));
+    assert!(
+        page.contains("exited (0)") && page.contains("from-show"),
+        "{page}"
+    );
+    // Stop on an ended run says why not; rerun works and browses the new run.
+    let stop = with_sh(&w, &["act", &run, "stop"]);
+    assert!(!stop.status.success());
+    let again = text(&with_sh(&w, &["act", &run, "rerun"]));
+    assert!(
+        again.starts_with("browse: run:") && !again.contains(&run),
+        "{again}"
+    );
+}
+
+#[test]
+fn stopping_the_daemon_stops_runs_that_show_output_but_not_plain_runs() {
+    let w = World::new();
+    with_sh(&w, &["act", "command:sleep 30", "show"]);
+    with_sh(&w, &["act", "command:sleep 31"]);
+    let json = text(&with_sh(&w, &["--json", "list", "commands"]));
+    let items: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
+    let pid_of = |line: &str| {
+        items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["label"] == line)
+            .unwrap()["properties"]["pid"]
+            .as_i64()
+            .unwrap()
+    };
+    let (shown, plain) = (pid_of("sleep 30"), pid_of("sleep 31"));
+    assert!(alive(shown) && alive(plain));
+
+    // Stop the daemon (as a reinstall would).
+    let mut c = Client::connect(&w.p("run/manifold/manifold.sock")).unwrap();
+    c.hello("test", "test").unwrap();
+    let _ = c.shutdown();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while alive(shown) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !alive(shown),
+        "a run that shows output must not outlive the daemon"
+    );
+    assert!(alive(plain), "a plain run must survive the daemon");
+    unsafe { libc::kill(-(plain as i32), libc::SIGTERM) };
+}

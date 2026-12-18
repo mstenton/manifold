@@ -5,9 +5,10 @@
 //! keeps every running invocation and the most recent ended ones. Nothing
 //! here is written to disk.
 
+use crate::capture::Capture;
 use manifold_domains::commands::state;
 use std::process::ExitStatus;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How many ended invocations are remembered (running ones are always kept).
@@ -27,6 +28,10 @@ pub struct Run {
     pub exit_code: Option<i32>,
     pub started: u64,
     pub ended: Option<u64>,
+    /// Whether its output was captured (only `show` runs).
+    pub captured: bool,
+    /// A stop was asked for: the end counts as `stopped`.
+    stopping: bool,
 }
 
 pub struct Store {
@@ -39,6 +44,7 @@ pub struct Store {
 struct Inner {
     next: u64,
     runs: Vec<Run>,
+    captures: Vec<(String, Arc<Capture>)>,
 }
 
 impl Inner {
@@ -47,7 +53,8 @@ impl Inner {
         let ended = self.runs.iter().filter(|r| r.ended.is_some()).count();
         for _ in KEEP_ENDED..ended {
             if let Some(at) = self.runs.iter().position(|r| r.ended.is_some()) {
-                self.runs.remove(at);
+                let gone = self.runs.remove(at);
+                self.captures.retain(|(id, _)| *id != gone.id);
             }
         }
     }
@@ -78,7 +85,7 @@ impl Store {
     }
 
     /// Record a run that has just started; returns its id.
-    pub fn start(&self, line: &str, via: &str, pid: u32) -> String {
+    pub fn start(&self, line: &str, via: &str, pid: u32, capture: Option<Arc<Capture>>) -> String {
         let mut inner = self.lock();
         inner.next += 1;
         let n = inner.next;
@@ -93,7 +100,12 @@ impl Store {
             exit_code: None,
             started: now(),
             ended: None,
+            captured: capture.is_some(),
+            stopping: false,
         });
+        if let Some(capture) = capture {
+            inner.captures.push((id.clone(), capture));
+        }
         inner.forget_old();
         id
     }
@@ -105,7 +117,9 @@ impl Store {
             run.exit_code = status.code();
             run.ended = Some(now());
             if run.state == state::RUNNING {
-                run.state = if status.success() {
+                run.state = if run.stopping {
+                    state::STOPPED
+                } else if status.success() {
                     state::EXITED
                 } else {
                     state::FAILED
@@ -113,6 +127,50 @@ impl Store {
             }
         }
         inner.forget_old();
+    }
+
+    /// Ask for a stop: the run is marked so that its end counts as `stopped`,
+    /// and its process group id (its pid, it leads its own session) is
+    /// returned. An error says why it cannot be stopped.
+    pub fn request_stop(&self, id: &str) -> Result<u32, String> {
+        let mut inner = self.lock();
+        let run = inner
+            .runs
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or("no such run")?;
+        if run.ended.is_some() {
+            return Err(format!("that run already ended ({})", run.state));
+        }
+        run.stopping = true;
+        Ok(run.pid)
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.lock()
+            .runs
+            .iter()
+            .any(|r| r.id == id && r.ended.is_none())
+    }
+
+    pub fn capture(&self, id: &str) -> Option<Arc<Capture>> {
+        self.lock()
+            .captures
+            .iter()
+            .find(|(c, _)| c == id)
+            .map(|(_, c)| Arc::clone(c))
+    }
+
+    /// The runs that hold a pipe to the daemon (running, captured): they
+    /// cannot outlive it, so the daemon stops them when it exits.
+    pub fn running_captured(&self) -> Vec<String> {
+        let inner = self.lock();
+        inner
+            .runs
+            .iter()
+            .filter(|r| r.ended.is_none() && r.captured)
+            .map(|r| r.id.clone())
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Run> {
@@ -141,9 +199,9 @@ mod tests {
     #[test]
     fn only_the_most_recent_ended_runs_are_kept_and_running_ones_always() {
         let store = Store::new();
-        let first = store.start("sleep", "run", 1);
+        let first = store.start("sleep", "run", 1, None);
         for n in 0..(KEEP_ENDED + 20) {
-            let id = store.start(&format!("c{n}"), "run", 2);
+            let id = store.start(&format!("c{n}"), "run", 2, None);
             store.finish(&id, ExitStatus::from_raw(0));
         }
         let (running, ended) = store.counts();
@@ -168,9 +226,9 @@ mod tests {
     #[test]
     fn exit_status_decides_exited_or_failed_and_keeps_the_code() {
         let store = Store::new();
-        let ok = store.start("a", "run", 1);
-        let bad = store.start("b", "run", 1);
-        let killed = store.start("c", "run", 1);
+        let ok = store.start("a", "run", 1, None);
+        let bad = store.start("b", "run", 1, None);
+        let killed = store.start("c", "run", 1, None);
         store.finish(&ok, ExitStatus::from_raw(0));
         store.finish(&bad, ExitStatus::from_raw(3 << 8));
         store.finish(&killed, ExitStatus::from_raw(9)); // by signal 9

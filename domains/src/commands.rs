@@ -12,8 +12,14 @@
 //! - `prompt`: the place a prefix points at (`commands:prompt`); a query scoped
 //!   to it means "the text is a command line".
 //!
-//! Actions on a command: `run` (fire and forget, the default) and `terminal`
-//! (run it in a terminal). Who carries them out is not this crate's business.
+//! - `output-line`: a row of an invocation's output page (and its status row).
+//!   Ids are `<invocation id>#status` and `<invocation id>#<n>`.
+//!
+//! Actions on a command: `run` (fire and forget, the default), `show` (run it
+//! and show its output when it ends) and `terminal` (run it in a terminal).
+//! On an invocation: `show` (its output page, the default), `stop` (while it
+//! runs) and `rerun` (once it has ended). Who carries them out is not this
+//! crate's business.
 //!
 //! *What an action runs.*
 //!
@@ -33,6 +39,7 @@ pub const DOMAIN: &str = "commands";
 pub const TYPE_COMMAND: &str = "command";
 pub const TYPE_INVOCATION: &str = "invocation";
 pub const TYPE_PROMPT: &str = "prompt";
+pub const TYPE_OUTPUT_LINE: &str = "output-line";
 
 /// The item a prefix is scoped to.
 pub const PROMPT_ID: &str = "commands:prompt";
@@ -42,6 +49,9 @@ pub const PREFIX_DEFAULT: &str = ">";
 
 pub const ACTION_RUN: &str = "run";
 pub const ACTION_TERMINAL: &str = "terminal";
+pub const ACTION_SHOW: &str = "show";
+pub const ACTION_STOP: &str = "stop";
+pub const ACTION_RERUN: &str = "rerun";
 
 /// A command line longer than this (bytes) is refused.
 pub const MAX_LINE: usize = 4096;
@@ -95,7 +105,17 @@ pub fn command_line(item: &Item) -> Option<&str> {
         .filter(|l| !l.trim().is_empty() && l.len() <= MAX_LINE)
 }
 
-/// Offers `run` (the default) and `terminal` on command items.
+/// The state of an invocation item, if it is one.
+pub fn state_of(item: &Item) -> Option<&str> {
+    if item.domain != DOMAIN || item.kind != TYPE_INVOCATION {
+        return None;
+    }
+    item.properties.get(prop::STATE).and_then(Value::as_str)
+}
+
+/// Offers `run` (the default), `show` and `terminal` on command items, and
+/// `show` (the default), `stop` and `rerun` on invocations (`stop` while one
+/// runs, `rerun` once it has ended).
 pub struct CommandsAdapter;
 
 impl Adapter for CommandsAdapter {
@@ -104,13 +124,24 @@ impl Adapter for CommandsAdapter {
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
-        if command_line(item).is_none() {
-            return Vec::new();
+        if command_line(item).is_some() {
+            return vec![
+                Action::new(ACTION_RUN, "Run").as_default(),
+                Action::new(ACTION_SHOW, "Run and show output"),
+                Action::new(ACTION_TERMINAL, "Run in a terminal"),
+            ];
         }
-        vec![
-            Action::new(ACTION_RUN, "Run").as_default(),
-            Action::new(ACTION_TERMINAL, "Run in a terminal"),
-        ]
+        match state_of(item) {
+            Some(state::RUNNING) => vec![
+                Action::new(ACTION_SHOW, "Show output").as_default(),
+                Action::new(ACTION_STOP, "Stop"),
+            ],
+            Some(_) => vec![
+                Action::new(ACTION_SHOW, "Show output").as_default(),
+                Action::new(ACTION_RERUN, "Run again"),
+            ],
+            None => Vec::new(),
+        }
     }
 }
 
@@ -147,7 +178,37 @@ mod tests {
             .into_iter()
             .map(|a| (a.id, a.default))
             .collect();
-        assert_eq!(ids, [("run".into(), true), ("terminal".into(), false)]);
+        assert_eq!(
+            ids,
+            [
+                ("run".into(), true),
+                ("show".into(), false),
+                ("terminal".into(), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_invocation_offers_stop_while_it_runs_and_rerun_after() {
+        let ids = |s: &str| {
+            let mut item = Item::new("run:1", DOMAIN, TYPE_INVOCATION, "x");
+            item.properties.insert(prop::STATE.into(), json!(s));
+            item.properties.insert(prop::COMMAND.into(), json!("x"));
+            CommandsAdapter
+                .actions(&item)
+                .into_iter()
+                .map(|a| (a.id, a.default))
+                .collect::<Vec<_>>()
+        };
+        let show = ("show".to_string(), true);
+        assert_eq!(ids("running"), [show.clone(), ("stop".into(), false)]);
+        for ended in ["exited", "failed", "stopped"] {
+            assert_eq!(
+                ids(ended),
+                [show.clone(), ("rerun".into(), false)],
+                "{ended}"
+            );
+        }
     }
 
     #[test]

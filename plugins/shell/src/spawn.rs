@@ -2,10 +2,12 @@
 //! the daemon never kills it, and a process group exists to stop later), no
 //! stdin, output discarded.
 
+use crate::capture::Capture;
 use manifold_core::Context;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 /// Find `program` the way a shell would: a name with a `/` is used as it is,
 /// anything else is looked up in the `:`-separated `path`.
@@ -37,6 +39,37 @@ pub fn path_for(context: &Context) -> String {
 /// Start `argv` detached. It runs in the client's environment and directory
 /// when the context has them, else the daemon's environment and `$HOME`.
 pub fn detached(argv: &[String], context: &Context) -> Result<Child, String> {
+    let (command, program) = prepared(argv, context)?;
+    start(command, &program)
+}
+
+/// Like [`detached`], but stdout and stderr go to one pipe, drained into a
+/// [`Capture`] by a thread (so the command never blocks on a full pipe).
+pub fn capturing(argv: &[String], context: &Context) -> Result<(Child, Arc<Capture>), String> {
+    let (mut command, program) = prepared(argv, context)?;
+    let (reader, writer) = std::io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
+    let writer2 = writer
+        .try_clone()
+        .map_err(|e| format!("cannot make a pipe: {e}"))?;
+    command.stdout(writer).stderr(writer2);
+    let child = start(command, &program)?;
+    // `command` is gone: the parent holds no write end, so the pipe closes
+    // when the process and everything it started have closed theirs.
+    let capture = Arc::new(Capture::default());
+    let drain = Arc::clone(&capture);
+    std::thread::spawn(move || drain.drain(reader));
+    Ok((child, capture))
+}
+
+fn start(mut command: Command, program: &str) -> Result<Child, String> {
+    let child = command
+        .spawn()
+        .map_err(|e| format!("cannot start {program}: {e}"));
+    drop(command); // closes the parent's copies of any pipe ends
+    child
+}
+
+fn prepared(argv: &[String], context: &Context) -> Result<(Command, String), String> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
     let resolved = which(program, &path_for(context))
         .ok_or_else(|| format!("command not found: {program}"))?;
@@ -69,7 +102,5 @@ pub fn detached(argv: &[String], context: &Context) -> Result<Child, String> {
             Ok(())
         });
     }
-    command
-        .spawn()
-        .map_err(|e| format!("cannot start {program}: {e}"))
+    Ok((command, program.clone()))
 }

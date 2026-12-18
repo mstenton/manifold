@@ -15,6 +15,7 @@ fn engine(terminal: Option<TerminalWrap>) -> Engine {
         Settings {
             terminal,
             shell: None,
+            store: None,
         },
     )
     .unwrap()
@@ -95,7 +96,7 @@ fn a_prefixed_query_offers_the_typed_command_first_with_run_as_the_default() {
         .map(|a| (a.id.as_str(), a.default))
         .collect();
     // No terminal here, so only run is offered (the quiet removal).
-    assert_eq!(actions, [("run", true)]);
+    assert_eq!(actions, [("run", true), ("show", false)]);
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn the_terminal_action_is_offered_only_with_a_terminal_and_runs_in_it() {
         items.extend(b)
     });
     let actions: Vec<_> = items[0].actions.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(actions, ["run", "terminal"]);
+    assert_eq!(actions, ["run", "show", "terminal"]);
     e.act(&items[0].id, Some("terminal"), &Context::default())
         .unwrap();
     wait_for("the terminal to run it", || read(&mark) == "inside\n");

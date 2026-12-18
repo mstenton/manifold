@@ -8,13 +8,16 @@
 //! It depends on the core and on the domain definitions, never on another
 //! plugin; the binary decides to register it and hands it a terminal.
 
+mod capture;
 mod integrator;
 mod provider;
 mod spawn;
+mod stop;
 mod store;
 
 pub use integrator::{Shell, TerminalWrap};
 pub use provider::Commands;
+pub use stop::{GRACE as STOP_GRACE, stop_captured};
 pub use store::Store;
 
 use manifold_core::Registry;
@@ -28,12 +31,15 @@ pub struct Settings {
     pub terminal: Option<TerminalWrap>,
     /// The shell and its "run this line" flag. Default: `sh -c`.
     pub shell: Option<Vec<String>>,
+    /// The record of runs. The daemon passes the same one on every reload, so
+    /// a reload does not lose track of what is running; `None` makes a new one.
+    pub store: Option<Arc<Store>>,
 }
 
 /// Add this plugin's provider (which also registers the `>` prefix) and
 /// integrator to `registry`.
 pub fn register(registry: Registry, settings: Settings) -> Result<Registry, String> {
-    let store = Arc::new(Store::new());
+    let store = settings.store.unwrap_or_default();
     let shell = settings
         .shell
         .unwrap_or_else(|| vec!["sh".to_string(), "-c".to_string()]);
