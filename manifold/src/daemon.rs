@@ -73,8 +73,8 @@ fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String
     }
     files.extra_ignore = settings.ignore.clone();
     let registry = filesystem::register(registry, files)?;
-    // The script's rules come after the built-in adapters, so a rule with a
-    // built-in action's id replaces it and any other rule adds to the end.
+    // The script's rules are listed after the built-in actions. Nothing else
+    // depends on this order: replacing and defaults are declared.
     let registry = registry
         .adapter(Arc::new(AppsAdapter))
         .adapter(Arc::new(FilesAdapter));

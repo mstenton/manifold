@@ -47,7 +47,7 @@ enum Command {
         #[arg(required = true)]
         query: Vec<String>,
     },
-    /// Carry out an action on an item. Without an action, the first one offered.
+    /// Carry out an action on an item. Without an action, the item's default one.
     Act {
         /// An item id from `list` or `search`, for example firefox.desktop.
         item: String,

@@ -58,6 +58,20 @@ pub struct Action {
     pub label: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Param>,
+    /// This is the item's default action: what `act` does when no action is
+    /// named. Declared by whoever offers the action, never inferred from
+    /// position. An item may have at most one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+    /// The id of another action this one replaces: that action is dropped
+    /// and this one takes its place (and its default status). Without this,
+    /// two adapters offering the same id is an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A parameter value: text, or a list of text. Nothing else, on purpose; a
@@ -75,7 +89,21 @@ impl Action {
             id: id.into(),
             label: label.into(),
             params: BTreeMap::new(),
+            default: false,
+            replaces: None,
         }
+    }
+
+    /// Mark this as the item's default action.
+    pub fn as_default(mut self) -> Self {
+        self.default = true;
+        self
+    }
+
+    /// Declare that this action replaces the one with id `id`.
+    pub fn replacing(mut self, id: impl Into<String>) -> Self {
+        self.replaces = Some(id.into());
+        self
     }
 
     /// This action with one more parameter.

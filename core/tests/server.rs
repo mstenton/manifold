@@ -80,7 +80,7 @@ impl Adapter for Greets {
     fn actions(&self, item: &Item) -> Vec<Action> {
         // Offered by type, not by provider.
         if item.kind == "thing" {
-            vec![Action::new("greet", "Greet")]
+            vec![Action::new("greet", "Greet").as_default()]
         } else {
             vec![]
         }
@@ -257,7 +257,10 @@ fn actions_need_an_adapter_and_an_integrator_that_can_run_them() {
     );
     let mut c = client(&socket);
     let r = c.query("hello").unwrap();
-    assert_eq!(r.items[0].actions, vec![Action::new("greet", "Greet")]);
+    assert_eq!(
+        r.items[0].actions,
+        vec![Action::new("greet", "Greet").as_default()]
+    );
     c.act("hello", None).unwrap().unwrap();
     c.act("hello", Some("greet")).unwrap().unwrap();
     assert_eq!(working.log.lock().unwrap().len(), 2);
@@ -425,7 +428,7 @@ impl Adapter for Entering {
 
     fn actions(&self, item: &Item) -> Vec<Action> {
         if item.kind == "folder" {
-            vec![Action::new("enter", "Enter")]
+            vec![Action::new("enter", "Enter").as_default()]
         } else {
             vec![]
         }
@@ -467,7 +470,10 @@ fn a_scoped_query_lists_inside_an_item_and_reports_its_parent() {
     assert_eq!(top.parent, None, "root has no parent");
     // Only folders can be entered.
     assert!(top.items[0].actions.is_empty());
-    assert_eq!(top.items[1].actions, vec![Action::new("enter", "Enter")]);
+    assert_eq!(
+        top.items[1].actions,
+        vec![Action::new("enter", "Enter").as_default()]
+    );
 
     let inner = c.query_with(None, Some("root/sub"), "").unwrap();
     assert_eq!(labels(&inner.items), ["g"]);

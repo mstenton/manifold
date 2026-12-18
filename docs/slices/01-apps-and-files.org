@@ -6,7 +6,7 @@ A journal, not rules. A later slice may overturn anything here; if it does,
 it says so. This slice is release 0.1.0: a launcher for apps and files,
 searched and opened from rofi through rofi-blocks, with Lua for config.
 
-Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua). The rest of this document is added as each
+Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua, with the follow-up below). Milestone 5 is planned, not built. The rest of this document is added as each
 milestone finishes.
 
 * Goal
@@ -408,15 +408,15 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] ("Lua configuration") for the surf
 - Core: =Action.params= (=Param= is text or a list of text, nothing else);
   =Provider::claimed_ids= and a fallible =Registry::provider= (the id rule,
   below); =Engine::resolve= (ambiguity is an error); =server::serve_with=,
-  =Reload= and the =reload= request; a =reload= check in =doctor=; in-place
-  replacement of an action by a later adapter.
+  =Reload= and the =reload= request; a =reload= check in =doctor=; declared
+  defaults (=Action.default=) and =Action.replaces=.
 - Binary: =daemon.rs= reads the config and builds everything in =assemble=;
   =manifold reload=.
-- Tests: 133 in total (90 before), stable across three runs. New: 22 in the
-  Lua crate (sandbox, limits, every mistake message, placeholders), 10 in core
-  (the id rule both ways, reload swap, failed and clashing reloads,
-  start-up problem, in-place action replacement, params on the wire), 3 in
-  domains (commands) and 8 through the real binary (=manifold/tests/lua.rs=).
+- Tests: 145 in total (90 before), stable across three runs. New: 24 in the
+  Lua crate (sandbox, limits, mistake messages, placeholders, =terminal=,
+  =default=/=replaces=), 10 in core for ids and reload, 9 in core for actions
+  (order independence, clashes, replacement, defaults), 3 in domains
+  (commands) and 10 through the real binary (=manifold/tests/lua.rs=).
 
 ** Decisions and why
 - *Two providers may never know the same id (Marcus's addition; this
@@ -446,13 +446,23 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] ("Lua configuration") for the surf
 - *No terminal flag on a rule.* The approved plan said params are text or
   lists of text. A boolean would have been a third kind, for something the
   script can already say (=run = {"kitty", "nvim", "{path}"}=).
-- *A rule with a built-in id replaces it in place; any other goes last.* The
-  first adapter used to win on a duplicate id, which would have meant either
-  the built-in =open= always beating the user's or the user's rule becoming
-  every item's default. Now a later adapter replaces an earlier action of the
-  same id where it stands (=Engine::decorate=), and the binary registers the
-  script's rules last. Found by a test: with the rules first, an =edit= rule
-  was the default action for every file.
+- *Replacing and defaults are declared, not positional (Marcus, follow-up;
+  this overturns my first version).* My first version let a later adapter's
+  action silently replace an earlier one of the same id, and made the first
+  action the default. That made behaviour depend on registration order: with
+  the script's rules registered first, an =edit= rule became every file's
+  default (found by a test). Now: the adapter marks the default; two adapters
+  offering one id is an error naming both unless the later declares
+  =replaces=; two defaults is an error; replacing takes the replaced action's
+  place and default status; =doctor= lists every Lua replacement. Tests run
+  each case with the adapters in both orders (=core/tests/actions.rs=).
+  Cost: an error leaves that item with *no actions* (safer than guessing), and
+  an item with no marked default needs the action named.
+- *={terminal}= in =run= (Marcus, follow-up).* Filled from the =terminal=
+  setting only, not auto-detection, and split into words when it is a whole
+  word. If no terminal is set the rule isn't offered (the same "no value, no
+  action" rule as other placeholders). The name is reserved: an item's own
+  =terminal= property (apps have one) is not what it means.
 - *The script gets a cut-down Lua.* No =io=, =package=, =debug=, =load=,
   =dofile=; =os= keeps =getenv=, =date=, =time=, =clock=. A hook stops it
   after 2 s (a =while true= must not hang the daemon or a reload) and a memory
@@ -481,7 +491,7 @@ See [[file:../../OVERVIEW.org][OVERVIEW.org]] ("Lua configuration") for the surf
 
 ** What we learned
 - Registering the script's adapter first (so it could override) made its =edit=
-  action the default for files. The in-place replacement rule came from that.
+  action the default for files. That is what the declared-default rule fixes.
 - mlua error text carries its own stack traceback; =clean= keeps the reason
   and the lines from =init.lua=.
 - mlua's =serialize= feature turns a Lua table into a typed Rust struct (or
@@ -550,6 +560,75 @@ through the binary.
 - Listing inside a declared folder by its script id.
 - A desktop entry installed later clashing with a script id is only noticed
   when acted on.
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 5: the rofi-blocks frontend (PLAN, not built; waiting for a yes)
+Plans live here, in the slice doc, from now on (Marcus). This one adds a
+contract (a CLI subcommand and a script others will bind keys to), so it waits.
+
+** What I'll build
+- =manifold rofi=: a long-running *client* that rofi's =blocks= mode starts and
+  talks to over stdin/stdout. It translates between rofi-blocks' JSON and the
+  daemon's socket, and nothing else; no logic about apps or files.
+- =scripts/manifold-rofi=: runs
+  =rofi -modi blocks -show blocks -blocks-wrap 'manifold rofi'= with the flags
+  that keep rofi's "does not have a type set" notice out of the way. This is
+  the thing a key binding runs. README gets a Hyprland example line; I won't
+  edit your Hyprland config.
+- What rofi-blocks speaks (from the library's own strings, to be confirmed by
+  running it): we write one JSON object per page, ={"message", "overlay",
+  "prompt", "input action", "event format", "lines": [{"text", "markup",
+  "icon", "data", "urgent", "highlight", "nonselectable"}]}=. It writes back
+  events named =input change=, =select entry=, =active entry=, =custom key=,
+  shaped by the =event format= template we give it.
+
+** How it behaves
+1. Start: connect (starting the daemon as every client does), show the default
+   list: =list= of everything with empty text (most used first).
+2. =input change=: send =query= with the next =gen=. A newer one cancels the
+   older, as the protocol already does. Each streamed batch re-sends the whole
+   page, so the first results show before a slow search ends. Results with an
+   old =gen= are dropped. A =partial= result adds a one-line =message= ("still
+   indexing files").
+3. Rows: =text= is the label (markup escaped), with =detail= dimmed after it;
+   =data= is the item id; apps first, then files, as =manifold search= does
+   today. *Decision for you:* the core doesn't yet rank across domains (scores
+   aren't on the wire). I'll keep apps-then-files and not change the wire.
+4. =select entry= (Enter): =act= with no action named, which now means the
+   item's declared default. =Done=: exit rofi. =Browse=: scoped query on the
+   path, =prompt= becomes the folder, a first row "..", built from the
+   =parent= the daemon already sends, goes back.
+5. =custom key= (=kb-custom-1=, Alt+Enter by default): show *that item's
+   actions* as the page (they're already on the item); selecting one runs it.
+   Escape goes back to the list, then closes.
+6. Errors (daemon gone, action failed) show as =message= on the page, not as a
+   crash; a lost daemon connection is retried once, which restarts it.
+
+** What I'll leave out
+Icons (the items' =icon= is unused until there is a lookup), previews,
+multi-select, a key map in Lua, cross-domain ranking, the =manifold-rofi=
+install step beyond the README, and any edit to your Hyprland or rofi config.
+
+** How we'll know it works
+- Unit tests on the translation, no rofi needed: event in, daemon request out;
+  batches in, page out; stale generation dropped; escaping of =<=, =&= and
+  quotes in labels; browse and back; the actions page.
+- An end-to-end test: the real =manifold rofi= with piped stdin/stdout against
+  a private daemon, home and config, feeding it events as rofi would.
+- A real rofi run on Hyprland as in milestone 0, to see it render and respond
+  to typing. I'll drive it by typing only, never activate an entry on your
+  real data (the standing rule), and report counts only.
+- Not tested: real key bindings, since installing is yours to approve:
+  =cargo install --path manifold= first checks that =manifold= doesn't
+  collide with v2's =manifold-*= binaries in =~/.cargo/bin=.
+
+** Questions for you
+1. Apps-then-files ordering for now, cross-domain ranking later: OK?
+2. Alt+Enter (=kb-custom-1=) for the actions page: OK, or another key?
+3. May I run =cargo install --path manifold= (after the name check), so the
+   script has a binary to run?
 
 ** Proposed changes to FOUNDATION.org
 None.

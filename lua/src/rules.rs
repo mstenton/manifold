@@ -2,6 +2,7 @@
 //! run this command". A rule is data; [`LuaActions`] is the adapter that
 //! applies the rules.
 
+use manifold_core::protocol::Check;
 use manifold_core::{Action, Adapter, Item, Param};
 use manifold_domains::commands::PARAM_ARGV;
 use serde_json::Value;
@@ -19,6 +20,11 @@ pub struct Rule {
     /// The command: program first, each word possibly containing
     /// `{placeholders}` (see `fill`).
     pub run: Vec<String>,
+    /// Make this the item's default action (an error if the item already
+    /// has another default, unless this replaces it).
+    pub default: bool,
+    /// The id of an action this one replaces, and takes the place of.
+    pub replaces: Option<String>,
 }
 
 impl Rule {
@@ -81,10 +87,12 @@ fn walk(word: &str, name: &mut dyn FnMut(&str)) -> Result<String, String> {
     Ok(out)
 }
 
-/// The text a placeholder stands for on this item: `id`, `label`, `detail`,
-/// or a property holding a string, number or true/false.
-fn value_of(item: &Item, name: &str) -> Option<String> {
+/// The text a placeholder stands for on this item: `terminal` (the terminal
+/// setting, whatever the item), `id`, `label`, `detail`, or a property
+/// holding a string, number or true/false.
+fn value_of(item: &Item, terminal: Option<&str>, name: &str) -> Option<String> {
     match name {
+        "terminal" => return terminal.map(String::from),
         "id" => return Some(item.id.clone()),
         "label" => return Some(item.label.clone()),
         "detail" => return item.detail.clone(),
@@ -101,9 +109,12 @@ fn value_of(item: &Item, name: &str) -> Option<String> {
 /// Fill a template's placeholders from `item`. `None` when one has no value
 /// there, so a rule needing `{path}` is simply not offered on an item
 /// without one.
-fn fill(word: &str, item: &Item) -> Option<String> {
+fn fill(word: &str, item: &Item, terminal: Option<&str>) -> Option<String> {
     let mut missing = false;
-    let marked = walk(word, &mut |n| missing |= value_of(item, n).is_none()).ok()?;
+    let marked = walk(word, &mut |n| {
+        missing |= value_of(item, terminal, n).is_none()
+    })
+    .ok()?;
     if missing {
         return None;
     }
@@ -113,7 +124,7 @@ fn fill(word: &str, item: &Item) -> Option<String> {
     while let Some(text) = parts.next() {
         out.push_str(text);
         if let Some(name) = parts.next() {
-            out.push_str(&value_of(item, name)?);
+            out.push_str(&value_of(item, terminal, name)?);
         }
     }
     Some(out)
@@ -124,11 +135,28 @@ fn fill(word: &str, item: &Item) -> Option<String> {
 /// action's `argv` parameter; nothing here runs it.
 pub struct LuaActions {
     rules: Vec<Rule>,
+    terminal: Option<String>,
 }
 
 impl LuaActions {
-    pub fn new(rules: Vec<Rule>) -> Self {
-        LuaActions { rules }
+    /// `terminal` is the terminal setting, what `{terminal}` stands for.
+    pub fn new(rules: Vec<Rule>, terminal: Option<String>) -> Self {
+        LuaActions { rules, terminal }
+    }
+
+    /// The command for one rule on one item.
+    fn argv(&self, rule: &Rule, item: &Item) -> Option<Vec<String>> {
+        let terminal = self.terminal.as_deref();
+        let mut argv = Vec::new();
+        for word in &rule.run {
+            if word == "{terminal}" {
+                // A setting like "kitty --single-instance" is several words.
+                argv.extend(terminal?.split_whitespace().map(String::from));
+            } else {
+                argv.push(fill(word, item, terminal)?);
+            }
+        }
+        (!argv.is_empty()).then_some(argv)
     }
 }
 
@@ -142,8 +170,39 @@ impl Adapter for LuaActions {
             .iter()
             .filter(|r| r.matches(item))
             .filter_map(|r| {
-                let argv: Option<Vec<String>> = r.run.iter().map(|w| fill(w, item)).collect();
-                Some(Action::new(&r.id, &r.label).with_param(PARAM_ARGV, Param::List(argv?)))
+                let mut action = Action::new(&r.id, &r.label)
+                    .with_param(PARAM_ARGV, Param::List(self.argv(r, item)?));
+                action.default = r.default;
+                action.replaces = r.replaces.clone();
+                Some(action)
+            })
+            .collect()
+    }
+
+    /// Every rule that replaces a built-in action is listed, so a changed
+    /// `open` is never a surprise.
+    fn diagnose(&self) -> Vec<Check> {
+        self.rules
+            .iter()
+            .filter_map(|r| {
+                let target = r.replaces.as_ref()?;
+                Some(Check::ok(
+                    "action replaced",
+                    format!(
+                        "rule '{}' replaces '{target}' on {}{} items{}",
+                        r.id,
+                        r.domain,
+                        r.kind
+                            .as_ref()
+                            .map(|k| format!(" ({k})"))
+                            .unwrap_or_default(),
+                        if r.default {
+                            " and is their default"
+                        } else {
+                            ""
+                        }
+                    ),
+                ))
             })
             .collect()
     }
@@ -162,6 +221,8 @@ mod tests {
             kind: Some("file".into()),
             has: vec!["path".into()],
             run: run.iter().map(|s| s.to_string()).collect(),
+            default: false,
+            replaces: None,
         }
     }
 
@@ -178,7 +239,7 @@ mod tests {
 
     #[test]
     fn placeholders_become_one_word_each_even_with_spaces() {
-        let adapter = LuaActions::new(vec![rule(&["nvim", "{path}", "--tag={label}"])]);
+        let adapter = LuaActions::new(vec![rule(&["nvim", "{path}", "--tag={label}"])], None);
         let actions = adapter.actions(&file("/a b/c.txt"));
         assert_eq!(
             argv(&actions),
@@ -188,7 +249,7 @@ mod tests {
 
     #[test]
     fn numbers_and_braces_work() {
-        let adapter = LuaActions::new(vec![rule(&["x", "{size}", "{{literal}}"])]);
+        let adapter = LuaActions::new(vec![rule(&["x", "{size}", "{{literal}}"])], None);
         assert_eq!(
             argv(&adapter.actions(&file("/p"))),
             ["x", "12", "{literal}"]
@@ -197,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_rule_applies_only_to_what_it_says() {
-        let adapter = LuaActions::new(vec![rule(&["nvim", "{path}"])]);
+        let adapter = LuaActions::new(vec![rule(&["nvim", "{path}"])], None);
         let mut folder = file("/p");
         folder.kind = "folder".into();
         assert!(adapter.actions(&folder).is_empty(), "wrong type");
@@ -210,10 +271,58 @@ mod tests {
     }
 
     #[test]
+    fn terminal_is_the_setting_split_into_words_and_never_an_item_property() {
+        let rule = rule(&["{terminal}", "nvim", "{path}"]);
+        let mut item = file("/p");
+        item.properties.insert("terminal".into(), json!(true));
+        let with = LuaActions::new(vec![rule.clone()], Some("kitty --single-instance".into()));
+        assert_eq!(
+            argv(&with.actions(&item)),
+            ["kitty", "--single-instance", "nvim", "/p"]
+        );
+        // Inside a longer word it is the setting as written.
+        let inside = LuaActions::new(
+            vec![self::rule(&["sh", "-c", "{terminal} {path}"])],
+            Some("foot".into()),
+        );
+        assert_eq!(argv(&inside.actions(&item)), ["sh", "-c", "foot /p"]);
+        // No terminal setting: the rule is not offered.
+        let without = LuaActions::new(vec![rule], None);
+        assert!(without.actions(&item).is_empty());
+    }
+
+    #[test]
+    fn default_and_replaces_travel_with_the_action_and_doctor_lists_replacements() {
+        let mut r = rule(&["nvim", "{path}"]);
+        r.id = "open-in-editor".into();
+        r.default = true;
+        r.replaces = Some("open".into());
+        let adapter = LuaActions::new(vec![r], None);
+        let actions = adapter.actions(&file("/p"));
+        assert!(actions[0].default);
+        assert_eq!(actions[0].replaces.as_deref(), Some("open"));
+        let checks = adapter.diagnose();
+        assert_eq!(checks.len(), 1);
+        assert!(
+            checks[0]
+                .detail
+                .contains("'open-in-editor' replaces 'open'"),
+            "{}",
+            checks[0].detail
+        );
+        // A rule that replaces nothing is not listed.
+        assert!(
+            LuaActions::new(vec![rule(&["x"])], None)
+                .diagnose()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn a_placeholder_with_no_value_means_no_action() {
         let mut r = rule(&["open-in", "{project}"]);
         r.has.clear();
-        let adapter = LuaActions::new(vec![r]);
+        let adapter = LuaActions::new(vec![r], None);
         assert!(adapter.actions(&file("/p")).is_empty());
     }
 

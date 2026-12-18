@@ -230,20 +230,37 @@ fn an_action_rule_runs_its_command_on_matching_items_only() {
 }
 
 #[test]
-fn a_rule_with_a_built_in_id_replaces_the_built_in_action() {
+fn a_rule_with_a_built_in_id_is_an_error_unless_it_says_it_replaces_it() {
     let w = World::new();
+    let report = w.p("home/Documents/report.txt");
+    // Without `replaces` the clash is named, nothing runs, and doctor says so.
     w.init(
         r#"manifold.action{ id = "open", label = "Open in editor",
              applies_to = { domain = "files", type = "file" }, run = { "editor", "{path}" } }"#,
     );
-    let report = w.p("home/Documents/report.txt");
+    let err = w.failed(&["act", report.to_str().unwrap()]);
+    assert!(
+        err.contains("'open'") && err.contains("'files'") && err.contains("'lua actions'"),
+        "{err}"
+    );
+    assert!(!w.p("ran-editor").exists() && !w.p("ran-xdg-open").exists());
+    assert!(w.doctor().contains("'lua actions'"));
+
+    // With it, the rule takes open's place and open's default status.
+    w.init(
+        r#"manifold.action{ id = "open-editor", label = "Open in editor", replaces = "open",
+             applies_to = { domain = "files", type = "file" }, run = { "editor", "{path}" } }"#,
+    );
+    w.ok(&["reload"]);
     w.ok(&["act", report.to_str().unwrap()]);
     assert_eq!(w.ran("editor"), format!("{}\n", report.display()));
     assert!(
         !w.p("ran-xdg-open").exists(),
         "the built-in open did not run"
     );
-    // Folders keep the built-in one.
+    // doctor lists the replacement; folders keep the built-in open.
+    let doctor = w.doctor();
+    assert!(doctor.contains("'open-editor' replaces 'open'"), "{doctor}");
     let list = w.json(&["list", "files", "--json"]);
     let docs = list["items"]
         .as_array()
@@ -252,6 +269,66 @@ fn a_rule_with_a_built_in_id_replaces_the_built_in_action() {
         .find(|i| i["label"] == "Documents")
         .unwrap();
     assert_eq!(action_ids(docs), ["enter", "open"]);
+}
+
+#[test]
+fn a_rule_is_the_default_only_when_it_says_so_and_two_defaults_are_an_error() {
+    let w = World::new();
+    let report = w.p("home/Documents/report.txt");
+    // A plain rule never becomes the default, wherever it is listed.
+    w.init(
+        r#"manifold.action{ id = "edit", label = "Edit",
+             applies_to = { domain = "files", type = "file" }, run = { "editor", "{path}" } }"#,
+    );
+    w.ok(&["act", report.to_str().unwrap()]);
+    assert_eq!(w.ran("xdg-open"), format!("{}\n", report.display()));
+    assert!(!w.p("ran-editor").exists());
+
+    // One that says default = true, replacing the default, is fine...
+    w.init(
+        r#"manifold.action{ id = "edit", label = "Edit", default = true, replaces = "open",
+             applies_to = { domain = "files", type = "file" }, run = { "editor", "{path}" } }"#,
+    );
+    w.ok(&["reload"]);
+    w.ok(&["act", report.to_str().unwrap()]);
+    assert_eq!(w.ran("editor"), format!("{}\n", report.display()));
+
+    // ...but a second default beside the built-in one is refused, naming both.
+    w.init(
+        r#"manifold.action{ id = "edit", label = "Edit", default = true,
+             applies_to = { domain = "files", type = "file" }, run = { "editor", "{path}" } }"#,
+    );
+    w.ok(&["reload"]);
+    let err = w.failed(&["act", report.to_str().unwrap()]);
+    assert!(
+        err.contains("two default") && err.contains("'files'") && err.contains("'lua actions'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn terminal_in_a_run_command_is_the_terminal_setting() {
+    let w = World::new();
+    w.init(
+        r#"manifold.settings{ terminal = "editor --in-terminal" }
+           manifold.action{ id = "edit", label = "Edit",
+             applies_to = { domain = "files", type = "file" },
+             run = { "{terminal}", "nvim", "{path}" } }"#,
+    );
+    let report = w.p("home/Documents/report.txt");
+    w.ok(&["act", report.to_str().unwrap(), "edit"]);
+    assert_eq!(
+        w.ran("editor"),
+        format!("--in-terminal\nnvim\n{}\n", report.display())
+    );
+    // With no terminal setting the rule is not offered.
+    w.init(
+        r#"manifold.action{ id = "edit", label = "Edit",
+             applies_to = { domain = "files", type = "file" }, run = { "{terminal}", "nvim", "{path}" } }"#,
+    );
+    w.ok(&["reload"]);
+    let err = w.failed(&["act", report.to_str().unwrap(), "edit"]);
+    assert!(err.contains("no action 'edit'"), "{err}");
 }
 
 #[test]

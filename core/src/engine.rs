@@ -8,6 +8,8 @@ use crate::protocol::{Check, Component};
 
 pub struct Engine {
     registry: Registry,
+    /// Action conflicts met while answering queries, for `doctor`.
+    problems: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// How a query ended.
@@ -21,35 +23,110 @@ pub struct QueryOutcome {
 
 impl Engine {
     pub fn new(registry: Registry) -> Self {
-        Engine { registry }
+        Engine {
+            registry,
+            problems: Default::default(),
+        }
     }
 
     /// Fill in an item's actions: what adapters offer, minus anything no
-    /// integrator can carry out right now. Adapters are asked in
-    /// registration order, which is the order actions are listed in (the
-    /// first is the default). An action with the same id as an earlier
-    /// one *replaces* it, in its place, so a later adapter (the user's
-    /// configuration) can change what `open` does without changing where
-    /// `open` is in the list.
-    pub fn decorate(&self, item: &mut Item) {
-        let mut actions: Vec<Action> = Vec::new();
+    /// integrator can carry out right now.
+    ///
+    /// The result does not depend on the order adapters were registered in
+    /// (that order only sets how the actions are listed):
+    /// - an action may declare `replaces = <id>`: the action with that id is
+    ///   dropped and this one takes its place and its default status;
+    /// - otherwise two actions with the same id are an error naming both
+    ///   adapters, and so are two actions that both say they are the default,
+    ///   or two that replace the same one.
+    ///
+    /// On an error the item is left with no actions.
+    pub fn decorate(&self, item: &mut Item) -> Result<(), String> {
+        item.actions = Vec::new();
+        let mut offered: Vec<(&str, Action)> = Vec::new();
         for adapter in &self.registry.adapters {
             for action in adapter.actions(item) {
-                let runnable = self
+                if self
                     .registry
                     .integrators
                     .iter()
-                    .any(|i| i.can_run(item, &action));
-                if !runnable {
-                    continue;
-                }
-                match actions.iter_mut().find(|a| a.id == action.id) {
-                    Some(existing) => *existing = action,
-                    None => actions.push(action),
+                    .any(|i| i.can_run(item, &action))
+                {
+                    offered.push((adapter.name(), action));
                 }
             }
         }
-        item.actions = actions;
+        // Who replaces whom: `gone[j] = Some(i)` means i replaces j.
+        let mut gone: Vec<Option<usize>> = vec![None; offered.len()];
+        let mut has_targets = vec![false; offered.len()];
+        let mut inherits_default = vec![false; offered.len()];
+        for (i, (adapter, action)) in offered.iter().enumerate() {
+            let Some(target) = &action.replaces else {
+                continue;
+            };
+            for (j, (_, other)) in offered.iter().enumerate() {
+                if j == i || other.id != *target {
+                    continue;
+                }
+                if let Some(k) = gone[j].filter(|k| *k != i) {
+                    return Err(format!(
+                        "item {}: action '{target}' is replaced by both '{}' (adapter '{}') and '{}' (adapter '{adapter}')",
+                        item.id, offered[k].1.id, offered[k].0, action.id
+                    ));
+                }
+                gone[j] = Some(i);
+                has_targets[i] = true;
+                inherits_default[i] |= other.default;
+            }
+        }
+        let mut actions: Vec<(&str, Action)> = Vec::new();
+        let mut placed = vec![false; offered.len()];
+        for j in 0..offered.len() {
+            let at = match gone[j] {
+                Some(i) if !placed[i] => i,
+                Some(_) => continue,
+                None if has_targets[j] => continue, // placed where its target was
+                None => j,
+            };
+            placed[at] = true;
+            let (adapter, mut action) = (offered[at].0, offered[at].1.clone());
+            action.default |= inherits_default[at];
+            actions.push((adapter, action));
+        }
+        for (n, (adapter, action)) in actions.iter().enumerate() {
+            if let Some((first, _)) = actions[..n].iter().find(|(_, a)| a.id == action.id) {
+                return Err(format!(
+                    "item {}: action '{}' is offered by both adapter '{first}' and adapter '{adapter}'; the later one must declare that it replaces it, or use another id",
+                    item.id, action.id
+                ));
+            }
+            if action.default
+                && let Some((first, other)) = actions[..n].iter().find(|(_, a)| a.default)
+            {
+                return Err(format!(
+                    "item {}: two default actions, '{}' (adapter '{first}') and '{}' (adapter '{adapter}')",
+                    item.id, other.id, action.id
+                ));
+            }
+        }
+        item.actions = actions.into_iter().map(|(_, a)| a).collect();
+        Ok(())
+    }
+
+    /// Like [`decorate`](Self::decorate) for results going to a client: a
+    /// conflict leaves the item without actions and is remembered for `doctor`.
+    fn decorate_or_note(&self, item: &mut Item) {
+        let _ = self.decorate_noted(item);
+    }
+
+    /// [`decorate`](Self::decorate), remembering a conflict for `doctor`.
+    fn decorate_noted(&self, item: &mut Item) -> Result<(), String> {
+        self.decorate(item).inspect_err(|problem| {
+            self.problems
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(problem.clone());
+        })
     }
 
     /// Ask every provider that serves `domain` in turn, streaming batches
@@ -97,7 +174,7 @@ impl Engine {
                 });
                 let mut items: Vec<Item> = ranked.into_iter().map(|(_, item)| item).collect();
                 for item in &mut items {
-                    self.decorate(item);
+                    self.decorate_or_note(item);
                 }
                 emit(items);
             };
@@ -123,13 +200,13 @@ impl Engine {
         Ok(found.map(|(_, item)| item))
     }
 
-    /// Carry out `action` (default: the first offered) on the item with `id`.
+    /// Carry out `action` (default: the one marked default) on the item with `id`.
     /// Only an action that was `Done` counts as use; browsing does not.
     pub fn act(&self, id: &str, action: Option<&str>) -> Result<Outcome, String> {
         let mut item = self
             .resolve(id)?
             .ok_or_else(|| format!("no such item: {id}"))?;
-        self.decorate(&mut item);
+        self.decorate_noted(&mut item)?;
         let action = match action {
             Some(wanted) => item
                 .actions
@@ -139,10 +216,14 @@ impl Engine {
                     let offered: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
                     format!("item {id} has no action '{wanted}' (offered: {offered:?})")
                 })?,
-            None => item
-                .actions
-                .first()
-                .ok_or_else(|| format!("item {id} has no actions available"))?,
+            None => item.actions.iter().find(|a| a.default).ok_or_else(|| {
+                if item.actions.is_empty() {
+                    format!("item {id} has no actions available")
+                } else {
+                    let offered: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
+                    format!("item {id} has no default action; name one (offered: {offered:?})")
+                }
+            })?,
         };
         let integrator = self
             .registry
@@ -184,6 +265,19 @@ impl Engine {
                 "domains",
                 format!("{} provider(s) loaded", r.providers.len()),
             ));
+        }
+        for problem in self
+            .problems
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            checks.push(Check {
+                name: "actions".into(),
+                state: crate::protocol::CheckState::Degraded,
+                detail: problem.clone(),
+                cost: Some("that item is shown without actions".into()),
+            });
         }
         for p in &r.providers {
             checks.extend(p.diagnose());

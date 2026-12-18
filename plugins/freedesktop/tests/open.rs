@@ -136,7 +136,7 @@ fn without_any_opener_there_is_no_open_action_and_doctor_says_why() {
     let engine = s.engine(None);
 
     let mut item = file_item(&s.p("docs/notes.txt"), false);
-    engine.decorate(&mut item);
+    engine.decorate(&mut item).unwrap();
     assert!(item.actions.is_empty(), "offered: {:?}", item.actions);
 
     let opener = engine
@@ -155,8 +155,8 @@ fn with_an_opener_the_action_is_offered_for_files_and_folders() {
     let engine = s.engine(None);
     let mut file = file_item(&s.p("docs/notes.txt"), false);
     let mut folder = file_item(&s.p("docs"), true);
-    engine.decorate(&mut file);
-    engine.decorate(&mut folder);
+    engine.decorate(&mut file).unwrap();
+    engine.decorate(&mut folder).unwrap();
     let ids = |i: &manifold_core::Item| i.actions.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&file), ["open"]);
     // `enter` needs the filesystem plugin's integrator, which isn't loaded here.

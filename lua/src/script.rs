@@ -88,6 +88,9 @@ struct ActionSpec {
     label: String,
     applies_to: AppliesTo,
     run: Vec<String>,
+    #[serde(default)]
+    default: bool,
+    replaces: Option<String>,
 }
 
 fn run(
@@ -300,6 +303,13 @@ fn build_rule(spec: ActionSpec) -> Result<Rule, String> {
         return Err("applies_to.domain must not be empty".into());
     }
     check_template(&spec.run).map_err(|e| format!("'{}': {e}", spec.id))?;
+    if spec
+        .replaces
+        .as_deref()
+        .is_some_and(|r| r.trim().is_empty())
+    {
+        return Err(format!("'{}': replaces must name an action id", spec.id));
+    }
     Ok(Rule {
         id: spec.id,
         label: spec.label,
@@ -307,6 +317,8 @@ fn build_rule(spec: ActionSpec) -> Result<Rule, String> {
         kind: spec.applies_to.kind,
         has: spec.applies_to.has,
         run: spec.run,
+        default: spec.default,
+        replaces: spec.replaces,
     })
 }
 
@@ -396,8 +408,11 @@ mod tests {
     fn actions_become_rules() {
         let c = ok(r#"manifold.action{ id = "edit", label = "Edit",
                        applies_to = { domain = "files", type = "file", has = { "path" } },
-                       run = { "kitty", "nvim", "{path}" } }"#);
+                       run = { "kitty", "nvim", "{path}" },
+                       default = true, replaces = "open" }"#);
         let r = &c.rules[0];
+        assert!(r.default);
+        assert_eq!(r.replaces.as_deref(), Some("open"));
         assert_eq!((r.id.as_str(), r.domain.as_str()), ("edit", "files"));
         assert_eq!(r.kind.as_deref(), Some("file"));
         assert_eq!(r.has, ["path"]);

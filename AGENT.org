@@ -28,6 +28,8 @@ pace he can follow and explain as you go.
   item or action shape, the Lua surface, the CLI's machine-readable output),
   say in a few lines what you'll build, what you'll leave out and how you'll
   know it works, and wait for a yes. Anything else, just build.
+- Write each milestone's plan in its slice doc (a "plan, not built" section),
+  never only in a scratchpad: scratchpads vanish between sessions.
 - Don't add domains, backends, config options or abstractions the current
   work doesn't need. Write the idea in your report instead.
 - Prefer fewer crates, fewer traits and plain code. Every abstraction must

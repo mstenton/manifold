@@ -64,11 +64,18 @@ properties), then drops any action that no integrator says it can carry out
 right now. So a missing backend removes an action quietly, and no provider is
 involved in that decision.
 
-Adapters are asked in registration order, which is the order the actions are
-listed in (the first is the default). An action with the same id as an earlier
-one *replaces* it in place, so a later adapter can change what =open= does
-without moving it. =params= (an action's own parameters) hold text or a list
-of text only.
+What the actions are never depends on the order adapters were registered in
+(that order only sets how they are listed):
+- The *default* action (what =act= does when none is named) is declared: the
+  adapter that offers it marks it =default=. No default marked means =act=
+  must be told which action; two defaults on one item is an error.
+- Two adapters offering the same action id is an error naming both adapters,
+  unless the later one declares =replaces= with that id. The replaced action
+  is dropped; the replacement takes its place and its default status. Two
+  actions replacing the same one is an error too.
+- An error leaves that item without actions (so nothing runs by accident) and
+  =doctor= lists it.
+=params= (an action's own parameters) hold text or a list of text only.
 
 ** Ids belong to one provider
 No two providers may know the same item id, and nothing is resolved by
@@ -221,7 +228,7 @@ Results stream as batches, then a final message with =done: true=, a
 scoped query, the scope's =parent=.
 
 ** Other requests
-=act= (carry out an action on an item id; the first offered action if none is
+=act= (carry out an action on an item id; the default action if none is
 named), =status=, =doctor=, =reload= (see below), =shutdown=. Any request sent before =hello= is
 refused. The =act_result= may carry =browse=, an id to look inside next. A
 successful =act= that was done (not a browse) counts as a use.
@@ -260,7 +267,9 @@ manifold.item{                       -- anything, in any domain
 manifold.action{                     -- a rule: offered on every matching item
   id = "edit", label = "Edit in neovim",
   applies_to = { domain = "files", type = "file", has = { "path" } },
-  run = { "kitty", "nvim", "{path}" },
+  run = { "{terminal}", "nvim", "{path}" },
+  -- default = true,                 -- optional: make it the default action
+  -- replaces = "open",              -- optional: take the place of that action
 }
 #+end_src
 
@@ -282,9 +291,14 @@ manifold.action{                     -- a rule: offered on every matching item
   literal braces. A rule is not run through a terminal: write the terminal
   into =run= (as above). The command is worked out when the item is listed and
   travels in the action's =argv= parameter; the process integrator runs it,
-  detached, like an app. A rule with the id of a built-in action (say =open=)
-  replaces it in place; any other rule goes after the built-in ones, so it
-  never becomes the default action.
+  detached, like an app. By default a rule adds an action after the built-in
+  ones and is never the default. =default = true= makes it the item's
+  default. =replaces = "open"= makes it take the place of the built-in =open=
+  (and its default status). A rule whose id is a built-in action's id,
+  without =replaces=, is an error, and =doctor= lists every replacement.
+  ={terminal}= stands for the =terminal= setting (split into words when it is
+  a word of its own in =run=; the rule is not offered if no terminal is set,
+  and the name always means the setting, never an item's =terminal= property).
 - Mistakes name the function and the field
   (=manifold.settings: unknown field `terminl`=), with the line of =init.lua=
   for Lua errors.

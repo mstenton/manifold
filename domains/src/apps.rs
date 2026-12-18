@@ -142,7 +142,7 @@ impl Adapter for AppsAdapter {
         }
         let mut actions = Vec::new();
         if !strings(item.properties.get(prop::ARGV)).is_empty() {
-            actions.push(Action::new(ACTION_LAUNCH, "Launch"));
+            actions.push(Action::new(ACTION_LAUNCH, "Launch").as_default());
         }
         for extra in extras(item) {
             actions.push(Action::new(

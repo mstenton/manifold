@@ -120,7 +120,7 @@ impl Adapter for Greets {
     }
 
     fn actions(&self, _: &Item) -> Vec<Action> {
-        vec![Action::new("greet", "Greet")]
+        vec![Action::new("greet", "Greet").as_default()]
     }
 }
 
@@ -307,47 +307,4 @@ fn an_action_carries_its_parameters_on_the_wire() {
     assert!(plain.get("params").is_none());
     let old: Action = serde_json::from_str(r#"{"id":"a","label":"A"}"#).unwrap();
     assert!(old.params.is_empty());
-}
-
-struct Offers(Vec<(&'static str, &'static str)>);
-
-impl Adapter for Offers {
-    fn name(&self) -> &str {
-        "offers"
-    }
-
-    fn actions(&self, _: &Item) -> Vec<Action> {
-        self.0
-            .iter()
-            .map(|(id, label)| Action::new(*id, *label))
-            .collect()
-    }
-}
-
-#[test]
-fn a_later_adapter_replaces_an_action_in_place_and_adds_new_ones_at_the_end() {
-    let registry = Registry::new()
-        .provider(lists("p", &["x"]))
-        .unwrap()
-        .adapter(Arc::new(Offers(vec![("open", "Open"), ("enter", "Enter")])))
-        .adapter(Arc::new(Offers(vec![
-            ("extra", "Extra"),
-            ("open", "Open my way"),
-        ])))
-        .integrator(Arc::new(Always));
-    let (_dir, socket) = start(registry, Reload::default());
-    let result = client(&socket).query("").unwrap();
-    let actions: Vec<(&str, &str)> = result.items[0]
-        .actions
-        .iter()
-        .map(|a| (a.id.as_str(), a.label.as_str()))
-        .collect();
-    assert_eq!(
-        actions,
-        [
-            ("open", "Open my way"),
-            ("enter", "Enter"),
-            ("extra", "Extra")
-        ]
-    );
 }

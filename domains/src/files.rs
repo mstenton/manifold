@@ -6,9 +6,9 @@
 //!   of the right type is a file or folder, whoever made it),
 //! - `parent`: the absolute path of the folder containing it, when known.
 //!
-//! Actions: a folder can be *entered* (look inside it) and *opened* (in
-//! whatever the system uses to show folders); a file can be *opened* (with
-//! its default handler). Who carries these out is not this crate's business.
+//! Actions: a folder can be *entered* (look inside it; this is its default) and
+//! *opened* (in whatever the system uses to show folders); a file can be
+//! *opened* (with its default handler; this is its default). Who carries these out is not this crate's business.
 
 use manifold_core::{Action, Adapter, Item};
 use serde_json::Value;
@@ -77,9 +77,11 @@ impl Adapter for FilesAdapter {
         }
         let mut actions = Vec::new();
         if is_folder(item) {
-            actions.push(Action::new(ACTION_ENTER, "Enter"));
+            actions.push(Action::new(ACTION_ENTER, "Enter").as_default());
+            actions.push(Action::new(ACTION_OPEN, "Open"));
+        } else {
+            actions.push(Action::new(ACTION_OPEN, "Open").as_default());
         }
-        actions.push(Action::new(ACTION_OPEN, "Open"));
         actions
     }
 }

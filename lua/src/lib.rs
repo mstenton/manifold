@@ -19,7 +19,7 @@
 //!
 //! manifold.action{ id = "edit", label = "Edit",
 //!                  applies_to = { domain = "files", type = "file" },
-//!                  run = { "kitty", "nvim", "{path}" } }
+//!                  run = { "{terminal}", "nvim", "{path}" } }
 //! ```
 //!
 //! This crate knows items, rules and settings as data. Which plugin a setting
@@ -72,10 +72,13 @@ pub fn register_items(registry: Registry, config: &Config) -> Result<Registry, S
     )))
 }
 
-/// Add the script's action rules. Register this *after* the built-in
-/// adapters: a rule with the same id as a built-in action on the same item
-/// (say `open`) then replaces it, in its place in the list; any other rule
-/// adds an action after the built-in ones, so it never becomes the default.
+/// Add the script's action rules. The order relative to other adapters only
+/// affects how actions are listed: a rule never silently takes over a
+/// built-in action (the same id is an error unless the rule says
+/// `replaces`) and is the default only if it says `default = true`.
 pub fn register_actions(registry: Registry, config: &Config) -> Registry {
-    registry.adapter(Arc::new(LuaActions::new(config.rules.clone())))
+    registry.adapter(Arc::new(LuaActions::new(
+        config.rules.clone(),
+        config.settings.terminal.clone(),
+    )))
 }
