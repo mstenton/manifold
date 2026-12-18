@@ -1,7 +1,7 @@
 //! End-to-end tests of the core over a real socket, using fake components
 //! defined here. The core itself knows none of them.
 
-use manifold_core::model::{Action, Item};
+use manifold_core::model::{Action, Context, Item};
 use manifold_core::protocol::{CheckState, PROTOCOL, Request, Response};
 use manifold_core::server::{self, ServerInfo};
 use manifold_core::{
@@ -104,7 +104,7 @@ impl Integrator for GreeterHandle {
         self.0.available && action.id == "greet"
     }
 
-    fn run(&self, item: &Item, _: &Action) -> Result<Outcome, String> {
+    fn run(&self, item: &Item, _: &Action, _: &Context) -> Result<Outcome, String> {
         self.0.log.lock().unwrap().push(item.id.clone());
         Ok(Outcome::Done)
     }
@@ -446,7 +446,7 @@ impl Integrator for Navigator {
         action.id == "enter"
     }
 
-    fn run(&self, item: &Item, _: &Action) -> Result<Outcome, String> {
+    fn run(&self, item: &Item, _: &Action, _: &Context) -> Result<Outcome, String> {
         Ok(Outcome::Browse(item.id.clone()))
     }
 }

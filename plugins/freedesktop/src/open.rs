@@ -6,7 +6,7 @@
 use crate::env::Env;
 use crate::process::spawn_detached;
 use manifold_core::protocol::Check;
-use manifold_core::{Action, Integrator, Item, Outcome};
+use manifold_core::{Action, Context, Integrator, Item, Outcome};
 use manifold_domains::files;
 use std::path::PathBuf;
 
@@ -66,13 +66,13 @@ impl Integrator for Open {
         self.command.is_some() && action.id == files::ACTION_OPEN && files::path_of(item).is_some()
     }
 
-    fn run(&self, item: &Item, _: &Action) -> Result<Outcome, String> {
+    fn run(&self, item: &Item, _: &Action, context: &Context) -> Result<Outcome, String> {
         let (program, args) = self.command.as_ref().ok_or("no opener is available")?;
         let path = files::path_of(item).ok_or("this item has no path")?;
         let mut argv = vec![program.display().to_string()];
         argv.extend(args.iter().cloned());
         argv.push(path.to_string());
-        spawn_detached(&self.env, &argv, self.cwd.as_deref())?;
+        spawn_detached(&self.env, &argv, self.cwd.as_deref(), context)?;
         Ok(Outcome::Done)
     }
 

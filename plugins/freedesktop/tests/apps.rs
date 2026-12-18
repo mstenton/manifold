@@ -197,7 +197,7 @@ fn launching_starts_the_app_in_its_own_session() {
         ),
     );
     let engine = w.engine(w.env());
-    engine.act("s.desktop", None).unwrap();
+    engine.act("s.desktop", None, &Default::default()).unwrap();
     wait_for("the app to run", || {
         std::fs::metadata(&mark).is_ok_and(|m| m.len() > 0)
     });
@@ -218,7 +218,10 @@ fn launching_starts_the_app_in_its_own_session() {
 fn a_missing_command_is_a_clear_error() {
     let w = World::new();
     w.entry("sys1", "m.desktop", "Name=M\nExec=definitely-not-installed");
-    let err = w.engine(w.env()).act("m.desktop", None).unwrap_err();
+    let err = w
+        .engine(w.env())
+        .act("m.desktop", None, &Default::default())
+        .unwrap_err();
     assert!(
         err.contains("command not found: definitely-not-installed"),
         "{err}"
@@ -243,7 +246,7 @@ fn terminal_apps_run_inside_the_terminal_and_vanish_without_one() {
     let mut env = w.env();
     env.terminal = Some("faketerm".into());
     let engine = w.engine(env);
-    engine.act("t.desktop", None).unwrap();
+    engine.act("t.desktop", None, &Default::default()).unwrap();
     wait_for("the terminal to run", || {
         std::fs::metadata(&mark).is_ok_and(|m| m.len() > 0)
     });
@@ -264,7 +267,7 @@ fn terminal_apps_run_inside_the_terminal_and_vanish_without_one() {
         .map(|i| i.id.as_str())
         .collect();
     assert_eq!(launchable, ["g.desktop"]);
-    assert!(engine.act("t.desktop", None).is_err());
+    assert!(engine.act("t.desktop", None, &Default::default()).is_err());
     let doctor = Process::new(env, None);
     let checks = manifold_core::Integrator::diagnose(&doctor);
     assert_eq!(checks[0].name, "terminal");
@@ -278,7 +281,7 @@ fn usage_moves_the_apps_you_run_to_the_top() {
     w.entry("sys1", "b.desktop", "Name=Beta\nExec=true");
     let engine = w.engine(w.env());
     assert_eq!(ids(&list(&engine, "")), ["a.desktop", "b.desktop"]);
-    engine.act("b.desktop", None).unwrap();
+    engine.act("b.desktop", None, &Default::default()).unwrap();
     assert_eq!(ids(&list(&engine, "")), ["b.desktop", "a.desktop"]);
 }
 
@@ -333,4 +336,48 @@ fn doctor_reports_what_was_found() {
             .iter()
             .any(|c| c.name == "desktop entries" && c.cost.is_some())
     );
+}
+
+#[test]
+fn a_launched_app_gets_the_clients_environment_and_directory() {
+    let w = World::new();
+    let (mark, dir) = (w.p("mark"), w.p("client-dir"));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The program is found on the *client's* PATH, not the daemon's: it exists
+    // only in the directory the client names.
+    let client_bin = w.p("client-bin");
+    std::fs::create_dir_all(&client_bin).unwrap();
+    let tool = client_bin.join("client-tool");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\necho \"$FROM_CLIENT $(pwd) ${{DAEMON_ONLY:-unset}}\" > {}\n",
+            mark.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.entry("sys1", "c.desktop", "Name=C\nExec=client-tool");
+    let engine = w.engine(w.env());
+    let context = manifold_core::Context {
+        env: Some(
+            [
+                (
+                    "PATH".to_string(),
+                    format!("{}:/usr/bin:/bin", client_bin.display()),
+                ),
+                ("FROM_CLIENT".to_string(), "yes".to_string()),
+            ]
+            .into(),
+        ),
+        cwd: Some(dir.display().to_string()),
+    };
+    // Without the context the daemon's PATH is used, and the tool is unknown.
+    assert!(engine.act("c.desktop", None, &Default::default()).is_err());
+    engine.act("c.desktop", None, &context).unwrap();
+    wait_for("the app to run", || {
+        std::fs::metadata(&mark).is_ok_and(|m| m.len() > 0)
+    });
+    let out = std::fs::read_to_string(&mark).unwrap();
+    assert_eq!(out.trim(), format!("yes {} unset", dir.display()));
 }

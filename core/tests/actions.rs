@@ -6,7 +6,7 @@
 use manifold_core::engine::Engine;
 use manifold_core::protocol::CheckState;
 use manifold_core::{
-    Action, Adapter, Cancel, Integrator, Item, Outcome, Provider, Query, Registry, Sink,
+    Action, Adapter, Cancel, Context, Integrator, Item, Outcome, Provider, Query, Registry, Sink,
 };
 use std::sync::{Arc, Mutex};
 
@@ -57,7 +57,7 @@ impl Integrator for LogIntegrator {
         true
     }
 
-    fn run(&self, _: &Item, action: &Action) -> Result<Outcome, String> {
+    fn run(&self, _: &Item, action: &Action, _: &Context) -> Result<Outcome, String> {
         self.0.0.lock().unwrap().push(action.id.clone());
         Ok(Outcome::Done)
     }
@@ -135,7 +135,7 @@ fn a_clash_leaves_the_item_without_actions_and_doctor_says_why() {
         seen.extend(items)
     });
     assert!(seen[0].actions.is_empty());
-    let e = engine.act("x", None).unwrap_err();
+    let e = engine.act("x", None, &Default::default()).unwrap_err();
     assert!(e.contains("'domain'") && e.contains("'script'"), "{e}");
     assert!(log.0.lock().unwrap().is_empty(), "nothing ran");
     let check = engine
@@ -232,7 +232,7 @@ fn the_default_is_declared_so_registration_order_cannot_change_it() {
         } else {
             vec![domain, script]
         });
-        engine.act("x", None).unwrap();
+        engine.act("x", None, &Default::default()).unwrap();
         assert_eq!(*log.0.lock().unwrap(), ["open"]);
     }
 }
@@ -274,11 +274,11 @@ fn two_defaults_are_an_error_naming_both_adapters() {
 #[test]
 fn no_default_means_naming_an_action_is_required() {
     let (engine, log) = build(vec![Offers("domain", vec![a("open"), a("enter")])]);
-    let e = engine.act("x", None).unwrap_err();
+    let e = engine.act("x", None, &Default::default()).unwrap_err();
     assert!(
         e.contains("no default action") && e.contains("open") && e.contains("enter"),
         "{e}"
     );
-    engine.act("x", Some("enter")).unwrap();
+    engine.act("x", Some("enter"), &Default::default()).unwrap();
     assert_eq!(*log.0.lock().unwrap(), ["enter"]);
 }

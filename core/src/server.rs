@@ -284,10 +284,18 @@ fn handle_request(
             });
             true
         }
-        Request::Act { id, item, action } => {
+        Request::Act {
+            id,
+            item,
+            action,
+            context,
+        } => {
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
-                let result = shared.engine().act(&item, action.as_deref());
+                let result =
+                    shared
+                        .engine()
+                        .act(&item, action.as_deref(), &context.unwrap_or_default());
                 let (browse, error) = match result {
                     Ok(Outcome::Browse(target)) => (Some(target), None),
                     Ok(Outcome::Done) => (None, None),
@@ -386,6 +394,7 @@ fn run_query(
                     partial: false,
                     done: false,
                     parent: None,
+                    scope: None,
                 });
             }
         },
@@ -397,6 +406,7 @@ fn run_query(
             partial: outcome.partial,
             done: true,
             parent: outcome.parent,
+            scope: outcome.scope,
         });
     }
 }

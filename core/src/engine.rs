@@ -2,9 +2,9 @@
 //! It holds no domain logic; every decision comes from a provider, adapter
 //! or integrator.
 
-use crate::model::{Action, Item};
+use crate::model::{Action, Context, Item};
 use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
-use crate::protocol::{Check, Component};
+use crate::protocol::{Check, Component, ScopeRef};
 
 pub struct Engine {
     registry: Registry,
@@ -19,6 +19,8 @@ pub struct QueryOutcome {
     pub partial: bool,
     /// For a scoped query: the id of the scope's parent, if there is one.
     pub parent: Option<String>,
+    /// For a scoped query (sent so, or made so by a prefix): the scope item.
+    pub scope: Option<ScopeRef>,
 }
 
 impl Engine {
@@ -143,10 +145,24 @@ impl Engine {
     ) -> QueryOutcome {
         let mut domain = domain.map(String::from);
         let mut parent = None;
+        let mut scope_ref = None;
+        // A prefix narrows a query that is not already narrowed. The longest
+        // match wins, so `>>` beats `>` without depending on any order.
+        let (text, scope) = match (scope, &domain) {
+            (None, None) => match self.strip_prefix(text) {
+                Some((rest, scope)) => (rest, Some(scope)),
+                None => (text, None),
+            },
+            _ => (text, scope),
+        };
         if let Some(scope) = scope {
             let Ok(Some(item)) = self.resolve(scope) else {
                 return QueryOutcome::default();
             };
+            scope_ref = Some(ScopeRef {
+                id: item.id.clone(),
+                label: item.label.clone(),
+            });
             domain = Some(item.domain);
             parent = self.registry.providers.iter().find_map(|p| p.parent(scope));
         }
@@ -182,7 +198,33 @@ impl Engine {
             provider.query(&query, cancel, &mut sink);
             partial |= sink.is_partial();
         }
-        QueryOutcome { partial, parent }
+        QueryOutcome {
+            partial,
+            parent,
+            scope: scope_ref,
+        }
+    }
+
+    /// If `text` starts with a bound prefix: the rest (one separating space
+    /// dropped) and the scope it stands for.
+    fn strip_prefix<'t>(&self, text: &'t str) -> Option<(&'t str, &str)> {
+        let bound = self
+            .registry
+            .prefixes
+            .iter()
+            .filter(|b| !b.text.is_empty() && text.starts_with(&b.text))
+            .max_by_key(|b| b.text.len())?;
+        let rest = &text[bound.text.len()..];
+        Some((rest.strip_prefix(' ').unwrap_or(rest), &bound.scope))
+    }
+
+    /// The prefixes in force, as (name, text, provider), for `doctor`.
+    pub fn prefixes(&self) -> Vec<(String, String, String)> {
+        self.registry
+            .prefixes
+            .iter()
+            .map(|b| (b.name.clone(), b.text.clone(), b.provider.clone()))
+            .collect()
     }
 
     /// Find the item with this id. Every provider is asked; if two know it
@@ -202,7 +244,12 @@ impl Engine {
 
     /// Carry out `action` (default: the one marked default) on the item with `id`.
     /// Only an action that was `Done` counts as use; browsing does not.
-    pub fn act(&self, id: &str, action: Option<&str>) -> Result<Outcome, String> {
+    pub fn act(
+        &self,
+        id: &str,
+        action: Option<&str>,
+        context: &Context,
+    ) -> Result<Outcome, String> {
         let mut item = self
             .resolve(id)?
             .ok_or_else(|| format!("no such item: {id}"))?;
@@ -231,7 +278,7 @@ impl Engine {
             .iter()
             .find(|i| i.can_run(&item, action))
             .ok_or_else(|| format!("nothing can carry out '{}' right now", action.id))?;
-        let outcome = integrator.run(&item, action)?;
+        let outcome = integrator.run(&item, action, context)?;
         if outcome == Outcome::Done {
             self.registry.usage.record(&item.id);
         }
@@ -265,6 +312,22 @@ impl Engine {
                 "domains",
                 format!("{} provider(s) loaded", r.providers.len()),
             ));
+        }
+        for b in &r.prefixes {
+            checks.push(if b.text.is_empty() {
+                Check::ok(
+                    "prefix",
+                    format!("'{}' ({}) is removed by configuration", b.name, b.provider),
+                )
+            } else {
+                Check::ok(
+                    "prefix",
+                    format!(
+                        "{} narrows a query to '{}' ({})",
+                        b.text, b.name, b.provider
+                    ),
+                )
+            });
         }
         for problem in self
             .problems

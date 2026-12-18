@@ -89,14 +89,17 @@ fn open_runs_xdg_open_with_the_path() {
     let file = file_item(&s.p("docs/notes.txt"), false);
     let action = manifold_core::Action::new("open", "Open");
     assert!(open.can_run(&file, &action));
-    assert_eq!(open.run(&file, &action), Ok(Outcome::Done));
+    assert_eq!(
+        open.run(&file, &action, &Default::default()),
+        Ok(Outcome::Done)
+    );
     assert_eq!(
         wait_for_log(&log),
         format!("{}\n", s.p("docs/notes.txt").display())
     );
     // A folder opens the same way.
     let folder = file_item(&s.p("docs"), true);
-    open.run(&folder, &action).unwrap();
+    open.run(&folder, &action, &Default::default()).unwrap();
 }
 
 #[test]
@@ -106,8 +109,12 @@ fn a_configured_opener_wins_and_takes_its_own_arguments() {
     let log = s.program("gio");
     let open = Open::new(s.env(), Some("gio open"));
     let file = file_item(&s.p("docs/notes.txt"), false);
-    open.run(&file, &manifold_core::Action::new("open", "Open"))
-        .unwrap();
+    open.run(
+        &file,
+        &manifold_core::Action::new("open", "Open"),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         wait_for_log(&log),
         format!("open\n{}\n", s.p("docs/notes.txt").display())

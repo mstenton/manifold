@@ -2,7 +2,7 @@
 //! an id belongs to exactly one provider, and `reload` swaps the whole setup
 //! atomically (a bad one changes nothing but what `doctor` says).
 
-use manifold_core::model::{Action, Item};
+use manifold_core::model::{Action, Context, Item};
 use manifold_core::protocol::CheckState;
 use manifold_core::server::{self, Reload, ServerInfo};
 use manifold_core::{
@@ -135,7 +135,7 @@ impl Integrator for Always {
         true
     }
 
-    fn run(&self, _: &Item, _: &Action) -> Result<Outcome, String> {
+    fn run(&self, _: &Item, _: &Action, _: &Context) -> Result<Outcome, String> {
         Ok(Outcome::Done)
     }
 }

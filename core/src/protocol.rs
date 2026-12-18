@@ -6,7 +6,7 @@
 //! per connection, which its replies echo; a newer query on the same
 //! connection cancels the older one.
 
-use crate::model::Item;
+use crate::model::{Context, Item};
 use serde::{Deserialize, Serialize};
 
 /// Protocol name and stability marker, exchanged in every hello.
@@ -45,6 +45,10 @@ pub enum Request {
         item: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,
+        /// What the client knew when it acted: its environment and working
+        /// directory. Absent: the daemon uses its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Context>,
     },
     Status {
         id: u64,
@@ -78,6 +82,11 @@ pub enum Response {
         /// On the final message of a scoped query: the scope's parent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// On the final message of a scoped query (sent that way, or turned
+        /// into one by a prefix): the item it was scoped to, so a client need
+        /// not look it up.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<ScopeRef>,
     },
     ActResult {
         id: u64,
@@ -105,6 +114,13 @@ pub enum Response {
         generation: Option<u64>,
         message: String,
     },
+}
+
+/// The id and label of the item a query was scoped to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRef {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

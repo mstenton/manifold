@@ -1,8 +1,8 @@
 //! A blocking client for the daemon's socket. The CLI and any frontend use
 //! this; nothing here is special to one of them.
 
-use crate::model::Item;
-use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, StatusInfo};
+use crate::model::{Context, Item};
+use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, ScopeRef, StatusInfo};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -22,6 +22,10 @@ pub struct QueryResult {
     /// For a scoped query: the id of the scope's parent, if it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// For a scoped query (sent so, or made so by a prefix): what it was
+    /// scoped to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeRef>,
 }
 
 impl Client {
@@ -122,11 +126,23 @@ impl Client {
         item: &str,
         action: Option<&str>,
     ) -> io::Result<Result<Option<String>, String>> {
+        self.act_in(item, action, None)
+    }
+
+    /// [`act`](Self::act) with the client's own environment and working
+    /// directory (see [`Context`]). `None`: the daemon uses its own.
+    pub fn act_in(
+        &mut self,
+        item: &str,
+        action: Option<&str>,
+        context: Option<Context>,
+    ) -> io::Result<Result<Option<String>, String>> {
         let id = self.id();
         self.send(&Request::Act {
             id,
             item: item.into(),
             action: action.map(Into::into),
+            context,
         })?;
         match self.reply(id)? {
             Response::ActResult {
@@ -228,6 +244,7 @@ impl Client {
                     partial,
                     done,
                     parent,
+                    scope,
                 } if g == generation => {
                     items.extend(batch);
                     if done {
@@ -235,6 +252,7 @@ impl Client {
                             items,
                             partial,
                             parent,
+                            scope,
                         });
                     }
                 }

@@ -1,0 +1,352 @@
+#+title: Slice 02: commands
+#+date: [2026-12-19 Sat]
+#+startup: showall
+
+A journal, not rules. This slice is release 0.2.0: type a prefix, then a shell
+command, and Manifold runs it. Every milestone plan is written here before
+code, and anything that changes a contract (wire protocol, a trait, the Lua
+surface, CLI subcommands) waits for Marcus's yes.
+
+Status: plan approved by Marcus with the answers below; M1 built (see its
+section at the end), M2 next. Sections
+below marked "(superseded)" were changed by the answers.
+
+* Goal
+From rofi or the CLI: => df -h= runs a command and shows its output as a page;
+=> kitty -e htop= just runs; a long =rsync= stays in a running list with a stop
+action; past commands can be searched and rerun. No guessing: without a prefix
+a query never becomes a command.
+
+* Plan, not built
+** The model in one paragraph
+Two item types in a new domain =commands=. A *command* is a command line
+(=command= property holds the whole line, arguments included). An *invocation*
+is one run of a command: =command=, =state= (=running= / =exited= / =failed= /
+=stopped=), =exit_code=, =started=, =ended=, =pid=. A command has three
+actions: =run= (fire and forget), =show= (run and show output), =terminal=
+(run in a terminal). An invocation has =stop= (while running), =rerun= (once
+ended) and =show= (its output page). =run= is the default; see questions.
+
+** Contracts that change (each waits for a yes)
+1. *Core: prefixes.* =Provider= gains =fn prefixes(&self) -> Vec<Prefix>=
+   (default empty, so nothing breaks). A =Prefix= is =name= (stable, what Lua
+   refers to), =text= (default, e.g. =>=) and =scope= (an item id). The core
+   turns a query whose text starts with a bound prefix into the same query with
+   =scope= set and the prefix cut off (one leading space after it is also
+   dropped). It is the existing scope: no second way to narrow a query.
+   - =Registry= rejects two prefixes with the same text at registration, with
+     an error naming both providers (same rule and same message style as ids
+     and actions). A prefix must be non-empty and have no whitespace.
+   - A query that already has a =scope= or a =domain= is not rewritten, so
+     =manifold list files= and a frontend's own browsing are unaffected.
+   - Longest prefix wins if one is the start of another (=>>= over =>=), which
+     is deterministic and needs no order.
+   - The core knows no prefix: it has an empty table and works with none.
+2. *Wire (additive):* the final =results= message of a query the core
+   rewrote carries =scope= (the id it was rewritten to), so a client can show
+   "where am I" without knowing prefixes. No other field changes. =act_result=
+   is unchanged.
+3. *Lua:* =manifold.settings{ prefixes = { commands = "!" } }= rebinds a
+   prefix by its name; =commands = false= removes it. Applied when the engine
+   is built, so a clash from config is a failed reload (old engine kept,
+   =doctor= shows why), exactly like any other config error.
+4. *CLI:* no new subcommands. =manifold search '> df -h'= works because the
+   core rewrites. Stop and rerun are =manifold act <invocation-id> stop=.
+No change to =Integrator=, =Adapter=, =Action=, =Outcome= or the id rules.
+
+** Decision 13 (items no provider discovered): proposed answer
+An item can be brought into being by an action, and the contract for that
+already exists; it needs a rule, not a new type.
+- The plugin that carries the action owns a store, and its provider answers
+  =resolve= from that store. The integrator puts the new item in the store,
+  then returns =Outcome::Browse(new id)= (go and look at it) or =Done=.
+- The item's id follows the ordinary id rules. The provider's =claimed_ids=
+  cannot list them up front, so they are checked at use time, like paths.
+- Because the item lives in a provider, everything else works unchanged:
+  adapters offer its actions from its type and properties (=stop= only while
+  =state= is =running=), the usage count and ranking apply, scoped queries
+  list its children, and =parent= gives "back".
+- What is *not* generalised yet: no shared "ephemeral store" helper in the
+  core. One user (invocations) is not enough to know its shape; "now playing"
+  would be the second. The rule above is written in OVERVIEW so the second
+  user copies a pattern instead of inventing one.
+No change to the core is needed for this, which is the point of the answer.
+
+** Decision 5 (primitive operations vs actions): not forced
+The arguments are part of the item (=command= holds the whole line), so no
+action takes arguments and nothing needs a "run this with that" operation.
+Decision 5 stays parked. If Marcus wants a command with a placeholder to fill
+in (=ssh {host}=), that is the case that would force it; not in this slice.
+
+** Prefix behaviour with the commands domain
+- The commands provider registers prefix =commands= = =>=, scope item
+  =commands:prompt= (type =prompt=, label "Run a command"; it resolves but is
+  never listed at the top level).
+- Query scoped to the prompt, text =T=:
+  - =T= empty: running invocations first (newest first), then history by usage.
+  - =T= non-empty: first row is a command item for =T= itself (label =T=, detail
+    "run"), then history and invocations matching =T= (the usual matcher).
+- History items are the same command items: id =command:<line>=, resolved from
+  the line, so the typed command and the remembered one are one item and the
+  generic usage count ranks it. Nothing new in ranking.
+- =manifold list commands= lists running invocations, then history.
+
+** The three actions, and the output page
+- =run=: starts =sh -c <line>= detached (own process group, stdio on
+  =/dev/null=), records an invocation (state, exit code, times), returns
+  =Done=. Nothing is captured.
+- =terminal=: the same line wrapped in the terminal (see packaging); records an
+  invocation for the terminal process; nothing captured. Needs a terminal, else
+  the action is not offered (the usual quiet removal).
+- =show=: runs with stdout and stderr merged into one pipe, captured, and
+  returns =Browse(invocation id)=.
+- *The output page is a scoped query on the invocation.* Its provider waits
+  until the run ends (polling the cancel flag, so typing or Escape ends the
+  wait) and then emits one batch: a first row with the state and exit code,
+  then one row per output line, scored so the order is the output's order.
+  =parent= is the prompt, so rofi's =..= row goes back to the list. Output
+  appears when the run ends, as asked; while waiting the query is =partial=.
+- *Streaming is cheap in the core, not worth it in the frontend.* A provider
+  can emit another batch as lines arrive. But rofi re-sends the whole page for
+  each batch, so a build printing thousands of lines per second needs a
+  throttle and a decision on scrolling. Not built; one loop later.
+- Lines are not actionable (no default; Return shows the usual "no default
+  action" message). A copy-line action is a later idea.
+
+** Stop, rerun
+- Every run starts in its own session (=setsid=), so the process group id is
+  the pid. =stop=: SIGTERM to the group, wait 3 s, SIGKILL to the group. State
+  becomes =stopped=. A child that makes its own session escapes; documented.
+- =rerun= makes a new invocation of the same line (and returns what the
+  original action would have: =Browse= for a =show= run).
+- *Daemon exit.* The daemon is replaced on every reinstall, so it must not kill
+  =kitty= or =firefox=. =run= and =terminal= runs are never killed by the
+  daemon: they have no pipe, so they survive it, and only their tracking is
+  lost. A =show= run (it holds the pipe) is stopped with the same sequence when
+  the daemon shuts down, because its child would get SIGPIPE anyway.
+  This is why only =show= captures output.
+
+** Limits
+- Output: the *last* 256 KiB per invocation is kept (a build's tail is what
+  matters); older bytes are dropped and the page says how many. A line is cut
+  at 4 KiB. The pipe is always drained, so a chatty command never blocks.
+- The page shows at most the last 2000 lines.
+- Memory: running invocations plus the 50 most recent ended ones (about 13 MiB
+  in the worst case); older ones are forgotten.
+- History: 500 distinct lines, last-used order, kept in
+  =$XDG_STATE_HOME/manifold/commands.json= (written when a run starts; a
+  missing or corrupt file starts empty and =doctor= says so). Nothing is
+  written to the config directory. Usage counts stay in =usage.json=.
+  Invocations themselves (and their output) are never written to disk.
+- A command line longer than 4 KiB is refused with a message.
+
+** Environment and working directory (the roadmap's open question)
+Proposal: *a command runs with the daemon's environment, in =$HOME=, under
+=sh -c=.*
+- The daemon is started by the first client, so its environment is that
+  client's; for a rofi bind that is the session's, which is what a launcher
+  wants. A CLI call from a terminal with a virtualenv active could leak into
+  later runs; =doctor= will print =PATH= (first entries) and the shell so this
+  is visible, and it is documented.
+- The alternative, each client sending its own environment with =act=, is more
+  correct and is a wire change that also applies to launched apps. Not in this
+  slice unless Marcus wants it (see questions).
+- =sh -c= is deterministic and exists everywhere (friend test). Aliases and
+  shell functions do not exist in it. Lua =settings.shell= (a word list, e.g.
+  ={"zsh","-c"}=) overrides it; it is the only new setting besides prefixes.
+  Interactive or login shells are not used (slow, side effects).
+
+** Packaging
+- =domains/= (=commands.rs=, which already exists for "what an action runs")
+  gains the meaning: types =command=, =prompt=, =invocation=, =output-line=,
+  their properties and the adapters (which actions, from type and state). No
+  process code.
+- *A new plugin, =plugins/shell= (=manifold-plugin-shell=).* It holds the
+  provider (history, invocations, the prefix), the integrator (spawn, process
+  groups, capture, stop) and the history file. Why not
+  =plugins/freedesktop=: that plugin is the desktop ecosystem (desktop entries,
+  xdg-open, terminal emulators); "run a shell line and manage the process
+  group" is POSIX and would exist on a machine with no desktop. You would add
+  or remove it separately, which is the rule. It depends on core and domains
+  only.
+- *The terminal.* Terminal detection and flags live in the freedesktop
+  plugin, and plugins must not depend on each other. The binary's =assemble=
+  already knows both: it hands the shell plugin a =Fn(&[String]) -> Vec<String>=
+  that wraps an argv in the chosen terminal (or none). No duplicate list of
+  terminals, no cross-plugin dependency, and =layout.rs= keeps passing.
+- Lua (=lua/=): =settings.prefixes= and =settings.shell= only; the binary routes
+  them like the other settings.
+
+** doctor
+The shell plugin reports: the shell (=sh= found, or =settings.shell=), the
+history file (path, entry count, or "unreadable, starting empty"), invocation
+count (running / remembered), the limits above, and the first =PATH= entries.
+Core reports the prefix table (=> commands=, and any rebound or removed) and a
+degraded line for a prefix problem. The terminal action's absence is already
+explained by the existing terminal line, plus "terminal runs unavailable".
+
+** The rofi frontend
+No prefix logic. The user types =>= and the core rewrites; rofi shows what
+comes back. What changes:
+- It shows the scope's label as the prompt when the final message carries
+  =scope= (so "Run a command" instead of a path); nothing else about scoped
+  pages is new (=..= already follows =parent=).
+- The "still indexing files" wording becomes a neutral "more results coming",
+  since =partial= now also means "still running".
+- Return runs the default; Alt+Return lists =run=, =show=, =terminal= (and
+  =stop= / =rerun= on invocations); =show= browses into the output page. All of
+  this is existing rofi behaviour.
+- While a =show= page waits there are no rows; Escape closes rofi and the run
+  continues. To stop it: =>=, Alt+Return on the running row, =stop=.
+
+** Milestones
+Each ends with the usual checks and a report; M1 and M2 stop for a yes first
+if their contract text above changes.
+- *M1: prefixes (core, wire, Lua setting).* Contract section 1-3. Tests with
+  fake providers: rewrite, clash (both orders), longest prefix, no rewrite when
+  scoped, rebind and remove, failed reload on a clash. The core still starts
+  with none. Updates =OVERVIEW.org=.
+- *M2: commands domain and shell plugin, run and terminal.* Types, adapters,
+  provider, integrator, invocation store, running list, prefix registered,
+  =assemble= wiring, =doctor=. Tests with =echo=, =true=, =sleep 30=,
+  all in a private home.
+- *M3: show, stop, rerun, output page.* Capture, limits, process group stop,
+  wait-with-cancel, daemon-exit rule. Tests: output order, truncation,
+  =sleep= stopped, stop kills a child of the shell.
+- *M4: history, usage, config.* =commands.json=, corruption handling, ranking
+  through usage, =settings.shell=, default-action change (question 1).
+- *M5: rofi, release.* Rofi wording and scope prompt, =scripts/github-release=
+  (below), friend test additions, OVERVIEW rewrite, CHANGELOG 0.2.0 draft, this
+  doc's results. I do not bump the version or tag.
+
+** The release script
+=scripts/github-release <tag> [--dry-run]=: takes that version's section of
+=CHANGELOG.org= (=* 0.2.0=), converts it to Markdown (headings, =code=,
+*bold* to **bold**, links, lists; plain awk/sed, no pandoc), and runs =gh
+release create <tag> --notes-file …= if =gh= exists. Without =gh= it prints
+the notes and the command to run. =--dry-run= only prints. It does nothing
+until run by Marcus, never pushes, and refuses if the tag does not exist or the
+section is missing. Tested on the 0.1.0 section with =--dry-run=.
+
+** Testing safety
+Only =echo=, =true=, =false=, =sleep= and =sh= builtins run in tests, always
+under a private =HOME=, =XDG_*= and =PATH=; nothing runs on the real system
+except those, and I will name any other before running it. No real rofi
+keystrokes (as before).
+
+* Answers (Marcus), and what they change
+1. *Default =run=; =manifold.default{domain, type, action}= approved.* It is an
+   explicit override, so =doctor= lists every one (M4).
+2. *Prefix contract approved.* The final =results= message carries the scope's
+   *label as well as its id*: =scope: {id, label}=. It is sent for every scoped
+   query (rewritten from a prefix or sent that way), so a client never resolves
+   the scope itself.
+3. *Context: the client sends its own environment (supersedes the "daemon's
+   environment" proposal).* See "Context" below. It is part of M1.
+4. Only =show= captures and is stopped at daemon exit: accepted.
+5. =plugins/shell= plus the terminal wrapper from =assemble=: accepted.
+6. *History and a leading space.* A command line that starts with a space is
+   run but never written to history (like =HISTCONTROL=ignorespace=). After a
+   prefix, one space is the separator, so =>  secret= (two spaces) is the
+   ignored form. The line is run without its leading space being significant to
+   =sh=.
+
+** Context (first appearance; M1)
+An =act= may carry a *context*: what the client knew at the moment of acting.
+Today that is the client's environment and working directory, nothing else.
+- *Wire (additive):* =act= gains optional =context: {env: {NAME: value}, cwd}=.
+  Both parts are optional.
+- *Core:* a generic =Context= type (=env: Option<map>=, =cwd: Option<String>=).
+  =Integrator::run= receives it as a third argument, =&Context=; this is the
+  trait change. The core never reads it. Absent parts mean "fall back to the
+  daemon's own" and each integrator does that, so an old client still works.
+- *Who sends what:* the CLI sends its environment and current directory; rofi
+  sends its environment with =cwd= = =$HOME= (a launcher has no meaningful
+  directory, and rofi's is wherever the compositor started it).
+- *Who uses it:* launched apps and opened files now (the freedesktop process
+  integrator): the program runs with the client's environment (and PATH is
+  looked up in it) and in the client's directory. Commands will in M2.
+- *What it is not:* it does not change what the daemon discovers (desktop
+  entry directories, locale for names, the file roots): those are the daemon's
+  own state, read at start.
+- *Why a context and not an environment field:* Foundation's Context concept
+  ("what the core knows about the moment ... that changes what's offered")
+  will grow (focused window, time of day). The type is the place for that.
+  Only these two fields are added now.
+- *Privacy:* the environment may hold secrets; it goes over the user's own
+  0600 socket to the daemon and is never stored or logged. =doctor= says
+  nothing about its content.
+
+* Questions for Marcus (answered above)
+Contracts first (1-3 need a yes before M1 or M4); the rest are proposals I
+will follow unless told otherwise.
+1. *Default action on a command.* I propose =run= (fire and forget), because
+   =>firefox= and =>kitty -e htop= are the common launcher case and a =show=
+   page would sit empty until the program quits. Alt+Return then picks =show=.
+   Changing it from Lua with today's rules means redefining the action's
+   command, which cannot express "run and show". I propose one small Lua
+   addition: =manifold.default{ domain=, type=, action= }= naming which
+   built-in action is the default. Yes, or do you prefer =show= as the default?
+2. *Prefix contract (items 1-3 above)*, including =settings.prefixes= and the
+   additive =scope= field on the final results message. Yes?
+3. *Environment:* daemon's environment (proposed), or the client sends its
+   own with =act= (a wire change that would also fix launched apps)?
+4. *Only =show= captures output* and only it is stopped at daemon exit
+   (because a pipe makes it unable to outlive the daemon). It departs from
+   "every run has captured output": =run= and =terminal= invocations keep
+   state and exit code but no text. Acceptable?
+5. *New =plugins/shell=* plus a terminal-wrapper function passed in by
+   =assemble= (not a plugin-to-plugin dependency). Acceptable?
+
+* Proposed changes to FOUNDATION.org
+None so far.
+
+* Milestone 1: prefixes and context (built)
+** What was built
+- *Core.* =Provider::prefixes()= (default none), =Prefix=, the table in
+  =Registry= (checked at registration: two providers on one text or one name is
+  an error naming both, valid text is non-empty with no whitespace) and
+  =Registry::rebind_prefixes= for configuration (unknown names, clashes after
+  rebinding, and removal =None=). =Engine::query= rewrites an unscoped,
+  domain-less query by the longest bound prefix. =Engine::doctor= lists each
+  prefix ("> narrows a query to 'commands' (provider)", or removed by
+  configuration).
+- *Wire (additive).* =results= final message: =scope: {id, label}= for every
+  scoped query. =act=: optional =context: {env, cwd}=. Old messages without
+  either still parse (tested).
+- *Context.* =Context= in core; =Integrator::run(item, action, &Context)= (the
+  one trait change); =Client::act_in=; =Context::from_process()= (CLI) and
+  =from_process_in(home)= (rofi). The freedesktop process integrator (apps and
+  opening files) uses it: client environment replaces the daemon's, the
+  program is looked up on the client's PATH, the client's directory is used
+  when it exists.
+- *Lua.* =settings.prefixes= (text, or =false=); mistakes name the field.
+  =assemble= calls =rebind_prefixes= after every provider is registered.
+- *Tests (16 new, 183 in all).* Rewrite and scope label; one space dropped, two
+  kept; longest prefix in both orders; no rewrite when scoped or domain-limited
+  or when the prefix is not at the start; the core with no prefix passes text
+  through; clash in both orders; duplicate name and bad text; rebind and
+  remove; rebind clash; unknown name; context reaches the integrator and an
+  absent one is empty; wire: scope with label, act context, old messages
+  parse; a launched app sees the client's env/PATH/cwd (and not the daemon's);
+  Lua setting.
+
+** Decisions and why
+- *Prefix binding lives in the registry, not the engine.* Configuration applies
+  after providers register, but a provider registered later still has to be
+  checked against an earlier rebinding, so the registry remembers overrides.
+- *A prefix at the start only.* =a > b= is plain text. Leading whitespace is
+  not stripped, so =" > b"= is plain text too; a prefix is something you type
+  first.
+- *The scope label is sent for explicit scopes as well.* One rule for
+  clients, and the engine has the item anyway.
+- *=settings.prefixes= errors until a provider registers a prefix* ("no prefix
+  named 'commands' (known: none)"). That is the same rule as any typo; the
+  commands provider arrives in M2.
+
+** Not done in M1 (as planned)
+rofi does not yet use the scope label as its prompt and its "still indexing
+files" wording is unchanged (M5). Commands use of the context is M2.
+
+** Proposed changes to FOUNDATION.org
+None.

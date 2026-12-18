@@ -120,3 +120,46 @@ impl Action {
         }
     }
 }
+
+/// What the client knew at the moment it acted: its environment and working
+/// directory. Either may be absent, and an integrator then falls back to the
+/// daemon's own. The core never reads it; it only carries it to integrators.
+/// See the slice 02 doc ("Context").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+impl Context {
+    /// This process's own environment (names and values that are valid UTF-8)
+    /// and current directory.
+    pub fn from_process() -> Self {
+        Context {
+            env: Some(
+                std::env::vars_os()
+                    .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                    .collect(),
+            ),
+            cwd: std::env::current_dir()
+                .ok()
+                .and_then(|d| d.to_str().map(String::from)),
+        }
+    }
+
+    /// This process's environment with `cwd` as the directory (for a client
+    /// whose own directory means nothing, such as a launcher).
+    pub fn from_process_in(cwd: impl Into<String>) -> Self {
+        Context {
+            cwd: Some(cwd.into()),
+            ..Self::from_process()
+        }
+    }
+
+    /// The value of `name` in the client's environment, if it sent one.
+    pub fn var(&self, name: &str) -> Option<&str> {
+        self.env.as_ref()?.get(name).map(String::as_str)
+    }
+}

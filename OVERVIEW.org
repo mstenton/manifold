@@ -6,7 +6,8 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: release 0.1.0 (slice 01). Manifold finds apps and files, and lets you
+Status: release 0.1.0 (slice 01); slice 02 (commands) is in progress and adds
+prefixes and the act context. Manifold finds apps and files, and lets you
 launch, open and browse them from the command line or from rofi. =init.lua=
 adds settings, items and actions.
 
@@ -84,6 +85,35 @@ provider answers first".
 - Providers whose ids are only known by looking (every path, every desktop
   entry) can't be checked up front. If two ever recognise the same id, the
   =act= (or scoped query) that asks about it fails with the same message.
+
+** Prefixes
+A provider may say "I answer to =>=" (=Provider::prefixes=: a stable name, a
+default text, and the id of an item to scope to). The core keeps the table and
+knows no prefix itself. A query with no =domain= and no =scope= whose text
+starts with a bound prefix becomes the same query scoped to that item, with the
+prefix and one following space removed (the longest prefix wins, so =>>= beats
+=>=). A second space stays in the text. Anything already scoped or limited to a
+domain is left alone, and text that only contains a prefix is not touched. So
+the CLI and every frontend behave the same, and none parses prefixes.
+- Two providers claiming one prefix text, or one name, is an error naming both
+  (at registration), like ids and actions.
+- =manifold.settings{ prefixes = { <name> = "<text>" } }= rebinds a prefix, and
+  =<name> = false= removes it. An unknown name, a bad text or a clash fails the
+  build of the engine (a failed reload keeps the old one). =doctor= lists every
+  prefix in force.
+- The final =results= message of a scoped query carries =scope: {id, label}=.
+No prefix is registered yet in this build: the commands provider (slice 02) is
+the first.
+
+** Context
+An =act= may carry a context: the client's own environment and working
+directory (both optional; =Integrator::run= receives it). The core only carries
+it. Absent parts mean the daemon's own, so older clients still work. The CLI
+sends its environment and current directory; rofi sends its environment with
+the directory set to =$HOME=. Launched apps and opened files run in it, and a
+program is looked up on the client's =PATH=. It does not change what the daemon
+discovers (desktop-entry directories, locale, file roots). It is held for the
+one action and never stored or logged.
 
 * Apps
 The freedesktop provider scans =applications/= under =$XDG_DATA_HOME= then each
@@ -211,6 +241,7 @@ manifold.settings{
   opener     = "gio open",           -- opens files/folders (path appended)
   file_roots = { "~", "/mnt/data" }, -- folders to search (default: home)
   ignore     = { "*.o", "build/" },  -- extra gitignore-style patterns
+  prefixes   = { commands = "!" },   -- rebind a prefix; `= false` removes it
 }
 
 manifold.item{                       -- anything, in any domain

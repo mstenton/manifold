@@ -78,6 +78,9 @@ fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String
     let registry = registry
         .adapter(Arc::new(AppsAdapter))
         .adapter(Arc::new(FilesAdapter));
+    // Prefixes are registered by providers; the script may rebind or remove
+    // them once every provider is in (a clash or unknown name fails the build).
+    let registry = registry.rebind_prefixes(settings.prefixes.clone())?;
     Ok(lua::register_actions(registry, config))
 }
 

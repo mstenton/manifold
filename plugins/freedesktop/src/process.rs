@@ -9,7 +9,7 @@
 use crate::env::Env;
 use crate::terminal::{self, Terminal};
 use manifold_core::protocol::Check;
-use manifold_core::{Action, Integrator, Item, Outcome};
+use manifold_core::{Action, Context, Integrator, Item, Outcome};
 use manifold_domains::commands;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ impl Integrator for Process {
         commands::command_for(item, action).is_some_and(|c| !c.terminal || self.terminal.is_some())
     }
 
-    fn run(&self, item: &Item, action: &Action) -> Result<Outcome, String> {
+    fn run(&self, item: &Item, action: &Action, context: &Context) -> Result<Outcome, String> {
         let command = commands::command_for(item, action)
             .ok_or_else(|| format!("'{}' has no command to run", action.id))?;
         let argv = if command.terminal {
@@ -57,7 +57,7 @@ impl Integrator for Process {
         } else {
             command.argv
         };
-        spawn_detached(&self.env, &argv, self.cwd.as_deref())?;
+        spawn_detached(&self.env, &argv, self.cwd.as_deref(), context)?;
         Ok(Outcome::Done)
     }
 
@@ -84,13 +84,25 @@ impl Integrator for Process {
     }
 }
 
+/// Start `argv` detached. With a client `context`, the program runs in the
+/// client's environment (and is looked up on the client's `PATH`) and in the
+/// client's directory when it exists; what the context lacks falls back to the
+/// daemon's own (`env`, `cwd`).
 pub(crate) fn spawn_detached(
     env: &Env,
     argv: &[String],
     cwd: Option<&std::path::Path>,
+    context: &Context,
 ) -> Result<(), String> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
-    let resolved = env
+    let lookup = match context.var("PATH") {
+        Some(path) => Env {
+            path: Some(path.into()),
+            ..env.clone()
+        },
+        None => env.clone(),
+    };
+    let resolved = lookup
         .which(program)
         .ok_or_else(|| format!("command not found: {program}"))?;
     let mut command = Command::new(resolved);
@@ -99,7 +111,14 @@ pub(crate) fn spawn_detached(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(dir) = cwd.filter(|d| d.is_dir()) {
+    if let Some(vars) = &context.env {
+        command.env_clear().envs(vars);
+    }
+    let client_dir = context.cwd.as_deref().map(std::path::Path::new);
+    if let Some(dir) = client_dir
+        .filter(|d| d.is_dir())
+        .or(cwd.filter(|d| d.is_dir()))
+    {
         command.current_dir(dir);
     }
     // SAFETY: setsid is async-signal-safe and touches no Rust state.

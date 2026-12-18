@@ -7,7 +7,7 @@
 //! - an [`Integrator`] carries an action out against something outside
 //!   Manifold, and says whether it can.
 
-use crate::model::{Action, Item};
+use crate::model::{Action, Context, Item};
 use crate::protocol::Check;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,40 @@ pub struct Query {
     pub text: String,
     pub domain: Option<String>,
     pub scope: Option<String>,
+}
+
+/// A short text at the start of a query that narrows where it goes: a
+/// provider says "I answer to `>`", and the core turns `> df -h` into the
+/// query `df -h` scoped to the item `scope`. The core knows no prefix; it
+/// only keeps the table. See [`Registry::provider`] and
+/// [`Registry::rebind_prefixes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prefix {
+    /// Stable name, what configuration refers to to rebind or remove it.
+    pub name: String,
+    /// The default text (no whitespace, not empty).
+    pub text: String,
+    /// The id of the item the query is scoped to.
+    pub scope: String,
+}
+
+impl Prefix {
+    pub fn new(name: impl Into<String>, text: impl Into<String>, scope: impl Into<String>) -> Self {
+        Prefix {
+            name: name.into(),
+            text: text.into(),
+            scope: scope.into(),
+        }
+    }
+}
+
+/// A prefix as bound in a registry: who registered it, and the text in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Bound {
+    pub provider: String,
+    pub name: String,
+    pub text: String,
+    pub scope: String,
 }
 
 /// What carrying out an action led to.
@@ -117,6 +151,11 @@ pub trait Provider: Send + Sync {
     fn parent(&self, _id: &str) -> Option<String> {
         None
     }
+    /// Prefixes this provider answers to. The core rejects two bindings of
+    /// the same text (or the same name) with an error naming both providers.
+    fn prefixes(&self) -> Vec<Prefix> {
+        Vec::new()
+    }
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
@@ -135,7 +174,10 @@ pub trait Integrator: Send + Sync {
     /// Whether this integrator can carry out `action` on `item` right now.
     /// An action nobody can carry out is not offered.
     fn can_run(&self, item: &Item, action: &Action) -> bool;
-    fn run(&self, item: &Item, action: &Action) -> Result<Outcome, String>;
+    /// `context` is what the client knew when it acted (see [`Context`]); an
+    /// integrator uses what it needs and falls back to the daemon's own
+    /// environment for what is absent.
+    fn run(&self, item: &Item, action: &Action, context: &Context) -> Result<Outcome, String>;
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
@@ -150,6 +192,9 @@ pub struct Registry {
     pub(crate) adapters: Vec<Arc<dyn Adapter>>,
     pub(crate) integrators: Vec<Arc<dyn Integrator>>,
     pub(crate) usage: Arc<crate::usage::Usage>,
+    pub(crate) prefixes: Vec<Bound>,
+    /// Rebindings from configuration, by prefix name; `None` removes it.
+    overrides: std::collections::BTreeMap<String, Option<String>>,
 }
 
 impl Registry {
@@ -181,7 +226,84 @@ impl Registry {
                 }
             }
         }
+        for prefix in p.prefixes() {
+            let text = match self.overrides.get(&prefix.name) {
+                Some(Some(text)) => Some(text.clone()),
+                Some(None) => None,
+                None => Some(prefix.text.clone()),
+            };
+            let bound = Bound {
+                provider: p.name().into(),
+                name: prefix.name,
+                text: text.clone().unwrap_or_default(),
+                scope: prefix.scope,
+            };
+            if let Some(text) = &text {
+                check_prefix_text(text)?;
+            }
+            if let Some(other) = self.prefixes.iter().find(|b| b.name == bound.name) {
+                return Err(format!(
+                    "prefix name '{}' is registered by both provider '{}' and provider '{}'",
+                    bound.name, other.provider, bound.provider
+                ));
+            }
+            if text.is_some() {
+                if let Some(other) = self.prefixes.iter().find(|b| b.text == bound.text) {
+                    return Err(prefix_clash(&bound.text, other, &bound));
+                }
+                self.prefixes.push(bound);
+            } else {
+                // Removed by configuration: remembered by name only.
+                self.prefixes.push(Bound {
+                    text: String::new(),
+                    ..bound
+                });
+            }
+        }
         self.providers.push(p);
+        Ok(self)
+    }
+
+    /// Apply prefix changes from configuration: `name -> Some(text)` rebinds a
+    /// prefix, `name -> None` removes it. Fails if a name is unknown, a text is
+    /// not valid, or two prefixes end up with the same text (the message names
+    /// both providers). Call it once, after the providers are registered.
+    pub fn rebind_prefixes(
+        mut self,
+        changes: impl IntoIterator<Item = (String, Option<String>)>,
+    ) -> Result<Self, String> {
+        let changes: Vec<_> = changes.into_iter().collect();
+        for (name, text) in &changes {
+            let Some(bound) = self.prefixes.iter_mut().find(|b| b.name == *name) else {
+                let known: Vec<&str> = self.prefixes.iter().map(|b| b.name.as_str()).collect();
+                return Err(format!(
+                    "no prefix named '{name}' (known: {})",
+                    if known.is_empty() {
+                        "none".into()
+                    } else {
+                        known.join(", ")
+                    }
+                ));
+            };
+            match text {
+                Some(text) => {
+                    check_prefix_text(text)?;
+                    bound.text = text.clone();
+                }
+                None => bound.text = String::new(),
+            }
+            self.overrides.insert(name.clone(), text.clone());
+        }
+        let live: Vec<&Bound> = self
+            .prefixes
+            .iter()
+            .filter(|b| !b.text.is_empty())
+            .collect();
+        for (n, b) in live.iter().enumerate() {
+            if let Some(other) = live[..n].iter().find(|o| o.text == b.text) {
+                return Err(prefix_clash(&b.text, other, b));
+            }
+        }
         Ok(self)
     }
 
@@ -214,4 +336,20 @@ pub fn id_clash(id: &str, first: &str, second: &str) -> String {
     } else {
         format!("id '{id}' is claimed by both provider '{first}' and provider '{second}'")
     }
+}
+
+fn check_prefix_text(text: &str) -> Result<(), String> {
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "prefix '{text}' is not valid: it must be non-empty and contain no whitespace"
+        ));
+    }
+    Ok(())
+}
+
+fn prefix_clash(text: &str, first: &Bound, second: &Bound) -> String {
+    format!(
+        "prefix '{text}' is claimed by both provider '{}' (prefix '{}') and provider '{}' (prefix '{}')",
+        first.provider, first.name, second.provider, second.name
+    )
 }

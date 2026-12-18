@@ -125,7 +125,11 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Act { item, action } => {
             let outcome = connect::connect()?
-                .act(&item, action.as_deref())
+                .act_in(
+                    &item,
+                    action.as_deref(),
+                    Some(manifold_core::Context::from_process()),
+                )
                 .map_err(|e| e.to_string())?;
             output::acted(&item, action.as_deref(), &outcome, cli.json);
             match outcome {

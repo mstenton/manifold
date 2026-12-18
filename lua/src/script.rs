@@ -55,6 +55,15 @@ struct SettingsSpec {
     opener: Option<String>,
     file_roots: Option<Vec<String>>,
     ignore: Option<Vec<String>>,
+    prefixes: Option<std::collections::BTreeMap<String, PrefixSpec>>,
+}
+
+/// A prefix setting: new text, or `false` to remove it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PrefixSpec {
+    Text(String),
+    Off(bool),
 }
 
 #[derive(Deserialize)]
@@ -207,6 +216,20 @@ fn declare(lua: &Lua, collected: &Rc<RefCell<Collected>>, home: Option<&Path>) -
             if let Some(ignore) = spec.ignore {
                 s.ignore = ignore;
             }
+            for (name, value) in spec.prefixes.into_iter().flatten() {
+                s.prefixes.insert(
+                    name.clone(),
+                    match value {
+                        PrefixSpec::Text(text) => Some(text),
+                        PrefixSpec::Off(false) => None,
+                        PrefixSpec::Off(true) => {
+                            return Err(mlua::Error::runtime(format!(
+                                "manifold.settings: prefixes.{name} must be a text, or false to remove it"
+                            )));
+                        }
+                    },
+                );
+            }
             Ok(())
         })?,
     )?;
@@ -336,6 +359,23 @@ mod tests {
 
     fn err(script: &str) -> String {
         load_str(script, Some(home())).unwrap_err()
+    }
+
+    #[test]
+    fn prefixes_can_be_rebound_or_removed_by_name() {
+        let c = ok(
+            r#"manifold.settings{ prefixes = { commands = "!", files = false } }
+                      manifold.settings{ prefixes = { calc = "=" } }"#,
+        );
+        let p = &c.settings.prefixes;
+        assert_eq!(p["commands"].as_deref(), Some("!"));
+        assert_eq!(p["files"], None);
+        assert_eq!(p["calc"].as_deref(), Some("="));
+        let e = err(r#"manifold.settings{ prefixes = { commands = true } }"#);
+        assert!(
+            e.contains("prefixes.commands must be a text, or false"),
+            "{e}"
+        );
     }
 
     #[test]

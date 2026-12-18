@@ -15,8 +15,8 @@
 //! `docs/slices/01-apps-and-files.org` (milestone 5) for what was verified.
 
 use crate::connect;
-use manifold_core::Item;
 use manifold_core::protocol::{Request, Response};
+use manifold_core::{Context, Item};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
@@ -231,6 +231,13 @@ impl Frontend {
             id,
             item: item.id.clone(),
             action,
+            // A launcher has no working directory worth passing on: rofi's is
+            // wherever the compositor started it. Its environment is the
+            // session's, which is what launched programs should get.
+            context: Some(match std::env::var("HOME") {
+                Ok(home) if !home.is_empty() => Context::from_process_in(home),
+                _ => Context::from_process(),
+            }),
         };
         self.acting = Some((id, Box::new(item)));
         vec![Out::Send(request)]
@@ -244,6 +251,7 @@ impl Frontend {
                 partial,
                 done,
                 parent,
+                ..
             } if generation == self.generation => {
                 if self.waiting && (!items.is_empty() || done) {
                     self.items.clear();
@@ -452,6 +460,7 @@ mod tests {
             partial: false,
             done,
             parent: parent.map(Into::into),
+            scope: None,
         }
     }
 
@@ -482,9 +491,9 @@ mod tests {
     fn act(outs: &[Out]) -> (u64, String, Option<String>) {
         outs.iter()
             .find_map(|o| match o {
-                Out::Send(Request::Act { id, item, action }) => {
-                    Some((*id, item.clone(), action.clone()))
-                }
+                Out::Send(Request::Act {
+                    id, item, action, ..
+                }) => Some((*id, item.clone(), action.clone())),
                 _ => None,
             })
             .expect("an act")
@@ -605,6 +614,7 @@ mod tests {
             partial: true,
             done: true,
             parent: None,
+            scope: None,
         });
         assert!(
             page(&outs)["message"]

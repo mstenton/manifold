@@ -11,7 +11,7 @@
 //! The script sees one global table, `manifold`:
 //!
 //! ```lua
-//! manifold.settings{ terminal = "kitty", opener = "gio open",
+//! manifold.settings{ terminal = "kitty", opener = "gio open", prefixes = { commands = "!" },
 //!                    file_roots = { "~", "/mnt/data" }, ignore = { "*.o" } }
 //!
 //! manifold.item{ id = "proj:manifold", label = "Manifold", domain = "files",
@@ -49,6 +49,8 @@ pub struct Settings {
     pub file_roots: Option<Vec<String>>,
     /// Extra ignore patterns for file search (gitignore syntax).
     pub ignore: Vec<String>,
+    /// Prefix changes by prefix name: `Some(text)` rebinds, `None` removes.
+    pub prefixes: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// Everything `init.lua` produced.

@@ -176,17 +176,23 @@ fn entering_a_folder_browses_its_path_and_files_cannot_be_entered() {
     let folder = h.p("Projects");
     let folder = folder.to_str().unwrap();
     assert_eq!(
-        r.engine.act(folder, None).unwrap(),
+        r.engine.act(folder, None, &Default::default()).unwrap(),
         Outcome::Browse(folder.to_string())
     );
     // Through a symlink, the link's own path is browsed.
     let link = h.p("link-to-docs");
     assert_eq!(
-        r.engine.act(link.to_str().unwrap(), Some("enter")).unwrap(),
+        r.engine
+            .act(link.to_str().unwrap(), Some("enter"), &Default::default())
+            .unwrap(),
         Outcome::Browse(link.to_str().unwrap().to_string())
     );
     let file = h.p("zeta.txt");
-    assert!(r.engine.act(file.to_str().unwrap(), Some("enter")).is_err());
+    assert!(
+        r.engine
+            .act(file.to_str().unwrap(), Some("enter"), &Default::default())
+            .is_err()
+    );
 }
 
 #[test]
