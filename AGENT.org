@@ -93,10 +93,25 @@ qutebrowser, rofi or rofi-blocks installed:
 Keep the test as a script in the repo (=scripts/friend-test=). Record the
 distro, the command and the result in the slice doc.
 
-* Handoffs
-- Notes for unfinished work go in =.agent/handoff.org=, which git ignores.
-- Keep them short: the goal, where it stands, the next safe step.
-- Anything worth keeping goes in the slice doc or rustdoc instead.
+* Handoffs and the work log
+Two files in =.agent/=, both ignored by git. Keep them current *while you
+work*, not just at the end: a context reset or a crash must never cost the
+next agent more than a few minutes.
+- =.agent/log.org= is the running log. Append only, newest at the bottom, one
+  dated heading per piece of work (=** [2026-12-18 Fri 14:30] Milestone 2:
+  desktop entries=), then a few lines: what you did, what you ran and what it
+  showed, dead ends, and decisions made on the way. Add to it after each
+  meaningful step, not afterwards from memory.
+- =.agent/handoff.org= is a snapshot for whoever picks the work up next (you
+  after a reset, or another agent): the goal, where it stands, the next safe
+  step, anything uncommitted or still running (daemons, background jobs), and
+  traps you've found. Rewrite it, don't append. Update it at every stopping
+  point: before you start a long step, when a milestone finishes, and when
+  you stop for Marcus.
+- Read both when you start: the handoff first, then the end of the log.
+- Keep them short and factual. Neither is a record anyone else relies on:
+  anything worth keeping goes in the slice doc or rustdoc instead. Never put
+  secrets in them.
 
 * Teaching while you work
 - Explain consequential choices while they can still change.
@@ -109,6 +124,7 @@ distro, the command and the result in the slice doc.
 - Run =cargo fmt --check=, =cargo clippy --all-targets -- -D warnings= and
   =cargo test=.
 - Read the whole diff.
+- Update =.agent/handoff.org= and append to =.agent/log.org=.
 - Report what changed, what you checked, what you didn't, and anything left
   uncommitted.
 - Commit with a message that says why, not just what.
