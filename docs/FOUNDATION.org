@@ -64,6 +64,8 @@ logic the core depends on.
 An action applies to an item because of what the item is (its type and
 properties), not because of which provider produced it.
 
+An expired id must never silently designate a different invocation.
+
 ** The friend test                                                :invariant:
 On a common Linux distro, with none of my own tools installed, Manifold builds
 with one command and works with no config. A missing optional piece removes

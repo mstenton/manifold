@@ -188,3 +188,174 @@ A commit per numbered step. I bump nothing and tag nothing.
 
 ** Friend test (0.3.2, 2026-12-19)
 =scripts/friend-test= (podman): Arch Linux passed, Debian GNU/Linux 13 (trixie) passed; =friend-test local= passed before the step 5 commit. =cargo test= three times, fmt, clippy and rustdoc clean.
+
+* 0.3.3: contracts (plan approved 2026-12-19; building)
+FOUNDATION.org now carries, under "Items keep their meaning", the accepted
+invariant /An expired id must never silently designate a different invocation./
+(0.3.2 made it true). This slice makes the other contracts say what they do.
+
+** Findings checked against the code (all confirmed)
+1. *Offered is not dispatchable.* =Shell::can_run= answers true for =run= and
+   =show= whether or not the shell exists (=shell_found= is only used by
+   =doctor=), so a missing shell offers actions that fail. The daemon decides what
+   to offer from its own =PATH= but runs on the client's, and says nothing about
+   which. A program with a =/= in it (=./tool=) is checked against the daemon's
+   directory (=which= in =spawn.rs= and =env.rs=) but started in the client's.
+2. *Replacements.* =decorate= handles "a replaces b" only. If a replaces b and b
+   replaces c, or a and b replace each other, the result depends on adapter order
+   (an action can be dropped without a word). Only two-replacers-of-one is an
+   error today.
+3. *Provenance names a frontend.* =PrefixInfo.source= is ="lua"= or ="default"=
+   (=engine.rs=), and core text says =init.lua= in =protocol.rs=, =engine.rs=
+   (doctor) and =rank.rs= (explain). Core must not know how it was configured.
+4. *No literal text.* Text that starts with a prefix always expands. The only way
+   to avoid it today is to pass a =--domain= or =--scope= for an unrelated reason.
+5. *Unbounded and unabandonable.* The server reads requests with =lines()= (no
+   limit) and writes with =write_all= (no deadline) under the writer's lock, so a
+   client that stops reading blocks the query's thread and the heartbeat behind
+   it, and its work is cancelled only when the socket closes. The client's
+   =read_message= buffer has no limit either.
+6. *No written protocol.* Only comments in =protocol.rs= and an OVERVIEW section.
+7. *Group signals.* After the pid-1 accident (0.3.2) =stop.rs= and the test guard
+   refuse pid <= 1, but nine other =libc::kill= calls do not: =connect.rs= (two,
+   on a pid the *peer* reported in =hello=), =manifold/tests/cli.rs= (six) and
+   =manifold/tests/common/mod.rs= (two). A daemon that says it is pid 1 would get
+   SIGKILL from a client.
+
+** What I will build
+*** 1. One =kill_group= (and =kill_process=), used everywhere
+- New =core/src/signal.rs= (core gains a =libc= dependency, already in the
+  workspace; it is the OS, not a backend): =kill_process(pid, signal)=,
+  =kill_group(pid, signal)= and =group_exists(pid)=. Each refuses a pid that is
+  not above 1 or does not fit an =i32= with =InvalidInput=, naming the pid, and
+  otherwise returns the OS error (callers decide that "no such process" is fine).
+- Replace every =libc::kill= in =stop.rs=, =store.rs=, =connect.rs= and the
+  tests.
+- *=connect.rs= never signals a pid the peer said in =hello=* (approved change).
+  It signals the pid the *kernel* reports for the socket (=SO_PEERCRED=, read
+  with =getsockopt= by a new =signal::peer_pid(&UnixStream)=; std's =peer_cred=
+  is not stable). The =hello= pid stays for display (=status=, error text) only.
+  =kill_group='s guard remains the second check: a peer the kernel reports as
+  pid <= 1 is refused, and the error is the existing "could not be stopped (pid
+  N)"; nothing is signalled.
+- *A test that fails if =libc::kill= appears anywhere else in the workspace*
+  (it reads the sources), so the guard cannot be skipped by a later change.
+- Tests: pid 0, 1, -1 and 2^31 are refused and signal nothing; a real child is
+  stopped; =peer_pid= of a socket pair is this process; a fake "daemon" (a test
+  server in this process) whose =hello= claims pid 1 is not signalled, the
+  kernel's pid is the one that would be.
+*** 2. Replacement chains and cycles are named errors
+- In =decorate=, before anything is placed: an action that replaces itself, two
+  that replace each other, and an action that is both replaced and replacing
+  (a chain) each give an error that names the item, the actions and their
+  adapters, e.g. /item X: 'a' (adapter p) replaces 'b' (adapter q), which itself
+  replaces 'c'; a replacement cannot be replaced/. Nothing is silently dropped.
+  A replacement whose target is not offered stays fine (the target may be
+  unavailable).
+- Tests: self, 2-cycle, 3-chain, and that the existing one-replaces-one and
+  two-replacers cases are unchanged.
+*** 3. Offered means dispatchable
+- *The PATH rule (approved, written in OVERVIEW too):* the daemon resolves the
+  shell and the terminal wrapper *once, from its own =PATH=*, when it loads (and
+  on reload), and runs them *by that absolute path*. The command line inside the
+  shell runs with the *client's environment, =PATH= included*; the shell, not
+  the daemon, looks those programs up. Offer and dispatch use the same resolved
+  program: =can_run= for =run=, =show= and =terminal= is true only if it
+  resolved, and the spawn takes the resolved path, never a name. A missing shell
+  removes =run= and =show= (and =doctor= says so, as now); there is no case where
+  it is offered and then refused. Not found is a quiet absence, as the friend
+  test requires.
+- *Apps and files opened by the freedesktop plugin* keep looking the program up on
+  the client's =PATH= (else the daemon's), because that is what the user's shell
+  would find. What is offered is judged on the daemon's =PATH=. This cannot be one
+  rule without a client at listing time, so *the error says which*: /command not
+  found: foo (looked on the client's PATH)/ or /(the daemon's PATH)/. Written in
+  OVERVIEW and the protocol spec.
+- *Relative executables* (a program containing =/= that is not absolute) are
+  resolved against the directory the program will run in (the client's =cwd= if
+  it exists, else the daemon's), to an absolute path, *before* the check and the
+  start, in both spawn paths; the error names the directory. At offer time the
+  daemon's directory is the only one it has; that is said in the doc, not hidden.
+- Tests: a configured shell that does not exist: =list= and =item= show no =run=
+  or =show=, =act run= says there is no such action (not "cannot start"); client
+  =PATH= differing from the daemon's (found on one only, both ways, error names
+  which); =./tool= with the client's =cwd= holding it and the daemon's not.
+*** 4. A literal-text path, beside prefix expansion
+- *Wire (additive, defaults false):* =Query.literal=: "match the text as typed;
+  do not expand a prefix". It changes nothing when the query is already scoped or
+  has a domain (those never expand a prefix). CLI: =manifold search --literal
+  <words>= (and =list= is already scoped). rofi is unchanged; it keeps expanding.
+- *FOUNDATION.org (approved, added in this step, when it becomes true):* under
+  "No frontend is privileged", the accepted invariant /Every interaction shorthand
+  has an explicit request with the same effect. Clients can submit literal text./
+- Tests over a socket: a stable and a ranked query for =>echo= with and without
+  =literal= (without: the prompt scope; with: files and apps matching those
+  characters); the CLI flag; the =query= JSON shape with and without the field.
+*** 5. Bounded frames, write deadlines, cancel on a stalled client
+- *Limits (constants in =protocol.rs=, written in the spec):* a request line is at
+  most 1 MiB, a response line at most 32 MiB (a full 5000-item snapshot measured
+  at about 3 MB). Longer on the server: an =error= reply (/request too large (limit
+  1048576 bytes)/) and the connection is closed, since a cut line cannot be
+  resynchronised. Longer on the client: a named =io::Error=, and the buffer never
+  grows past the limit.
+- *Write deadline:* =set_write_timeout(10 s)= on the daemon's side of every
+  connection. Any failed or timed-out write marks the connection *broken*: the
+  socket is shut down, the current query is cancelled, later sends return false at
+  once, so the heartbeat and the rest cannot queue behind a dead client. A
+  half-written line is the reason the connection is dropped, not retried.
+- Other clients are unaffected: a test with a client that sends a large query and
+  never reads: the daemon cancels it and frees it within the deadline (the
+  deadline is a =Server= option so the test uses 300 ms), =doctor= from another
+  client answers meanwhile, and the client count returns to its old value.
+- *Behaviour change in the CHANGELOG:* a client that stops reading for 10 s is
+  disconnected.
+*** 6. The protocol, written down
+- New =docs/PROTOCOL.org= (I add a row to the table in AGENT.org): transport and
+  socket, framing and limits, =hello= and the version rule (protocol string and
+  build id, what a mismatch does), each request and response with one real
+  example, =gen= and cancellation, the *heartbeat* (a =results= with no =items= and
+  no =done=), the *final message without items* (the list did not change since
+  the last snapshot), =error= (including too large and shutting down), =act=
+  context, ids are opaque, and what is marked unstable.
+- *The examples are tested:* every block named =request= or =response= in the
+  spec is parsed by the real types in a core test, and each response's example
+  is checked against a reply the in-process server actually sends for it where one
+  can be had cheaply, so the document cannot drift. OVERVIEW's protocol section
+  shrinks to a summary that points at it.
+
+** Wire and compatibility
+*The protocol string becomes =0-unstable.4=.* An old daemon would ignore
+=literal= and expand the prefix, which is exactly the lie this slice removes, so
+the mismatch must be detected (it is: an old daemon is replaced like any stale
+one). Changes: =Query.literal= (new); =PrefixInfo.source= is ="default"= or
+="configured"= (was ="lua"=); documented size limits; too-large and
+slow-reader disconnects; the run-id and partial changes of 0.3.2 are already in
+=.3=. Rust API: =manifold_core::signal=, =Server= write deadline option.
+
+** Left out (written here so I do not drift)
+- No per-request timeouts for actions, no rate limits, no compression, no
+  reconnecting client, no change to what a heartbeat is.
+- The rank.rs borrow/clone cleanups, template parsing, CLI normalisation and the
+  history/usage privacy predicate stay for 0.3.4.
+- Provenance beyond =default=/=configured= (which file, which line) is not built.
+
+** Order of work (a commit per step, =friend-test local= before each)
+1. =signal.rs= and every call site, with the source-scanning test.
+2. Replacement errors; provenance wording (=configured=, no =Lua= in core, plus a
+   test that scans core's non-test source for =init.lua= and =lua=).
+3. Offered = dispatchable (shell/terminal resolved once, relative paths, PATH
+   named in errors).
+4. =literal= on the wire and CLI; protocol =0-unstable.4=.
+5. Limits, write deadline, cancel.
+6. PROTOCOL.org with tested examples; OVERVIEW, CHANGELOG 0.3.3 draft; fmt,
+   clippy, rustdoc, tests x3; both containers. I bump and tag nothing.
+
+** Questions (answered: Marcus approved the defaults on all five, 2026-12-19)
+1. Limits: request 1 MiB, response 32 MiB, write deadline 10 s. Default: as written.
+2. Shell and terminal resolved once from the daemon's =PATH= (not per request).
+   Default: yes. The alternative, resolving per request on the client's =PATH=,
+   makes the offer depend on a client that is not there at listing time.
+3. The spec is a new file =docs/PROTOCOL.org= with tested examples rather than a
+   longer OVERVIEW section. Default: new file.
+4. A test that bans raw =libc::kill= outside =signal.rs=. Default: yes.
+5. Bump to =0-unstable.4= (needed for =literal= to be honest). Default: yes.
