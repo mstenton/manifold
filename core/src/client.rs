@@ -7,7 +7,7 @@ use crate::protocol::{
     WireRank,
 };
 use crate::rank::Order;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -394,43 +394,47 @@ impl Reader {
 }
 
 fn read_message(reader: &mut BufReader<UnixStream>, pending: &mut Vec<u8>) -> io::Result<Response> {
-    loop {
-        match reader.read_until(b'\n', pending) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(_) if pending.ends_with(b"\n") => {
-                let message = serde_json::from_slice(pending).map_err(io::Error::other);
-                pending.clear();
-                return message;
-            }
-            // The stream ended in the middle of a message.
-            Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                let waited = reader
-                    .get_ref()
-                    .read_timeout()
-                    .ok()
-                    .flatten()
-                    .map_or_else(String::new, |d| {
-                        format!(" for {} s", d.as_secs_f32().round())
-                    });
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "the daemon has not answered{waited}; it may be stuck. \
-                         Run `manifold doctor`, or stop it and try again"
-                    ),
-                ));
-            }
-            Err(e) => return Err(e),
+    use crate::protocol::{Frame, MAX_RESPONSE, read_frame};
+    match read_frame(reader, pending, MAX_RESPONSE) {
+        Ok(Frame::Eof) => Err(io::ErrorKind::UnexpectedEof.into()),
+        Ok(Frame::Line) => {
+            let message = serde_json::from_slice(pending).map_err(io::Error::other);
+            pending.clear();
+            message
         }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            let waited = reader
+                .get_ref()
+                .read_timeout()
+                .ok()
+                .flatten()
+                .map_or_else(String::new, |d| {
+                    format!(" for {} s", d.as_secs_f32().round())
+                });
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the daemon has not answered{waited}; it may be stuck. \
+                     Run `manifold doctor`, or stop it and try again"
+                ),
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            pending.clear();
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the daemon sent a {e}"),
+            ))
+        }
+        Err(e) => Err(e),
     }
 }
+
 /// The sending half of a [`Client`] taken apart with [`Client::split`].
 pub struct Writer {
     writer: UnixStream,

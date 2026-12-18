@@ -8,8 +8,10 @@
 
 use crate::engine::Engine;
 use crate::plugin::{Cancel, Outcome, Registry};
-use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, StatusInfo, WireRank};
-use std::io::{self, BufRead, BufReader, Write};
+use crate::protocol::{
+    Check, Frame, Hello, MAX_REQUEST, PROTOCOL, Request, Response, StatusInfo, WireRank, read_frame,
+};
+use std::io::{self, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -83,6 +85,7 @@ struct Shared {
     /// these, so what an action started is registered before the daemon's owner
     /// stops what it owns.
     actions: Arc<Admission>,
+    options: Options,
 }
 
 /// How long a shutdown waits for actions already running to finish.
@@ -146,6 +149,28 @@ impl Drop for Admitted {
     }
 }
 
+/// How long a write to a client may make no progress before the client is
+/// treated as gone (see [`Options::write_deadline`]).
+pub const WRITE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Tunables of a server; the defaults are what the daemon runs with.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// A write to a client that makes no progress for this long fails, and the
+    /// connection is dropped: its query is cancelled, nothing more is sent, and
+    /// what it held is freed. A client that stops reading cannot hold a thread
+    /// (or the lock the heartbeat needs) forever.
+    pub write_deadline: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            write_deadline: WRITE_DEADLINE,
+        }
+    }
+}
+
 /// Serve until a client sends `shutdown`. Removes the socket on the way out.
 pub fn serve(registry: Registry, info: ServerInfo, listener: UnixListener) -> io::Result<()> {
     serve_with(registry, Reload::default(), info, listener)
@@ -154,9 +179,20 @@ pub fn serve(registry: Registry, info: ServerInfo, listener: UnixListener) -> io
 /// Like [`serve`], with a way to rebuild the registry on `reload`.
 pub fn serve_with(
     registry: Registry,
+    reload: Reload,
+    info: ServerInfo,
+    listener: UnixListener,
+) -> io::Result<()> {
+    serve_options(registry, reload, info, listener, Options::default())
+}
+
+/// Like [`serve_with`], with explicit [`Options`].
+pub fn serve_options(
+    registry: Registry,
     mut reload: Reload,
     info: ServerInfo,
     listener: UnixListener,
+    options: Options,
 ) -> io::Result<()> {
     let socket_path = listener
         .local_addr()?
@@ -174,6 +210,7 @@ pub fn serve_with(
         clients: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
         actions: Admission::new(),
+        options,
     });
     for stream in listener.incoming() {
         if shared.shutdown.load(Ordering::SeqCst) {
@@ -228,15 +265,56 @@ impl Shared {
 }
 
 /// Shared handle for writing one reply line at a time to a client.
+///
+/// A write that fails, or makes no progress for the write deadline, leaves a
+/// line half sent: the connection is *broken*. The socket is shut down (which
+/// ends the reading thread, which cancels the client's query), and every later
+/// send returns false at once instead of queueing behind a client that is not
+/// reading.
 #[derive(Clone)]
-struct Writer(Arc<Mutex<UnixStream>>);
+struct Writer(Arc<WriterInner>);
+
+struct WriterInner {
+    stream: Mutex<UnixStream>,
+    broken: AtomicBool,
+}
 
 impl Writer {
+    fn new(stream: UnixStream, deadline: Duration) -> io::Result<Self> {
+        stream.set_write_timeout(Some(deadline))?;
+        Ok(Writer(Arc::new(WriterInner {
+            stream: Mutex::new(stream),
+            broken: AtomicBool::new(false),
+        })))
+    }
+
+    fn broken(&self) -> bool {
+        self.0.broken.load(Ordering::SeqCst)
+    }
+
+    /// Drop the connection: nothing more is sent, and the reader wakes.
+    fn break_connection(&self) {
+        self.0.broken.store(true, Ordering::SeqCst);
+        let stream = self.0.stream.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Whether the line went out whole.
     fn send(&self, response: &Response) -> bool {
         let mut line = serde_json::to_vec(response).expect("responses always serialise");
         line.push(b'\n');
-        let mut stream = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        stream.write_all(&line).is_ok()
+        let mut stream = self.0.stream.lock().unwrap_or_else(|e| e.into_inner());
+        // Checked under the lock: a sender that waited for a stalled write sees
+        // the connection broken as soon as it gets in.
+        if self.broken() {
+            return false;
+        }
+        if stream.write_all(&line).is_ok() {
+            return true;
+        }
+        self.0.broken.store(true, Ordering::SeqCst);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        false
     }
 }
 
@@ -266,7 +344,9 @@ fn handle(shared: Arc<Shared>, stream: UnixStream) {
     let Ok(write_half) = stream.try_clone() else {
         return;
     };
-    let writer = Writer(Arc::new(Mutex::new(write_half)));
+    let Ok(writer) = Writer::new(write_half, shared.options.write_deadline) else {
+        return;
+    };
     let _count = ClientCount::new(&shared.clients);
     let mut state = ClientState {
         greeted: false,
@@ -274,12 +354,29 @@ fn handle(shared: Arc<Shared>, stream: UnixStream) {
         current: None,
     };
 
-    for line in BufReader::new(stream).lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match read_frame(&mut reader, &mut line, MAX_REQUEST) {
+            Ok(Frame::Line) => {}
+            Ok(Frame::Eof) => break,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                // A cut line cannot be resynchronised: say so, then close.
+                writer.send(&error(
+                    None,
+                    None,
+                    format!("request too large (limit {MAX_REQUEST} bytes)"),
+                ));
+                writer.break_connection();
+                break;
+            }
+            Err(_) => break,
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let request: Request = match serde_json::from_str(&line) {
+        let request: Request = match serde_json::from_slice(&line) {
             Ok(r) => r,
             Err(e) => {
                 writer.send(&error(None, None, format!("bad request: {e}")));
@@ -535,8 +632,8 @@ fn run_query(
                 if *done || cancel.is_cancelled() {
                     return;
                 }
-                if timeout.timed_out() {
-                    writer.send(&Response::Results {
+                if timeout.timed_out()
+                    && !writer.send(&Response::Results {
                         generation,
                         items: None,
                         ranks: Vec::new(),
@@ -544,7 +641,10 @@ fn run_query(
                         done: false,
                         parent: None,
                         scope: None,
-                    });
+                    })
+                {
+                    // The client is not taking messages: stop working for it.
+                    cancel.cancel();
                 }
             }
         });
@@ -557,8 +657,8 @@ fn run_query(
             !target.literal,
             cancel,
             &|snapshot| {
-                if !cancel.is_cancelled() {
-                    writer.send(&Response::Results {
+                if !cancel.is_cancelled()
+                    && !writer.send(&Response::Results {
                         generation,
                         items: Some(snapshot.items),
                         // Ranks only when ranking was asked for.
@@ -575,7 +675,10 @@ fn run_query(
                         done: false,
                         parent: None,
                         scope: None,
-                    });
+                    })
+                {
+                    // The client is not taking messages: stop working for it.
+                    cancel.cancel();
                 }
             },
         );

@@ -330,8 +330,12 @@ fn when_the_daemon_exits_runs_that_show_output_are_stopped_and_plain_runs_are_le
 /// A run whose shell leaves on SIGTERM but whose child ignores it (the child
 /// writes its pid to `pidfile`). Returns the run id and the child's pid.
 fn run_with_a_stubborn_child(w: &World, pidfile: &std::path::Path) -> (String, i64) {
+    // The child writes its own pid *after* it ignores SIGTERM, so a stop that
+    // comes as soon as the file exists cannot beat the trap (a race the pid
+    // written by the parent right after the fork lost under load). `exec`
+    // keeps the pid, and an ignored signal stays ignored across it.
     let run = w.show(&format!(
-        "(trap '' TERM; exec sleep 30) & echo $! > {}; wait",
+        "sh -c 'trap \"\" TERM; echo $$ > {}; exec sleep 30' & wait",
         pidfile.display()
     ));
     wait_for("the child to start", || {

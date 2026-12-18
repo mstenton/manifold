@@ -12,6 +12,67 @@ use serde::{Deserialize, Serialize};
 /// Protocol name and stability marker, exchanged in every hello.
 pub const PROTOCOL: &str = "0-unstable.4";
 
+/// The longest request line the daemon reads, in bytes (without the newline).
+/// A longer one is answered with an `error` and the connection is closed: a cut
+/// line cannot be resynchronised.
+pub const MAX_REQUEST: usize = 1 << 20;
+
+/// The longest response line a client reads (a full 5000-item snapshot is about
+/// 3 MB). A longer one ends the connection with an error that says so.
+pub const MAX_RESPONSE: usize = 32 << 20;
+
+/// What [`read_frame`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// `buf` now holds one whole line, without its newline.
+    Line,
+    /// The stream ended with nothing pending.
+    Eof,
+}
+
+/// Read one newline-ended line into `buf`, never holding more than `limit`
+/// bytes of it. A longer line is an `InvalidData` error (the rest of it is left
+/// unread; close the connection). A stream that ends in the middle of a line
+/// is `UnexpectedEof`: a message is complete only with its newline. If a read fails or times out half-way through a
+/// line, what was read stays in `buf`, so calling again with the same `buf`
+/// carries on where it stopped.
+pub fn read_frame<R: std::io::BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<Frame> {
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(a) => a,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            // The stream ended: cleanly between lines, or in the middle of one.
+            return if buf.is_empty() {
+                Ok(Frame::Eof)
+            } else {
+                Err(std::io::ErrorKind::UnexpectedEof.into())
+            };
+        }
+        let (take, found) = match available.iter().position(|b| *b == b'\n') {
+            Some(at) => (at, true),
+            None => (available.len(), false),
+        };
+        if buf.len() + take > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("message too large (limit {limit} bytes)"),
+            ));
+        }
+        buf.extend_from_slice(&available[..take]);
+        reader.consume(take + usize::from(found));
+        if found {
+            return Ok(Frame::Line);
+        }
+    }
+}
+
 /// Sent by both sides first. The daemon fills in `pid`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -328,6 +389,77 @@ mod tests {
         // An action from a client or daemon that never heard of the field.
         let old: crate::Action = serde_json::from_str(r#"{"id":"x","label":"X"}"#).unwrap();
         assert!(old.counts_as_use);
+    }
+
+    /// A reader that hands out its pieces one read at a time, failing with
+    /// `WouldBlock` where a piece is `None` (a read timeout).
+    struct Pieces(std::collections::VecDeque<Option<Vec<u8>>>);
+
+    impl std::io::Read for Pieces {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(None) => Err(std::io::ErrorKind::WouldBlock.into()),
+                Some(Some(bytes)) => {
+                    out[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_is_one_line_bounded_and_survives_a_timeout_half_way() {
+        let mut reader = std::io::BufReader::new(Pieces(
+            [
+                Some(b"{\"a\":".to_vec()),
+                None, // the read timed out in the middle of a line
+                Some(b"1}\nsecond\n".to_vec()),
+                Some(b"no newline".to_vec()),
+            ]
+            .into(),
+        ));
+        let mut buf = Vec::new();
+        let first = read_frame(&mut reader, &mut buf, 100).unwrap_err();
+        assert_eq!(first.kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(buf, b"{\"a\":", "what was read stays");
+        assert_eq!(read_frame(&mut reader, &mut buf, 100).unwrap(), Frame::Line);
+        assert_eq!(buf, b"{\"a\":1}");
+        buf.clear();
+        assert_eq!(read_frame(&mut reader, &mut buf, 100).unwrap(), Frame::Line);
+        assert_eq!(buf, b"second");
+        buf.clear();
+        // A stream that ends in the middle of a line is an error, not a line.
+        let e = read_frame(&mut reader, &mut buf, 100).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+        buf.clear();
+        assert_eq!(read_frame(&mut reader, &mut buf, 100).unwrap(), Frame::Eof);
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_refused_without_being_held() {
+        let long = vec![b'x'; 5000];
+        let mut line = long.clone();
+        line.push(b'\n');
+        for limit in [4999, 100, 0] {
+            let mut reader = std::io::BufReader::with_capacity(64, &line[..]);
+            let mut buf = Vec::new();
+            let e = read_frame(&mut reader, &mut buf, limit).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+            assert!(
+                e.to_string().contains(&format!("limit {limit} bytes")),
+                "{e}"
+            );
+            assert!(buf.len() <= limit, "held {} bytes over {limit}", buf.len());
+        }
+        // Exactly the limit is fine.
+        let mut reader = std::io::BufReader::with_capacity(64, &line[..]);
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_frame(&mut reader, &mut buf, 5000).unwrap(),
+            Frame::Line
+        );
+        assert_eq!(buf, long);
     }
 
     #[test]

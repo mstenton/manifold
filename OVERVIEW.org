@@ -396,6 +396,21 @@ history (=commands.json=) in =$XDG_STATE_HOME/manifold/=;
 config =$XDG_CONFIG_HOME/manifold/init.lua=. Nothing is written elsewhere. If
 =XDG_RUNTIME_DIR= is unset, clients say so and stop.
 
+** Limits, and a client that stops reading
+One message is one line of JSON. The daemon reads at most 1 MiB (=MAX_REQUEST=)
+for a request line; a longer one is answered with an =error= ("request too
+large (limit 1048576 bytes)") and the connection is closed, since a cut line
+cannot be resynchronised. A client reads at most 32 MiB (=MAX_RESPONSE=) for a
+response line (a full 5000-item snapshot is about 3 MB) and fails by name when
+the daemon sends more. A message is complete only with its newline: a stream
+that ends in the middle of one is an error, not a message.
+
+Every write to a client has a deadline (10 s without progress, =Options::
+write_deadline=). A client that stops reading is dropped: the socket is shut
+down, its running query is cancelled, nothing more is sent to it, and it no
+longer counts in =status=. Other clients never wait for it; a send queued behind
+its stalled write fails at once when the connection is found broken.
+
 ** Shutting the daemon down
 A client's =shutdown= request (what a reinstall sends), SIGTERM and SIGINT are
 the same thing: the daemon stops serving, removes its socket, and stops the runs
