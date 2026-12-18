@@ -1,0 +1,181 @@
+#+title: Slice 04: consolidation (0.3.2 to 0.3.4)
+#+date: [2026-12-19 Sat]
+
+One doc for the consolidation patches that follow the independent review of
+v0.3.1 (=docs/reviews/0.3-consolidation.org=). Each patch has its own section.
+Status: *0.3.2 plan approved (defaults on all four questions); building.* Main is on =0.3.2-dev= (cb350c6).
+
+* 0.3.2: nothing lies (plan, waiting for Marcus's yes)
+Takes only the findings where Manifold tells a consumer something untrue. Not
+in it: action availability, provenance, literal text, client reliability and the
+protocol spec (0.3.3), performance (0.3.4), the snapshot model (0.4).
+
+** Findings checked against the code (all five confirmed)
+1. *File results hide what they dropped: confirmed.* =plugins/filesystem/src/
+   provider.rs= keeps =max_results= (200) with =select_nth_unstable_by_key=, and
+   =partial= is set only when a walk is incomplete (=!view.complete=) or the
+   1.5 s budget ran out. A finished search with more than 200 matches says
+   =partial=false=; the test =only_the_best_results_are_returned_and_that_is_not_partial=
+   asserts exactly that. The selection key is (class, closeness, length) with
+   =Rank::new(.., used 0, ..)=, so *use is not in it*, and ties at the cut fall
+   to the unstable select, i.e. traversal order. The core's own 5000 cap does
+   set =partial= (=Merged.cut=, =partial || list.cut=); that part is right, and
+   gets a test. Docs contradict: OVERVIEW.org:192 says "not partial";
+   OVERVIEW.org:324 and CHANGELOG.org:40 say partial.
+2. *Two copies of one file: confirmed.* Each root is searched on its own and the
+   hits are joined by =root.join(rel)=; nothing deduplicates. =Merged::merge=
+   appends every candidate and decorates only the first copy of an id
+   (=decorated.insert(id)=), so the second copy is in the list without actions.
+3. *Browsing lies: confirmed.* =listing::item_for= needs =path.file_name()=, which
+   =/= does not have, so =item /= is nothing; =Provider::parent("/tmp")= returns
+   ="/"=, which then does not resolve. =listing::children= turns a failed
+   =read_dir= into an empty list (and drops entry errors). The walk skips errors
+   without counting them.
+4. *Run ids repeat: confirmed.* =Store.epoch= is =now()= in seconds and the
+   counter starts at 0 in each store: =run:<secs>-<n>=. Two daemons started in
+   one second hand out the same first id.
+5. *Capture ends with the shell, not the pipe: confirmed.* =Shell::start= calls
+   =store.finish= when =child.wait()= returns (an error there is dropped).
+   =running_captured= and =request_stop= only look at runs with =ended= unset, so
+   after =sleep 30 & echo done= under =show= the group is invisible to stop and to
+   shutdown. =setsid()='s return value is ignored in both =spawn.rs= and
+   =freedesktop/src/process.rs=. =server.rs= runs each =act= on a detached
+   thread, and the accept loop returns on shutdown without waiting for them, so
+   =stop_captured= can run before a start has registered its run.
+
+** What I will build
+*** 1. File results are honest about what they dropped
+- *Provider:* mark the sink partial whenever hits were dropped at the cut (both
+  orders; the provider does not know the order). Select with a total key
+  (class, closeness, length, *absolute id*), so the surviving set does not depend
+  on traversal order. The core's cap is already flagged; add a test.
+- *Used files beyond the shortlist (ranked only).* Providers must not learn about
+  use, so the core does it: after the providers answer, a *ranked, unscoped or
+  domain-scoped* query takes the ids with recorded use (frecency, best first, at
+  most 200), asks the providers to describe each (new, additive
+  =Provider::describe(id) -> Option<Candidate>=: the name, aliases, context and
+  depth for an id; default =resolve= plus the label, the filesystem provider
+  adds the path relative to its root, as its own results do), rates them with
+  the query's =Scorer= like any candidate, and merges the ones that match and
+  are not already in the list. The provider only describes an id it is asked
+  about; it never sees a count. A stable query skips this (and reads no use). A
+  scope that is a folder or a run does not need it (the listing is complete).
+  *Three edges, each tested (approved by Marcus):*
+  - /Rescue respects the query's targets./ Only providers the query targets are
+    asked to describe (a =domain= limits it to providers that =serve= it), and a
+    scoped query rescues nothing outside its scope: an id counts only if it is
+    inside the scope (for a folder scope, a direct child; the listing is already
+    complete, so in practice scoped queries rescue nothing).
+  - /A used id that no longer exists describes as nothing./ A deleted file, a
+    path outside every root, or one the root's ignore rules now hide: =describe=
+    returns =None= and the id is skipped (no error, no placeholder). The usage
+    entry is left alone.
+  - /One id, one item./ A rescued id already in the list (the shortlist had it)
+    is not added again; the list never holds an id twice.
+  Cost: up to 200 stats per ranked query; I will measure it on the fixture and
+  report it.
+- Fix OVERVIEW.org:192 and 324 and the CHANGELOG line; the docs say: bounded,
+  =partial= says so, ranked adds used files, stable does not.
+- *Tests* (over a socket, both orders): 199, 200 and 201 matches (partial only at
+  201), a late exact hit, reversed traversal giving the same set (roots in
+  opposite order and a reversed chunk order), and a used file beyond the cut
+  present in ranked and absent in stable.
+*** 2. One file, one item
+- Remove repeated roots when the provider is built, and when roots are nested
+  dedupe hits by absolute id *before the cut*, keeping the better match (the
+  context differs per root: =src/a.rs= against =a.rs=). Each root keeps its own
+  ignore rules: a file is a hit from a root only if that root's walk kept it.
+  Only done when roots overlap, so the common case pays nothing.
+- Tests: nested roots, repeated roots, with an opener integrator; the single
+  result equals =manifold item <id>= (same actions).
+- The review's "reject ambiguous owners across providers": the core already
+  refuses two providers resolving one id (=id_clash=); I will add a test and
+  change nothing.
+*** 3. Browsing tells the truth
+- =/= gets the label =/=. A folder that cannot be read gives a *scoped error*
+  (new, additive =Sink::fail(message)=; the engine turns it into the existing
+  error reply for a scoped query, so the wire does not change) instead of an
+  empty list. Entries that fail individually are skipped but counted. Deliberate
+  exclusions stay (broken links, sockets, devices).
+- The walk counts the folders it could not read; =doctor='s file index line says
+  "N folder(s) could not be read" and the check is degraded.
+- Tests (ordinary user; skipped with a message if the test runs as root):
+  =item /=, the parent of =/tmp= resolves, a mode-000 folder gives an error that
+  names it, and doctor reports the unreadable one after a walk.
+*** 4. A run id names one run, forever
+- Each =Store= gets an incarnation: 64 random bits (=/dev/urandom=, falling back
+  to clock and pid), in the id: =run:<incarnation>-<n>=. Opaque to clients, as
+  documented. =Store::at(clock)= for tests. Reload keeps sharing the store, so
+  ids survive it.
+- Test: two stores with the same clock; neither resolves the other's first run.
+  A stop or rerun on an id from a past daemon fails with "no longer remembered".
+*** 5. A run is owned until its output is closed
+- A captured run has two facts: what history shows (=ended= when the shell
+  exits, unchanged) and whether it still *holds its pipe*. The drain thread
+  releases it at EOF. =running_captured=, =request_stop= and the stop watcher use
+  "holds the pipe", so a leader that exited with a child on the pipe can still be
+  stopped, and shutdown kills its group. An ended run that still holds its pipe
+  offers =stop= (property =holds_output=); otherwise nothing visible changes.
+- *Shutdown:* the core closes admission (an =act= after the shutdown request is
+  refused with "the daemon is shutting down"), counts in-flight action workers,
+  and =serve= waits for them (up to 5 s) before it returns; only then does the
+  daemon call =stop_captured=. The core knows nothing of shells: it only counts
+  its own workers.
+- =setsid= must succeed in both spawn paths (a failure becomes the start's
+  error). Wait and signal failures are reported: a failed =wait= marks the run
+  ended with the reason; =kill= failures other than "no such group" come back from
+  =stop=, and =stop_captured= collects them. Both are kept in the store and shown
+  as a degraded line in =doctor= (the daemon has no log file).
+- Tests (the private reaper; nothing left running): leader exits while a child
+  holds the pipe, then stop kills it, and separately shutdown kills it; shutdown
+  during a slow start waits for the start to register and then stops its group;
+  a plain =run= survives shutdown; the id-in-flight refusal after shutdown.
+
+** Simplifications folded in (only where I am already in the code)
+- Sort once: =Engine::rank= sorts each batch and =Merged::merge= sorts the whole
+  list again. I am changing both for the used-id injection, so rank only rates and
+  =merge= orders. (The provider's own sort of its survivors stays: it feeds the
+  cut.)
+- The provider's selection key already changes for the id tie-break; I will take
+  the review's bounded heap *only if* the total-key select is not simple enough.
+  Not otherwise.
+- Not folded in: the rank.rs borrow/clone cleanups, template parsing, CLI
+  normalisation, history/usage privacy predicate, the timing gaps (0.3.3/0.3.4,
+  none touch code I change here).
+
+** Wire and compatibility
+No wire change: errors use the existing =error= reply, the new requests are
+none, =partial= already exists. *The protocol string stays =0-unstable.3=.* New
+Rust API only (=Provider::describe=, =Sink::fail=, =Store::at=).
+Behaviour changes that the CHANGELOG will say plainly: a finished file search
+with more than 200 matches used to say =partial=false= and now says =true=; a
+ranked search can now include a used file the shortlist dropped; one file in
+overlapping roots was two results and is one; browsing an unreadable folder was
+an empty list and is an error; =/= was unresolvable; run ids change shape.
+
+** Order of work
+1. Dedupe, honest cut, total tie key, partial in both orders; tests; docs 192/324.
+2. =Provider::describe= and the core's used-id injection; ranked/stable tests.
+3. Browsing (root label, =Sink::fail=, walk error count, doctor).
+4. Run incarnation.
+5. Pipe ownership, shutdown admission, =setsid=, wait/signal reports.
+6. OVERVIEW, CHANGELOG 0.3.2 draft, fmt/clippy/rustdoc, tests x3,
+   =friend-test local= before each commit, both containers at the end.
+A commit per numbered step. I bump nothing and tag nothing.
+
+** Questions (my default if you say nothing)
+1. Used files beyond the cut come from a new =Provider::describe= the core calls
+   (above). Alternative: only =resolve=, which loses the path context, so a path
+   query could not match them. Default: =describe=, falling back to =resolve=.
+2. A run that is =ended= but still holds its pipe offers =stop= again (so a user
+   can kill the leftover). Default: yes.
+3. Cap on used ids examined per ranked query: 200. Default: 200.
+4. The review's two proposed FOUNDATION lines ("Every interaction shorthand has an
+   explicit request"; "An expired id must never silently designate a different
+   invocation"): finding 4 is the second one. Propose it; do not edit the file.
+
+** Proposed changes to FOUNDATION.org (lines only, for Marcus to decide)
+- Under "Items keep their meaning": /An expired id must never silently designate
+  a different invocation./ (0.3.2 item 4 makes this true.)
+- Under "No frontend is privileged": /Every interaction shorthand has an explicit
+  request with the same effect. Clients can submit literal text./ (0.3.3.)

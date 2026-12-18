@@ -1,0 +1,420 @@
+#+title: Manifold 0.3 consolidation review
+#+date: [2026-12-19 Sat]
+
+* Read this first
+- Fix completeness first. A finished search for =config= found 48,800 matches,
+  returned 200 and said =partial=false=. A script cannot tell it lost 48,600.
+- Fix ownership before more clients hold ids. Two daemon starts in one second
+  can give different runs the same id. A captured grandchild can survive shutdown.
+- Keep scope, ordering and lookup. The CLI can reproduce rofi's final queries.
+  The remaining launcher assumptions are in interpreting text, choosing which
+  items survive, and turning status into searchable items.
+- Keep the existing crates. An ASCII rejection check cut =config= scoring
+  from 104 to 11 ms. Try that before keeping per-client search state.
+- Four walk workers preserved shallow-first traversal in 116 ms versus
+  350 ms serially. File kind comes with the directory entry. Infer MIME
+  from names on demand and avoid reading metadata for every file.
+
+Source review of v0.3.1 (eaa2c49), against docs/FOUNDATION.org. Locations
+below are relative to the repository. Costs cover a fix and regression tests.
+
+* Findings
+** High / medium cost — A successful search can hide most matches
+=plugins/filesystem/src/provider.rs:93-155= selects 200 by class, score
+without usage, then length. Only an incomplete walk or deadline sets partial.
+=core/src/engine.rs:87= does flag its own 5,000 cut. OVERVIEW.org:192 agrees
+with the provider, OVERVIEW.org:324 and CHANGELOG.org:40 promise the opposite.
+Stable sorts the survivors. Ties at the cut depend on traversal order, and even
+a frequent exact match can be discarded before ranked ordering sees it.
+
+Flag every actual cut in both orders. Break selection ties by id. Specify that
+ranking applies within the shortlist unless selection also incorporates use.
+=plugins/filesystem/tests/files.rs:328= asserts the wrong flag and checks only
+length, so arbitrary hits would pass. Test 199/200/201, a late exact hit and
+reversed traversal over a socket in both orders. Keep walk readiness separate
+from completeness when polling (=manifold/tests/files.rs:81=).
+
+** High / small cost — A stale id can act on another run
+=plugins/shell/src/store.rs:65,87,105= uses daemon start seconds and a counter
+reset per store. Restart in the same second and the first id repeats. A saved
+=stop= or =rerun= can target a different command. Give each store a unique
+incarnation in its opaque ids. Create two stores with the same clock and check
+that neither resolves the other's first run. Keep reload sharing the store.
+
+** High / medium cost — Shell exit is not the end of capture
+=plugins/shell/src/integrator.rs:58-71= marks completion on shell exit and
+ignores wait errors. =plugins/shell/src/store.rs:183= excludes ended runs from =stop_captured=
+(=plugins/shell/src/stop.rs:57=). With =sleep 30 & echo done= under =show=,
+the shell can exit while sleep holds the pipe. The page stops waiting after
+300 ms (=plugins/shell/src/provider.rs:30,193=). The drain can live on and
+shutdown misses the group. Separately, =core/src/server.rs:112,306= detaches
+action workers. Shutdown can pass =manifold/src/daemon.rs:66= before a spawn
+registers. These are code paths, not observed leak counts.
+
+Track pipe ownership through EOF independently of visible history. Close
+admission and drain pending starts before stopping owned groups. Report wait
+and signal failures (=stop.rs:23=). Require a successful setsid in both
+=plugins/shell/src/spawn.rs:101= and
+=plugins/freedesktop/src/process.rs:127=. Test leader exit, shutdown during
+start and a plain run that must survive, using the existing private reaper.
+
+** High / medium cost — Overlapping roots can yield conflicting copies
+=plugins/filesystem/src/provider.rs:52,101= walks each root independently.
+=core/src/engine.rs:84-96= appends every hit but decorates only the first
+copy of each id. With roots =/work= and =/work/src= one file can consume two
+slots and appear with and without actions. This defeats lookup by stable id.
+Deduplicate files by absolute item id before the cut, retaining the best
+match and each root's ignore semantics. Test nested and repeated roots with
+an opener and compare the sole result to =item=. Reject ambiguous owners
+across providers rather than silently choosing a copy.
+
+** Medium / small cost — Browsing can report a false empty directory
+=plugins/filesystem/src/listing.rs:12,36-52= requires a filename even for
+=/=, returns empty on read failure and flattens entry errors.
+=provider.rs:223= can still return =/= as parent of =/tmp=. Following that
+parent fails resolution. =walk.rs:239= also skips walk errors. Give the root
+a label, return a scoped error for unreadable directories and report incomplete
+walks with a diagnostic count. Check =item /= and a denied temporary folder
+as an ordinary user. Preserve deliberate exclusions such as broken links.
+
+** Medium / medium cost — Availability and dispatch have different rules
+=plugins/shell/src/integrator.rs:90,134= offers run/show even when doctor
+reports a missing shell. =manifold/tests/cli.rs:451= expects failure only at
+act. An absent configured executable is a config error, but a genuinely
+missing optional backend should remove the ability under the friend test.
+Check availability consistently, including rerun, and specify which PATH
+counts. A client-only executable makes a daemon-only check insufficient.
+
+=core/src/plugin.rs:207= explicitly defines registration order as fallback.
+This is deterministic today. Still, =core/src/engine.rs:159,613= checks
+“any” then runs “first”. A Lua replacement named =open= carrying argv can
+match Process and Open (=plugins/freedesktop/src/lib.rs:58=, =open.rs:66=).
+Moving registration can silently change what runs. Make domain handlers
+decline actions carrying an overriding command. Test both orders.
+=plugins/freedesktop/src/env.rs:142= and =plugins/shell/src/spawn.rs:14=
+also repeat executable lookup. Both can check a relative path in the daemon's
+directory before setting the child's cwd. Resolve relative to the intended
+cwd once. Share process preparation outside core, keeping terminal selection
+and shell syntax local. Test different daemon and client directories.
+
+** Medium / medium cost — The core interprets interaction conventions
+=core/src/engine.rs:325-340,454= rewrites every unrestricted query, including
+stable requests. A client cannot search all domains literally for a leading
+bound prefix. Keep expansion available at the request boundary, with a literal
+path through CLI and wire. Separate expansion, scope validation and execution
+in =query_ordered= so the engine receives an unambiguous target.
+
+=core/src/rank.rs:28-39,242,306= calls a field context but gives slash and
+path matching special meaning. This also affects a future non-path context.
+=engine.rs:266= bypasses matching for pinned layout rows.
+=plugins/shell/src/provider.rs:90,118,171= makes status, notes and lines one
+type, turns blank lines into spaces and uses groups as line numbers. A script
+cannot reliably recover plain output by type. Keep provider ordering, separate
+status from content and make path semantics explicit where supplied. Leave the
+rofi echo workaround in rofi. It is client interaction state.
+
+** Medium / small cost — Configuration leaks through the shared contract
+=core/src/engine.rs:499,650=, =core/src/protocol.rs:180= and
+=core/src/rank.rs:490= name Lua or init.lua. Comparing final and default
+text even mislabels an explicit identical binding. Carry actual provenance
+from assembly using generic default/configured terms. Test an explicit default,
+removal and a non-Lua registry. =manifold/tests/layout.rs:28= checks dependencies
+and cannot detect this knowledge. I found no rofi-specific execution branch
+in core.
+
+** Medium / medium cost — Settle action composition before freezing Lua
+=core/src/engine.rs:166-202= uses four parallel arrays for replacement.
+If B replaces A and C replaces B, the loop can place B at A and C at B.
+A cycle can likewise put both actions back. =lua/src/script.rs:391= checks
+only the spelling of a replacement target. Reject chains and cycles with
+named errors for now, preserving same-id overrides. Split selection from
+default inheritance and test permutations through a real reload and =item=.
+
+=lua/src/script.rs:363= expands a property named path in every domain, even
+an extension's opaque string. Restrict conversion to declared path fields.
+Document string splitting versus argument arrays (=script.rs:241=) and the
+reserved template names (=lua/src/rules.rs:93=). Lua rules finish argv during
+decoration, and =core/src/model.rs:91= has only text/list parameters.
+=Request::Act= (=core/src/protocol.rs:53=) accepts no answer. That is the
+obstacle to prompted input. Do not freeze finished argv as the input model.
+
+** Medium / medium cost — A stalled peer can keep workers blocked
+=core/src/server.rs:166-170,208,287,306= reads unbounded lines, spawns per
+request and holds the writer mutex across blocking writes. Cancellation
+cannot interrupt that write. The timer also emits while holding the merge
+lock (=core/src/engine.rs:395-410=). Bound frames and outstanding work, put
+a deadline on writes and cancel on failure. Test a non-reading socket with a
+large response while another client keeps querying. I found no obvious
+unchecked unwrap of malformed wire JSON.
+
+Before stabilising, specify hello compatibility (the server ignores the
+offered version at =server.rs:249=), positive increasing generations
+(=server.rs:204,273=), uncorrelated parse errors and whether cancellation
+gets a final message. =core/src/client.rs:111= consumes unrelated replies.
+Document single outstanding synchronous calls and test interleaved requests
+with raw JSON. =core/src/protocol.rs:4,52,97= incorrectly implies hello has
+an id, the first action is default, and every snapshot is ranked. The declared
+default wins (=engine.rs:600=). Publish examples including a heartbeat, a
+final message without items and an error.
+
+** Medium / medium cost — The snapshot model assumes a finite list
+=core/src/engine.rs:90,115,378= caches decoration by id, compares only
+(id, rank) for redraw and chooses the first provider reporting a parent.
+A value or action change alone cannot invalidate that comparison. Today's
+merge appends instead of updating. =core/tests/merging.rs:129= supplies an
+empty batch, so it passes even if snapshot equality is removed. Test a
+nonempty batch falling wholly below the cut and a changed same-id value.
+Make identity and change detection explicit before live updates. One current
+generation per connection (=server.rs:280=) and a blocking provider loop
+(=engine.rs:398=) also obstruct independent subscriptions. A single parent
+for “back” cannot express several relationships. Keep those future features
+out of consolidation.
+
+** Low / small cost — CLI parity is better than the documentation
+=manifold/tests/cli.rs:533,594= covers scoped text, discovery and lookup.
+=manifold/src/output.rs:52= preserves scope, parent and partial in JSON.
+=search --order ranked ''= reproduces the initial rofi query. Empty text
+lists a domain's provider-defined contents, never an exhaustive file export.
+Standing scopes exclude discovered runs and folders by design. No additional
+list verb needed.
+
+=manifold/src/main.rs:219-226= sends process context. Running from HOME
+reproduces rofi (=rofi.rs:288=), though a script cannot request omitted
+context directly. The CLI prints only the final snapshot and shutdown
+prints no JSON. Query failures can exit with plain stderr even under
+=--json=. Document the distinction and provide machine-readable failures
+and shutdown acknowledgement. Decide on streamed CLI results before push.
+Correct OVERVIEW.org:9,156,201,335 (tag, client environment, explicit command
+scope, ranked explain) and CHANGELOG.org:42 (successful actions marked
+=counts_as_use= count). =core/tests/server.rs:630= checks file writes and
+rank effects in process. It cannot detect a discarded usage read. Instrument
+reads if zero reads is a performance promise.
+
+* Simplifications worth making alongside the fixes
+** Medium / small cost — Sort each merged list once
+=plugins/filesystem/src/provider.rs:137= sorts survivors, =core/src/engine.rs:288=
+sorts the rated batch, then =engine.rs:86= sorts the combined list. Keep the
+cut, rate without sorting, order once at merge. Compare complete snapshots
+and equal-score ties. =core/src/rank.rs:501,534,562= also stores depth twice,
+counts characters during comparisons and clones two domains per stable
+comparison. Borrow domains, use rank.depth and compute ranked tie keys once.
+The dominant cost is still scanning. Do not introduce a second ranking model.
+
+** Medium / small cost — Close two timing gaps
+=core/src/server.rs:445-453= waits before checking finished. A fast query
+can notify before the heartbeat worker starts waiting, leaving that thread
+asleep for two seconds after done. Check the predicate before waiting.
+=core/src/engine.rs:392-419= polls every 10 ms and joins the sleeper even
+on completion. Wake on completion or the next snapshot deadline. Keep the
+heartbeat in the server. Test delayed worker startup and time to worker exit,
+since timing the last socket byte misses the race.
+
+** Low / small cost — Reduce paths through the same operation
+- =manifold/src/main.rs:167-196= differs only in domain and words for list
+  and search. Normalize once and share execution. =manifold/src/output.rs:52=
+  converts the result to JSON and clones every rank before moving them into
+  items. Take ownership of the removed array. Preserve stable JSON fixtures.
+- =core/src/engine.rs:302,433,555= exposes two ranked wrappers including a
+  mutex to collect only the last snapshot, and a tuple prefix table unused
+  by doctor. Internal callers are tests or wrappers. Move collection into
+  test support, test the real prefix table and retire redundant public paths
+  at an API boundary. Correct =core/src/plugin.rs:102= promising immediate
+  delivery despite snapshot throttling.
+- =lua/src/rules.rs:40,52,112= parses templates at validation and again for
+  each item, inserts NUL delimiters and looks up each placeholder twice.
+  Parse words once into literals and substitutions, reject embedded NUL,
+  then render directly. Test escaped braces and absent properties.
+- =manifold/src/rofi.rs:118,293,356,372= boxes an item just to compare a
+  request number. Keep the number alone. Apply the generation guard to
+  errors too, so a late error cannot overwrite a newer page. Replay that
+  sequence in the frontend tests.
+- =plugins/shell/src/history.rs:50= and =domains/src/commands.rs:83= encode
+  leading-space privacy separately. Share the line predicate, keeping the
+  id decoder in domains. Keep separate history and usage formats. Both
+  clone full snapshots even without a destination (=history.rs:111=,
+  =core/src/usage.rs:160=). Skip that work after updating in-memory state.
+
+* Measurements
+Ryzen 5 7600X, Linux tmpfs, private HOME, XDG directories and Unix socket.
+Generated 488 project-NNN folders each with 999 empty files, cycling config,
+console, report, notes, image, data, summary, log, module, test plus a four
+digit index and .txt. Doctor counted 488,000 entries. No real home scan.
+I used the existing optimised daemon (build 619b19f624dab49f) and release
+core library b7b194d23a219010 from the same minute. The binary
+says 0.3.1-dev. No Rust source is newer and the tag commit changes only
+version metadata. This is a timing proxy, not a verified tagged binary.
+
+Median of five warm repetitions in ms. Socket time runs from sending ranked
+query to reading done on one connection. A disposable optimised timing
+harness linked existing libraries, using the same relative strings in memory.
+Raw uses nucleo fuzzy smart normalisation on the path. One field uses Scorer
+on that string as a name. Full uses basename then relative context as in
+=plugins/filesystem/src/provider.rs:114=. Narrow repeats full scoring on
+every previous hit for the growing sequence. All loops collect hit indices.
+These are alternative runs, not additive timings.
+
+| text               | matches | raw | one field | full | narrow | socket | bytes |
+|--------------------+---------+-----+-----------+------+--------+--------+-------|
+| c                  |  488000 | 8.5 |      93.0 |  114 |    115 |    131 | 70733 |
+| co                 |  292800 |18.2 |      87.8 |  116 |    116 |    131 | 70733 |
+| con                |   97600 |12.5 |      69.5 |   97 |     53 |    111 | 70933 |
+| conf               |   48800 |11.0 |      68.7 |  104 |     20 |    121 | 70933 |
+| config             |   48800 |11.7 |      68.7 |  104 |    4.8 |    121 | 70933 |
+| zzzz               |       0 | 5.4 |      67.7 |  110 |      - |    121 |    55 |
+| project-001/config |     100 |17.6 |      68.7 |   74 |      - |     81 | 35633 |
+
+Bytes include newline framing and done, from the last repetition. No other
+provider had early hits. Launch to hello was 7.7 ms, first ready poll 409 ms,
+RSS 41,616 KiB then 51,948 KiB after queries (also peak). One startup.
+Short repetitive ASCII paths favour raw nucleo. The historical 200–500 ms
+and 3–4x are workload observations. Here even one field costs 3.9–12.6x raw.
+The 7–17 ms difference between full and socket includes scheduling, selection,
+decoration and transport plus harness differences. It is not a serialization
+profile.
+
+** Medium / medium cost — Parallelise the walk without changing visibility
+=plugins/filesystem/src/walk.rs:231,287= enumerates shallow entries twice.
+The second traversal discards those entries after filtering. Keep =ignore=
+0.4.35 (=Cargo.lock:243=). Its parallel walker already handles pruning and
+nested ignore files. A crate swap or disabling ignore rules would change
+which files are found.
+
+Timed traversal kernels in a disposable Rust harness linked to the release
+crate, using the project's default patterns, hidden entries enabled, git
+rules enabled outside repositories, relative boxed paths, file kind and
+2,048-entry batches. Medians of five runs in ms, including traversal and
+collection, excluding tree creation and teardown. Both trees had 488,000
+entries. Deep used 488 projects each with five nested directories and 994
+files at the bottom, cycling txt, png, tar.gz, rs, pdf, mp3, jpg, html, zip
+and json. Every variant checked the count. No links or ignore files in
+these timing fixtures. These are warm tmpfs costs, not disk predictions.
+
+| Traversal                                      | Shallow | Deep |
+|------------------------------------------------+---------+------|
+| Serial, depth 4 then full traversal             |     350 |  252 |
+| Serial, one traversal                          |     200 |  232 |
+| Two workers, one traversal                     |     119 |  135 |
+| Four workers, one traversal                    |      63 |   72 |
+| Four workers, depth 4 then full traversal       |     116 |   75 |
+| Four workers, one traversal plus suffix lookup  |      68 |   75 |
+| Four workers, one traversal plus size and mtime |     174 |  202 |
+
+For a dependency check, the same shallow harness linked against an existing
+=ignore= 0.4.33 release build took 462 ms serially with shallow priority,
+258 ms serially in one traversal and 78 ms with four workers in one traversal.
+Build flags and transitive dependencies may differ. Both builds show the
+same large gain from parallelism. There is no case here for downgrading.
+
+Keep shallow priority (=plugins/filesystem/tests/files.rs:341=). Skip the
+deep traversal when no traversable directory reaches depth four. Budget
+workers across roots, starting with four total. Expect roughly 3x faster
+completion here. Check first useful batch, concurrent query latency and
+refresh on a real disk with synthetic data before choosing the default.
+Parallel arrival requires deterministic cut ties first.
+
+Simplify publication before adding writers. =walk.rs:65-78,155,179,254=
+splits progress among atomics, locks and two optional builds. =view= expects
+one to exist while doctor accepts neither. The limit is checked only after
+a whole chunk, so a short final chunk can even exceed a custom limit without
+a warning. Use one visible build and optional refresh, with one locked
+publication step for remaining capacity, chunks and count. Put completion
+time and truncation together. Test seven entries with limit five and chunk
+size four, simultaneous flushes and cancellation during work.
+=plugins/filesystem/tests/files.rs:362= cancels before the provider starts.
+
+** Low / small cost — Keep file kind cheap and MIME optional
+=plugins/filesystem/src/walk.rs:321= already uses directory-entry kind and
+stats symlink targets. =listing.rs:50= stats every child. Reuse the same
+kind check for browsing. Preserve broken-link and special-file exclusions.
+
+The suffix experiment loaded 1,256 simple suffix keys from the installed
+shared MIME =globs2= in about 0.21 ms, lowercased basenames and tried compound
+suffixes longest first. Looking up 200 files took about 8–19 microseconds
+in typical runs. This measures name hints only, excluding glob precedence,
+content inspection and item construction. If an action needs MIME, use
+optional system data at item construction for search and lookup alike.
+Test ambiguous, extensionless and mixed-case names and missing data. Never
+infer a safe executable from a suffix. No MIME dependency or eager size/time
+index is justified by current actions. One metadata call per entry added
+111–130 ms even on tmpfs.
+
+** Medium / small cost — Reject misses before converting whole fields
+=core/src/rank.rs:321-372= fills reusable character and lowercase buffers
+before testing subsequence. In five-run median scans of the shallow strings,
+checking ASCII relative paths for the query bytes in order, ignoring ASCII
+case, then calling the unchanged scorer on survivors gave these times.
+Each pair used the same harness. Counts agreed on all six queries.
+
+| Query       |   c |  co | conf | config | cfg | zzzz |
+|-------------+-----+-----+------+--------+-----+------|
+| Full ms     | 127 | 116 |  104 |    104 | 108 |  112 |
+| Filtered ms | 114 |  76 |   11 |     11 |  14 |    6 |
+
+Start with single ASCII words and ASCII file paths. Every basename match
+also occurs in the relative path. Fall back for Unicode and other fields.
+Compare ordered ids and ranks to the original scorer, including smart case.
+Keep =nucleo-matcher= 0.3.1. =memchr= 2.8.4 is already transitive
+(=Cargo.lock:443,522=). Its memmem scan over 13.3 MB of NUL-separated
+paths took 0.48 ms for =config=, excluding construction and mapping offsets.
+It found zero =cfg= occurrences against 48,800 fuzzy matches. A literal
+scan cannot reject fuzzy candidates. No direct dependency needed.
+
+** Medium / small cost — Bound transient hits separately from the index
+=plugins/filesystem/src/provider.rs:98-138= stores every hit before selecting
+200. In a selection-only trial with 488,000 generated 16-byte keys (101
+score buckets, unique index tie-break, median of 21), collecting and
+partitioning took 2.82 ms versus 0.51 ms for a standard BinaryHeap retaining
+200. Payload fell from 7.45 MiB to about 3 KiB. Real path comparisons and
+deduplication were excluded. Prefer bounded selection for memory under
+concurrency. Compare against exhaustive sorting on tied and overlapping
+roots. Keep any reusable match set separate from this shortlist.
+
+** Medium / medium cost — Narrow only complete matching sets
+=plugins/filesystem/src/provider.rs:99-136= discards the evidence needed for reuse. On this trace
+the last three extensions could save about 44, 84 and 99 ms of scoring
+against the unfiltered baseline. These savings overlap the ASCII check.
+A full vector of 488,000 u32 indices costs 1.86 MiB.
+Only reuse against the same finished index and unchanged target with proven
+monotone matching. Reset on refresh, incomplete scan, changed interpretation
+or edits. Never filter the visible 200. Empty text browses, a dot exposes
+hidden children, prefixes change scope and the command prompt synthesises
+new items. Keep this local to file search. Compare every step to fresh search,
+including backspace and a late hit beyond 200. Reassess after faster rejection.
+
+* Suggested releases in value order
+1. *0.3.2 — Trust file results.* Search 201 matches, nested roots and an
+   unreadable directory, then follow a parent to root. No pagination or tuning.
+2. *0.3.3 — Own each run.* Restart twice, try an old id, quit during show,
+   verify the captured group dies and a plain run survives. No streaming output.
+3. *0.3.4 — Predictable actions.* Remove the shell, replace open, reload a
+   cyclic rule and inspect actions. No new backend or prompted input.
+4. *0.3.5 — Reliable clients.* Stall one socket, exercise CLI errors and
+   replay hello, cancellation and final snapshots. No subscriptions.
+5. *0.3.6 — Separate text conventions.* Compare literal and prefixed requests,
+   inspect binding sources and blank output lines. No new query language.
+6. *0.3.7 — Faster searches.* Compare broad-query memory, fuzzy ids and
+   ranks with exhaustive results. No cache or walker changes.
+7. *0.3.8 — Faster indexing.* Time cold start and refresh on both synthetic
+   trees. Verify ignore files, symlinks, limits and first shallow hits.
+   No MIME surface, metadata index or persistent cache. Defer narrowing
+   unless measured typing latency still warrants the extra state.
+
+Fold simplifications into the release that exercises them. Apply the friend
+test to each. Flag wire and JSON changes in release notes
+and bump the unstable protocol for incompatible changes.
+
+* Decisions for Marcus
+- Should stable search guarantee exhaustive enumeration? Default to bounded
+  search with honest partial flags. Wait for a real export consumer.
+- Should automation affect personal ranking? Default to counting ordinary
+  uses and allow explicit =act --no-use= for repetitive scripts.
+- Should literal text become the default immediately? Default to preserving
+  existing prefix behaviour in 0.3.x and making literal search explicit.
+- Does CLI parity include intermediate snapshots? Default to yes for clients
+  relying on timing. Add an opt-in stream when the first such script needs it.
+
+* Proposed FOUNDATION.org lines only
+- Under “No frontend is privileged” — Every interaction shorthand has an
+  explicit request with the same effect. Clients can submit literal text.
+- Under “Items keep their meaning” — An expired id must never silently
+  designate a different invocation.
