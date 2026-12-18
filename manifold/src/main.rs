@@ -33,8 +33,11 @@ enum Command {
     Doctor,
     /// Everything in one domain, best first (for example `manifold list apps`).
     List {
-        /// A domain name: apps.
+        /// A domain name: apps or files.
         domain: String,
+        /// Look inside this item (a folder path) instead of at the top.
+        #[arg(long = "in", value_name = "ITEM")]
+        scope: Option<String>,
     },
     /// Search every domain.
     Search {
@@ -76,9 +79,9 @@ fn run(cli: Cli) -> Result<(), String> {
             output::doctor(&checks, cli.json);
             Ok(())
         }
-        Command::List { domain } => {
+        Command::List { domain, scope } => {
             let result = connect::connect()?
-                .query_in(Some(&domain), "")
+                .query_with(Some(&domain), scope.as_deref(), "")
                 .map_err(|e| e.to_string())?;
             output::items(&result, cli.json);
             Ok(())
@@ -96,7 +99,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             output::acted(&item, action.as_deref(), &outcome, cli.json);
             match outcome {
-                Ok(()) => Ok(()),
+                Ok(_) => Ok(()),
                 // In --json mode the error is already on stdout.
                 Err(_) if cli.json => Err(String::new()),
                 Err(e) => Err(e),

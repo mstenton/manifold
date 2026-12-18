@@ -7,7 +7,8 @@ them. It is written in Rust. See [[file:OVERVIEW.org][OVERVIEW.org]] for how it 
 [[file:docs/FOUNDATION.org][docs/FOUNDATION.org]] for the ideas behind it.
 
 *Status:* early. Apps can be listed, searched and launched from the command
-line. Files, Lua config and the rofi frontend are not built yet. The wire protocol, JSON output
+line, and files can be listed, searched and opened. Lua config and the rofi
+frontend are not built yet. The wire protocol, JSON output
 and Lua surface are unstable until 1.0.
 
 * Build
@@ -25,6 +26,10 @@ rofi), are not written yet.
 cargo run -- list apps              # every app, best first
 cargo run -- search fire            # fuzzy search
 cargo run -- act firefox.desktop    # launch (any id from list/search)
+cargo run -- list files             # the top of your home folder
+cargo run -- list files --in ~/Documents   # what's inside a folder
+cargo run -- search hyprland.conf   # apps and files together
+cargo run -- act ~/Documents/a.pdf  # open a file (act on a folder: enter it)
 cargo run -- doctor                 # what was found, what's missing, what that costs
 cargo run -- search fire --json     # the same, for scripts
 #+end_src
@@ -34,6 +39,13 @@ The first client call starts the daemon in the background. It lives in
 replaces the old daemon automatically. Apps you launch most often rise to the
 top; the counts are kept in =$XDG_STATE_HOME/manifold/usage.json=. New apps
 show up without restarting anything.
+
+File search uses a walk of your home folder that the daemon keeps in memory
+(nothing is written to disk). It starts with the daemon, so the very first
+searches may say they are partial; after a few seconds results are complete.
+It honours =.gitignore= and skips caches, trash and build folders. Files open
+with =xdg-open=; if it isn't installed, files and folders just have no open
+action and =manifold doctor= says so.
 
 Apps that need a terminal use =$TERMINAL=, then =xdg-terminal-exec=, then the
 first of kitty, alacritty, foot, wezterm, gnome-terminal, konsole,

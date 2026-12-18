@@ -2,7 +2,8 @@
 //!
 //! One package for one ecosystem: it knows how desktop entries are found and
 //! read ([`DesktopEntries`], a provider of `app` items) and how to start a
-//! process ([`Process`], an integrator that carries out app actions). It
+//! process ([`Process`], an integrator that carries out app actions) and how
+//! to open files and folders ([`Open`], an integrator). It
 //! depends on the core and on the domain definitions, never on another
 //! plugin; the binary decides to register it.
 
@@ -10,11 +11,13 @@ mod desktop_entry;
 mod env;
 mod exec;
 mod index;
+mod open;
 mod process;
 mod provider;
 mod terminal;
 
 pub use env::Env;
+pub use open::Open;
 pub use process::Process;
 pub use provider::DesktopEntries;
 pub use terminal::FALLBACKS as TERMINAL_FALLBACKS;
@@ -28,11 +31,18 @@ pub struct Settings {
     /// The terminal emulator to use for apps that need one, ahead of
     /// `$TERMINAL` and the built-in list.
     pub terminal: Option<String>,
+    /// The command that opens files and folders, ahead of `xdg-open`
+    /// (for example `gio open`). The path is appended.
+    pub opener: Option<String>,
 }
 
 /// Add this plugin's provider and integrator to `registry`.
 pub fn register(registry: Registry, env: Env, settings: &Settings) -> Registry {
     registry
         .provider(Arc::new(DesktopEntries::new(env.clone())))
-        .integrator(Arc::new(Process::new(env, settings.terminal.as_deref())))
+        .integrator(Arc::new(Process::new(
+            env.clone(),
+            settings.terminal.as_deref(),
+        )))
+        .integrator(Arc::new(Open::new(env, settings.opener.as_deref())))
 }

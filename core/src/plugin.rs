@@ -15,10 +15,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// What a client typed. Empty text means "show me your default list".
 /// `domain`, when set, limits the question to one domain; the core only asks
 /// providers that say they [`serve`](Provider::serves) it.
+/// `scope`, when set, is the id of an item to look *inside* (a folder): the
+/// core then asks only providers serving that item's domain, and `text`
+/// filters what is inside it.
 #[derive(Debug, Clone)]
 pub struct Query {
     pub text: String,
     pub domain: Option<String>,
+    pub scope: Option<String>,
+}
+
+/// What carrying out an action led to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// It was done; nothing more for the client to do.
+    Done,
+    /// Show what is inside the item with this id next (entering a folder).
+    Browse(String),
 }
 
 /// Set when a newer query from the same client replaces this one. Providers
@@ -90,6 +103,11 @@ pub trait Provider: Send + Sync {
     fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink);
     /// Find an item again by the id this provider gave it, so it can be acted on.
     fn resolve(&self, id: &str) -> Option<Item>;
+    /// The id of the thing containing `id`, if this provider knows it. Lets a
+    /// client offer "back" without knowing what a parent is.
+    fn parent(&self, _id: &str) -> Option<String> {
+        None
+    }
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
@@ -108,7 +126,7 @@ pub trait Integrator: Send + Sync {
     /// Whether this integrator can carry out `action` on `item` right now.
     /// An action nobody can carry out is not offered.
     fn can_run(&self, item: &Item, action: &Action) -> bool;
-    fn run(&self, item: &Item, action: &Action) -> Result<(), String>;
+    fn run(&self, item: &Item, action: &Action) -> Result<Outcome, String>;
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }

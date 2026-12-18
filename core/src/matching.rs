@@ -20,9 +20,19 @@ pub struct Matcher {
 
 impl Matcher {
     pub fn new(query: &str) -> Self {
+        Self::with_config(query, Config::DEFAULT)
+    }
+
+    /// Like [`new`](Self::new) but scores file paths: a match right after a
+    /// `/` counts as the start of a word, so `src/main` finds `src/main.rs`.
+    pub fn for_paths(query: &str) -> Self {
+        Self::with_config(query, Config::DEFAULT.match_paths())
+    }
+
+    fn with_config(query: &str, config: Config) -> Self {
         Matcher {
             pattern: Pattern::parse(query, CaseMatching::Smart, Normalization::Smart),
-            inner: Inner::new(Config::DEFAULT),
+            inner: Inner::new(config),
             buf: Vec::new(),
             empty: query.trim().is_empty(),
         }
@@ -60,6 +70,13 @@ mod tests {
         let prefix = m.score("Firefox").unwrap();
         let scattered = m.score("Final Rendering Engine").unwrap();
         assert!(prefix > scattered, "{prefix} vs {scattered}");
+    }
+
+    #[test]
+    fn path_matching_treats_slashes_as_word_starts() {
+        let mut m = Matcher::for_paths("src/main");
+        assert!(m.score("project/src/main.rs").is_some());
+        assert!(m.score("project/docs/readme.md").is_none());
     }
 
     #[test]

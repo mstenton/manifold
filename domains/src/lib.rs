@@ -8,3 +8,4 @@
 //! about each other, only about the properties defined here).
 
 pub mod apps;
+pub mod files;

@@ -8,7 +8,7 @@
 use crate::env::Env;
 use crate::terminal::{self, Terminal};
 use manifold_core::protocol::Check;
-use manifold_core::{Action, Integrator, Item};
+use manifold_core::{Action, Integrator, Item, Outcome};
 use manifold_domains::apps;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -44,7 +44,7 @@ impl Integrator for Process {
         apps::command_for(item, action).is_some_and(|c| !c.terminal || self.terminal.is_some())
     }
 
-    fn run(&self, item: &Item, action: &Action) -> Result<(), String> {
+    fn run(&self, item: &Item, action: &Action) -> Result<Outcome, String> {
         let command = apps::command_for(item, action)
             .ok_or_else(|| format!("'{}' has no command to run", action.id))?;
         let argv = if command.terminal {
@@ -56,7 +56,8 @@ impl Integrator for Process {
         } else {
             command.argv
         };
-        spawn_detached(&self.env, &argv, self.cwd.as_deref())
+        spawn_detached(&self.env, &argv, self.cwd.as_deref())?;
+        Ok(Outcome::Done)
     }
 
     fn diagnose(&self) -> Vec<Check> {
@@ -82,7 +83,11 @@ impl Integrator for Process {
     }
 }
 
-fn spawn_detached(env: &Env, argv: &[String], cwd: Option<&std::path::Path>) -> Result<(), String> {
+pub(crate) fn spawn_detached(
+    env: &Env,
+    argv: &[String],
+    cwd: Option<&std::path::Path>,
+) -> Result<(), String> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
     let resolved = env
         .which(program)

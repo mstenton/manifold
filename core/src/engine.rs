@@ -3,11 +3,20 @@
 //! or integrator.
 
 use crate::model::{Action, Item};
-use crate::plugin::{Cancel, Query, Registry, Sink};
+use crate::plugin::{Cancel, Outcome, Query, Registry, Sink};
 use crate::protocol::{Check, Component};
 
 pub struct Engine {
     registry: Registry,
+}
+
+/// How a query ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueryOutcome {
+    /// More existed than was returned (the search was cut short).
+    pub partial: bool,
+    /// For a scoped query: the id of the scope's parent, if there is one.
+    pub parent: Option<String>,
 }
 
 impl Engine {
@@ -36,24 +45,41 @@ impl Engine {
 
     /// Ask every provider that serves `domain` in turn, streaming batches
     /// through `emit`. Each batch is ordered by match score plus a usage
-    /// boost, then label. Returns whether the results were partial.
+    /// boost, then label. With a `scope` (an item id), only providers serving
+    /// that item's domain are asked, and the scope's parent is reported.
     pub fn query(
         &self,
         text: &str,
         domain: Option<&str>,
+        scope: Option<&str>,
         cancel: &Cancel,
         emit: &mut dyn FnMut(Vec<Item>),
-    ) -> bool {
+    ) -> QueryOutcome {
+        let mut domain = domain.map(String::from);
+        let mut parent = None;
+        if let Some(scope) = scope {
+            let Some(item) = self
+                .registry
+                .providers
+                .iter()
+                .find_map(|p| p.resolve(scope))
+            else {
+                return QueryOutcome::default();
+            };
+            domain = Some(item.domain);
+            parent = self.registry.providers.iter().find_map(|p| p.parent(scope));
+        }
         let query = Query {
             text: text.into(),
-            domain: domain.map(Into::into),
+            domain: domain.clone(),
+            scope: scope.map(Into::into),
         };
         let mut partial = false;
         for provider in &self.registry.providers {
             if cancel.is_cancelled() {
                 break;
             }
-            if domain.is_some_and(|d| !provider.serves(d)) {
+            if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
                 continue;
             }
             let mut decorated = |scored: Vec<(Item, u32)>| {
@@ -75,11 +101,12 @@ impl Engine {
             provider.query(&query, cancel, &mut sink);
             partial |= sink.is_partial();
         }
-        partial
+        QueryOutcome { partial, parent }
     }
 
     /// Carry out `action` (default: the first offered) on the item with `id`.
-    pub fn act(&self, id: &str, action: Option<&str>) -> Result<(), String> {
+    /// Only an action that was `Done` counts as use; browsing does not.
+    pub fn act(&self, id: &str, action: Option<&str>) -> Result<Outcome, String> {
         let mut item = self
             .registry
             .providers
@@ -107,9 +134,11 @@ impl Engine {
             .iter()
             .find(|i| i.can_run(&item, action))
             .ok_or_else(|| format!("nothing can carry out '{}' right now", action.id))?;
-        integrator.run(&item, action)?;
-        self.registry.usage.record(&item.id);
-        Ok(())
+        let outcome = integrator.run(&item, action)?;
+        if outcome == Outcome::Done {
+            self.registry.usage.record(&item.id);
+        }
+        Ok(outcome)
     }
 
     pub fn components(&self) -> Vec<Component> {

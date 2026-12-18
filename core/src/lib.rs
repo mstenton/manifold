@@ -21,5 +21,5 @@ pub mod usage;
 pub use client::Client;
 pub use matching::Matcher;
 pub use model::{Action, Item};
-pub use plugin::{Adapter, Cancel, Integrator, Provider, Query, Registry, Sink};
+pub use plugin::{Adapter, Cancel, Integrator, Outcome, Provider, Query, Registry, Sink};
 pub use usage::Usage;

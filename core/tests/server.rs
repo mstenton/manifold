@@ -4,7 +4,9 @@
 use manifold_core::model::{Action, Item};
 use manifold_core::protocol::{CheckState, PROTOCOL, Request, Response};
 use manifold_core::server::{self, ServerInfo};
-use manifold_core::{Adapter, Cancel, Client, Integrator, Provider, Query, Registry, Sink};
+use manifold_core::{
+    Adapter, Cancel, Client, Integrator, Outcome, Provider, Query, Registry, Sink,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -102,9 +104,9 @@ impl Integrator for GreeterHandle {
         self.0.available && action.id == "greet"
     }
 
-    fn run(&self, item: &Item, _: &Action) -> Result<(), String> {
+    fn run(&self, item: &Item, _: &Action) -> Result<Outcome, String> {
         self.0.log.lock().unwrap().push(item.id.clone());
-        Ok(())
+        Ok(Outcome::Done)
     }
 }
 
@@ -183,6 +185,7 @@ fn old_generations_are_refused() {
             generation: 5,
             text: text.into(),
             domain: None,
+            scope: None,
         })
         .unwrap();
     }
@@ -342,4 +345,158 @@ fn a_domain_limited_query_only_asks_providers_that_serve_it() {
     assert_eq!(c.query_in(Some("alpha"), "x").unwrap().items.len(), 3);
     assert!(c.query_in(Some("beta"), "x").unwrap().items.is_empty());
     assert_eq!(c.query_in(None, "x").unwrap().items.len(), 3);
+}
+
+/// A tiny tree in the "tree" domain: root has a folder `sub` (holding `g`)
+/// and a file `f`.
+struct Tree;
+
+impl Tree {
+    fn item(id: &str) -> Item {
+        let kind = if id.ends_with("sub") || id == "root" {
+            "folder"
+        } else {
+            "file"
+        };
+        let label = id.rsplit('/').next().unwrap();
+        Item::new(id, "tree", kind, label)
+    }
+}
+
+impl Provider for Tree {
+    fn name(&self) -> &str {
+        "tree"
+    }
+
+    fn serves(&self, domain: &str) -> bool {
+        domain == "tree"
+    }
+
+    fn query(&self, q: &Query, _: &Cancel, sink: &mut Sink) {
+        let children: &[&str] = match q.scope.as_deref() {
+            Some("root") => &["root/f", "root/sub"],
+            Some("root/sub") => &["root/sub/g"],
+            _ => &[],
+        };
+        sink.emit(children.iter().map(|c| Tree::item(c)).collect());
+    }
+
+    fn resolve(&self, id: &str) -> Option<Item> {
+        ["root", "root/f", "root/sub", "root/sub/g"]
+            .contains(&id)
+            .then(|| Tree::item(id))
+    }
+
+    fn parent(&self, id: &str) -> Option<String> {
+        id.rsplit_once('/').map(|(p, _)| p.to_string())
+    }
+}
+
+/// Counts how often it is asked, to prove scoped queries skip it.
+struct Bystander(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Provider for Bystander {
+    fn name(&self) -> &str {
+        "bystander"
+    }
+
+    fn serves(&self, domain: &str) -> bool {
+        domain == "other"
+    }
+
+    fn query(&self, _: &Query, _: &Cancel, _: &mut Sink) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn resolve(&self, _: &str) -> Option<Item> {
+        None
+    }
+}
+
+struct Entering;
+
+impl Adapter for Entering {
+    fn name(&self) -> &str {
+        "entering"
+    }
+
+    fn actions(&self, item: &Item) -> Vec<Action> {
+        if item.kind == "folder" {
+            vec![Action::new("enter", "Enter")]
+        } else {
+            vec![]
+        }
+    }
+}
+
+struct Navigator;
+
+impl Integrator for Navigator {
+    fn name(&self) -> &str {
+        "navigator"
+    }
+
+    fn can_run(&self, _: &Item, action: &Action) -> bool {
+        action.id == "enter"
+    }
+
+    fn run(&self, item: &Item, _: &Action) -> Result<Outcome, String> {
+        Ok(Outcome::Browse(item.id.clone()))
+    }
+}
+
+#[test]
+fn a_scoped_query_lists_inside_an_item_and_reports_its_parent() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (_d, socket) = start(
+        Registry::new()
+            .provider(Arc::new(Bystander(Arc::clone(&calls))))
+            .provider(Arc::new(Tree))
+            .adapter(Arc::new(Entering))
+            .integrator(Arc::new(Navigator)),
+    );
+    let mut c = client(&socket);
+
+    let top = c.query_with(None, Some("root"), "").unwrap();
+    assert_eq!(labels(&top.items), ["f", "sub"]);
+    assert_eq!(top.parent, None, "root has no parent");
+    // Only folders can be entered.
+    assert!(top.items[0].actions.is_empty());
+    assert_eq!(top.items[1].actions, vec![Action::new("enter", "Enter")]);
+
+    let inner = c.query_with(None, Some("root/sub"), "").unwrap();
+    assert_eq!(labels(&inner.items), ["g"]);
+    assert_eq!(inner.parent.as_deref(), Some("root"));
+
+    // The provider for another domain was never asked; an unknown scope is empty.
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let none = c.query_with(None, Some("nowhere"), "").unwrap();
+    assert!(none.items.is_empty() && none.parent.is_none());
+}
+
+#[test]
+fn entering_a_folder_says_where_to_browse_and_does_not_count_as_use() {
+    let (_d, socket) = start(
+        Registry::new()
+            .provider(Arc::new(Tree))
+            .adapter(Arc::new(Entering))
+            .integrator(Arc::new(Navigator)),
+    );
+    let mut c = client(&socket);
+    let browse = c.act("root/sub", None).unwrap().unwrap();
+    assert_eq!(browse.as_deref(), Some("root/sub"));
+    // Not counted: a folder you only browsed does not rise in the ranking.
+    // "f" and "sub" tie, so label order puts f first; a counted use would
+    // lift "sub" above it.
+    let before = labels(&c.query_with(None, Some("root"), "").unwrap().items)
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    c.act("root/sub", None).unwrap().unwrap();
+    let after = labels(&c.query_with(None, Some("root"), "").unwrap().items)
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    assert_eq!(before, after);
+    assert_eq!(before, ["f", "sub"]);
 }

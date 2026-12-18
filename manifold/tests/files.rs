@@ -1,0 +1,236 @@
+//! The files slice through the real binary: a private home folder, a real
+//! daemon, the real CLI, and a fake `xdg-open` that records what it is given.
+
+use manifold_core::Client;
+use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let w = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for d in ["run", "state", "data/applications", "bin", "nobin"] {
+            std::fs::create_dir_all(w.p(d)).unwrap();
+        }
+        for f in [
+            "home/Documents/report.txt",
+            "home/Documents/notes/todo.md",
+            "home/Projects/manifold/src/main.rs",
+            "home/.config/hypr/hyprland.conf",
+            "home/zeta.txt",
+        ] {
+            std::fs::create_dir_all(w.p(f).parent().unwrap()).unwrap();
+            std::fs::write(w.p(f), "").unwrap();
+        }
+        let opener = w.p("bin/xdg-open");
+        std::fs::write(
+            &opener,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\n",
+                w.p("opened").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        w
+    }
+
+    fn p(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    /// Run the CLI. `with_opener` picks whether the fake xdg-open is on PATH.
+    fn run(&self, with_opener: bool, args: &[&str]) -> Output {
+        let bin = if with_opener { "bin" } else { "nobin" };
+        Command::new(env!("CARGO_BIN_EXE_manifold"))
+            .args(args)
+            .env("XDG_RUNTIME_DIR", self.p("run"))
+            .env("XDG_DATA_HOME", self.p("nothing-here"))
+            .env("XDG_DATA_DIRS", self.p("data"))
+            .env("XDG_STATE_HOME", self.p("state"))
+            .env("HOME", self.p("home"))
+            .env("PATH", self.p(bin))
+            .output()
+            .unwrap()
+    }
+
+    fn manifold(&self, args: &[&str]) -> Output {
+        self.run(true, args)
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.manifold(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// Search until the shared walk has finished, then return the result.
+    fn search_when_complete(&self, text: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = self.json(&["search", text, "--json"]);
+            if v["partial"] == false {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "the walk never finished");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn wait_for_opened(&self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(self.p("opened"))
+                && !text.is_empty()
+            {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the opener never ran");
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let socket = self.p("run/manifold/manifold.sock");
+        if let Ok(mut c) = Client::connect(&socket)
+            && c.hello("test", 0).is_ok()
+        {
+            let _ = c.shutdown();
+        }
+    }
+}
+
+fn labels(v: &Value) -> Vec<String> {
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn list_files_shows_the_top_of_home_and_can_look_inside_a_folder() {
+    let w = World::new();
+    let top = w.json(&["list", "files", "--json"]);
+    assert_eq!(labels(&top), ["Documents", "Projects", "zeta.txt"]);
+    assert_eq!(top["items"][0]["domain"], "files");
+    assert_eq!(top["items"][0]["type"], "folder");
+    let actions: Vec<_> = top["items"][0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["enter", "open"]);
+
+    let docs = w.p("home/Documents");
+    let inside = w.json(&["list", "files", "--in", docs.to_str().unwrap(), "--json"]);
+    assert_eq!(labels(&inside), ["notes", "report.txt"]);
+    assert_eq!(inside["parent"], w.p("home").to_str().unwrap());
+
+    let plain = String::from_utf8(w.manifold(&["list", "files"]).stdout).unwrap();
+    assert!(
+        plain.contains("Documents") && plain.contains("enter, open"),
+        "{plain}"
+    );
+}
+
+#[test]
+fn search_finds_files_in_the_background_walk_and_reports_partial_until_done() {
+    let w = World::new();
+    let v = w.search_when_complete("hyprland");
+    assert_eq!(labels(&v), ["hyprland.conf"]);
+    let v = w.search_when_complete("src/main");
+    assert_eq!(labels(&v), ["main.rs"]);
+    // Apps and files are searched together; there are no apps here.
+    assert!(
+        w.search_when_complete("zzzzqq")["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn acting_on_a_file_opens_it_and_on_a_folder_enters_it() {
+    let w = World::new();
+    let file = w.p("home/zeta.txt");
+    let out = w.manifold(&["act", file.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(w.wait_for_opened(), format!("{}\n", file.display()));
+
+    // A folder's default action is `enter`: it prints where to browse.
+    let folder = w.p("home/Projects");
+    let out = w.manifold(&["act", folder.to_str().unwrap()]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("browse: {}\n", folder.display())
+    );
+    let v = w.json(&["act", folder.to_str().unwrap(), "--json"]);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["browse"], folder.to_str().unwrap());
+
+    // `open` on a folder hands it to the opener instead.
+    let before = w.wait_for_opened().lines().count();
+    let out = w.manifold(&["act", folder.to_str().unwrap(), "open"]);
+    assert!(out.status.success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while w.wait_for_opened().lines().count() == before {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        w.wait_for_opened()
+            .ends_with(&format!("{}\n", folder.display()))
+    );
+}
+
+#[test]
+fn without_an_opener_files_have_no_open_action_and_doctor_says_so() {
+    let w = World::new();
+    let file = w.p("home/zeta.txt");
+    let out = w.run(false, &["act", file.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no actions available"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed = String::from_utf8(w.run(false, &["list", "files"]).stdout).unwrap();
+    assert!(
+        listed.contains("Documents"),
+        "everything else still works: {listed}"
+    );
+    let doctor = String::from_utf8(w.run(false, &["doctor"]).stdout).unwrap();
+    assert!(doctor.contains("missing  file opener"), "{doctor}");
+    assert!(doctor.contains("no 'open' action"), "{doctor}");
+}
+
+#[test]
+fn doctor_describes_the_file_index() {
+    let w = World::new();
+    w.search_when_complete("zeta");
+    let doctor = String::from_utf8(w.manifold(&["doctor"]).stdout).unwrap();
+    assert!(doctor.contains("file index"), "{doctor}");
+    assert!(doctor.contains("entries, walked in"), "{doctor}");
+    assert!(doctor.contains("file opener"), "{doctor}");
+}

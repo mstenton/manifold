@@ -75,12 +75,24 @@ pub fn items(result: &QueryResult, json: bool) {
     }
 }
 
-pub fn acted(item: &str, action: Option<&str>, result: &Result<(), String>, json: bool) {
+/// `Ok(Some(id))` means "browse that next". Plain output is silent unless
+/// there is something to browse; errors are printed by the caller.
+pub fn acted(
+    item: &str,
+    action: Option<&str>,
+    result: &Result<Option<String>, String>,
+    json: bool,
+) {
     if json {
         let value = match result {
-            Ok(()) => serde_json::json!({"ok": true, "item": item, "action": action}),
+            Ok(None) => serde_json::json!({"ok": true, "item": item, "action": action}),
+            Ok(Some(browse)) => {
+                serde_json::json!({"ok": true, "item": item, "action": action, "browse": browse})
+            }
             Err(e) => serde_json::json!({"ok": false, "item": item, "action": action, "error": e}),
         };
         println!("{value}");
+    } else if let Ok(Some(browse)) = result {
+        println!("browse: {browse}");
     }
 }

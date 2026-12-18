@@ -6,7 +6,7 @@ A journal, not rules. A later slice may overturn anything here; if it does,
 it says so. This slice is release 0.1.0: a launcher for apps and files,
 searched and opened from rofi through rofi-blocks, with Lua for config.
 
-Milestones done so far: 0, 1 and 2. The rest of this document is added as each
+Milestones done so far: 0, 1, 2 and 3 (the files domain; Lua is now 4). The rest of this document is added as each
 milestone finishes.
 
 * Goal
@@ -264,6 +264,132 @@ the ranking survives.
   session the client is in rather than the one that started the daemon.
 - A result limit for =search=; plain output prints every match.
 - Re-detecting the terminal without a restart (a milestone 4 =reload= can).
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 3: the files domain
+(Built before Lua; see "Plan changes made before building" above.)
+
+** What was built
+See [[file:../../OVERVIEW.org][OVERVIEW.org]] for how it works now.
+- =manifold-domains=: =files= (types =file= and =folder=, the =path= and
+  =parent= properties, the actions =open= and =enter=, and the adapter).
+- =manifold-plugin-filesystem=: the provider (folder listings and search), a
+  shared in-memory walk per root, and the =Navigate= integrator for =enter=.
+- =manifold-plugin-freedesktop= gained =Open=, the integrator that runs
+  =xdg-open= (or a configured opener), reusing the process module's spawn.
+- Core contract changes: =Outcome= (=Done= or =Browse(id)=) returned by
+  integrators; =Query.scope=; =Provider::parent=; =parent= on the final
+  =results= message and =browse= on =act_result=; =Matcher::for_paths=.
+- CLI: =list <domain> [--in <folder>]=; =search= now includes files; =act=
+  prints =browse: <path>= when it enters a folder.
+- Tests: 90 in total (core 21, domains 7, filesystem 15, freedesktop 33,
+  binary 14), stable across three runs.
+
+** Decisions and why
+- *No MIME type in 0.1 (Marcus).* Nothing uses it yet, and the shared-mime-info
+  =globs2= file is freedesktop data that doesn't belong in the filesystem
+  plugin. Revisit when something (music, icons) needs it.
+- *=enter= is an integrator returning =Outcome::Browse= (Marcus approved).* It
+  keeps the rule that an action exists only if something can carry it out, and
+  the core still knows nothing about folders. The integrator returns the
+  folder's *path*, not the item's id, so a folder defined elsewhere (a Lua
+  item with a =path= property) browses the right place.
+- *One shared walk, not one per query (Marcus's addition).* Re-walking a home
+  folder on every keystroke is wasteful. Each root is walked once by a
+  background thread into an in-memory list that every query from every client
+  filters. It refreshes after 60 s, in the background, while the old list keeps
+  answering. A query during the first walk filters what exists and is marked
+  partial. Nothing is written to disk, and a reload (milestone 4) builds a new
+  one.
+- *Shallow-first walk.* Depth 4 or less first, then the rest, so an unfinished
+  or capped list still holds the places people look.
+- *Hidden files.* The walk includes dotfiles (=hyprland.conf= is under
+  =~/.config=) and relies on the default ignore list to drop the noisy hidden
+  places; the top-level and in-folder listings hide dotfiles unless the text
+  starts with a dot.
+- *What "partial" means.* An unfinished walk, a walk stopped at the
+  million-entry cap, or filtering cut off by the 1.5 s budget. The 200-result
+  cap is *not* partial: the best 200 are returned. This differs slightly from
+  the plan, which said hitting either limit set partial; almost every short
+  query has more than 200 matches, so partial would have meant nothing.
+- *Only =Done= counts as use.* Browsing into a folder doesn't push it up the
+  ranking.
+- *Providers resolve ids in registration order,* first answer wins. Ids from
+  different providers must not collide; a test fake that resolved every id
+  showed how easily it could go wrong. Milestone 4 should reject a Lua item
+  whose id is already taken by another provider where it can.
+
+** What we learned
+- The =ignore= crate (0.4.35) panics if =min_depth= is combined with
+  =filter_entry= (=walk.rs:1265=, =self.ig.parent().unwrap()=). The second
+  walking pass therefore starts from the top and skips the shallow entries
+  itself; the cost is walking the top four levels twice.
+- Fuzzy "todo" matches =README.org= (t-o-d-o in order). Tests need specific
+  queries, and so will anyone testing by hand.
+- Real home folder (read-only, counts and timings only): 459,274 entries
+  walked in 2.5 s, daemon 73 MB resident. The first query, 27 ms after the
+  daemon started, returned 12 results marked partial. Once the walk was done,
+  searches took 16-136 ms end to end including starting the CLI (=hyprland=
+  24 ms, =conf= 99 ms, =src/main= 136 ms, a one-letter query 36 ms, no match
+  16 ms), against 1 ms for =status=. The slowest are queries that match tens of
+  thousands of paths, because every match is collected before the best 200 are
+  chosen.
+
+** Walkthrough: typing =hypr= in a search, then entering a folder
+1. =manifold search hypr= sends ={"type":"query","gen":1,"text":"hypr"}=.
+2. The core asks each provider in turn. The apps provider scores desktop
+   entries; the filesystem provider takes over for files.
+3. =Filesystem::search= asks each root's =RootIndex::view=. If the finished
+   walk is older than 60 s it starts a refresh thread but still answers from
+   the old list. Otherwise it returns the chunks of the current (or
+   in-progress) walk.
+4. It scores every relative path with the path-aware matcher, keeps the best
+   200, and builds items only for those. A deadline check between chunks
+   enforces the 1.5 s budget.
+5. The engine adds each item's usage boost, orders the batch, fills in the
+   =actions= (=enter=, =open=) and sends it. The final message carries
+   =partial= if the walk wasn't finished.
+6. =manifold act /home/me/Projects= sends an =act=. The engine resolves the
+   path (the provider reads its metadata), asks the adapters (a folder offers
+   =enter= then =open=), picks =enter=, finds an integrator whose =can_run=
+   says yes (=Navigate=), and gets =Browse("/home/me/Projects")=. The daemon
+   replies ={"ok":true,"browse":"/home/me/Projects"}=, and the CLI prints it.
+7. A client then sends ={"type":"query","gen":2,"text":"","scope":"/home/me/Projects"}=.
+   The core resolves the scope to its domain, asks only providers serving
+   =files=, lists the folder live, and puts the folder's parent on the final
+   message so a "back" action needs no path logic in the client.
+
+*Where to change it.* What the walk skips: =rules.rs=. How and when it walks:
+=walk.rs=. Ranking and limits: =provider.rs=. What enter means:
+=navigate.rs=. Which opener runs: =open.rs= in the freedesktop plugin.
+
+*Which test catches a mistake.* The plugin tests build a small home folder and
+check listing, nested search, every ignore rule, partial results during a
+walk, reuse of one walk across queries and clients, refresh, both limits,
+shallow-first ordering, cancel, awkward entries and browse. The binary tests
+run the real CLI over a private home with a fake =xdg-open=.
+
+** Reading the Rust (notes for Marcus)
+- =Arc<Vec<Entry>>= chunks: the walk appends chunks and queries clone the list
+  of =Arc= pointers under a short lock, then read the chunks with no lock, so
+  a long filter never blocks the walker (or another query).
+- =Drop for RootIndex= sets a flag the walker checks, so replacing the plugin
+  stops its thread.
+- =select_nth_unstable_by_key= finds the best 200 hits without sorting all of
+  them.
+- =Outcome= is an enum: =Done= or =Browse(String)=. The compiler forces every
+  place that runs an action to handle both.
+
+** Left out on purpose (ideas, not built)
+- A persistent index, content search, file previews, sizes and dates, MIME
+  types, a configurable result limit or time budget.
+- A walk that reacts to filesystem changes with inotify instead of refreshing
+  every 60 s.
+- Reporting a missing search root when only some of several roots exist
+  (=doctor= only says so when none exist).
+- Merging apps and files into one ranked list (milestone 5 decides).
 
 ** Proposed changes to FOUNDATION.org
 None.

@@ -69,7 +69,7 @@ impl World {
 
 fn list(engine: &Engine, text: &str) -> Vec<Item> {
     let mut items = Vec::new();
-    engine.query(text, Some("apps"), &Cancel::new(), &mut |batch| {
+    engine.query(text, Some("apps"), None, &Cancel::new(), &mut |batch| {
         items.extend(batch)
     });
     items

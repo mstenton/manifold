@@ -4,6 +4,8 @@
 use crate::{identity, paths};
 use manifold_core::{Registry, Usage, server};
 use manifold_domains::apps::AppsAdapter;
+use manifold_domains::files::FilesAdapter;
+use manifold_plugin_filesystem as filesystem;
 use manifold_plugin_freedesktop as freedesktop;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::sync::Arc;
@@ -37,7 +39,13 @@ fn registry() -> Registry {
         freedesktop::Env::from_process(),
         &freedesktop::Settings::default(),
     );
-    registry.adapter(Arc::new(AppsAdapter))
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|h| h.is_absolute());
+    let registry = filesystem::register(registry, filesystem::Settings::new(home));
+    registry
+        .adapter(Arc::new(AppsAdapter))
+        .adapter(Arc::new(FilesAdapter))
 }
 
 fn lock(path: &std::path::Path) -> Result<Option<File>, String> {

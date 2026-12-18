@@ -1,0 +1,15 @@
+[package]
+name = "manifold-plugin-filesystem"
+description = "Manifold plugin for the filesystem: file and folder items, a shared in-memory walk, folder browsing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+manifold-core = { path = "../../core" }
+manifold-domains = { path = "../../domains" }
+ignore = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

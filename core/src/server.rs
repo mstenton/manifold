@@ -7,7 +7,7 @@
 //! counters.
 
 use crate::engine::Engine;
-use crate::plugin::{Cancel, Registry};
+use crate::plugin::{Cancel, Outcome, Registry};
 use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, StatusInfo};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -188,6 +188,7 @@ fn handle_request(
             generation,
             text,
             domain,
+            scope,
         } => {
             if generation <= state.latest_gen {
                 return writer.send(&error(
@@ -204,14 +205,12 @@ fn handle_request(
             state.current = Some(cancel.clone());
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
-                run_query(
-                    &shared,
-                    &writer,
-                    generation,
-                    &text,
-                    domain.as_deref(),
-                    &cancel,
-                );
+                let target = QueryTarget {
+                    text: &text,
+                    domain: domain.as_deref(),
+                    scope: scope.as_deref(),
+                };
+                run_query(&shared, &writer, generation, &target, &cancel);
             });
             true
         }
@@ -219,10 +218,16 @@ fn handle_request(
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
                 let result = shared.engine.act(&item, action.as_deref());
+                let (browse, error) = match result {
+                    Ok(Outcome::Browse(target)) => (Some(target), None),
+                    Ok(Outcome::Done) => (None, None),
+                    Err(e) => (None, Some(e)),
+                };
                 writer.send(&Response::ActResult {
                     id,
-                    ok: result.is_ok(),
-                    error: result.err(),
+                    ok: error.is_none(),
+                    error,
+                    browse,
                 });
             });
             true
@@ -250,6 +255,7 @@ fn handle_request(
                 id,
                 ok: true,
                 error: None,
+                browse: None,
             });
             shared.shutdown.store(true, Ordering::SeqCst);
             // Wake the accept loop so it sees the flag.
@@ -259,33 +265,47 @@ fn handle_request(
     }
 }
 
+/// What one query asks for.
+struct QueryTarget<'a> {
+    text: &'a str,
+    domain: Option<&'a str>,
+    scope: Option<&'a str>,
+}
+
 /// Run one query generation. Once `cancel` is set nothing more is sent for
 /// it. There is a tiny window between the check and the write, so clients
-/// must still drop results whose `generation` is older than their latest.
+/// must still drop results whose `gen` is older than their latest.
 fn run_query(
     shared: &Shared,
     writer: &Writer,
     generation: u64,
-    text: &str,
-    domain: Option<&str>,
+    target: &QueryTarget,
     cancel: &Cancel,
 ) {
-    let partial = shared.engine.query(text, domain, cancel, &mut |items| {
-        if !cancel.is_cancelled() {
-            writer.send(&Response::Results {
-                generation,
-                items,
-                partial: false,
-                done: false,
-            });
-        }
-    });
+    let outcome = shared.engine.query(
+        target.text,
+        target.domain,
+        target.scope,
+        cancel,
+        &mut |items| {
+            if !cancel.is_cancelled() {
+                writer.send(&Response::Results {
+                    generation,
+                    items,
+                    partial: false,
+                    done: false,
+                    parent: None,
+                });
+            }
+        },
+    );
     if !cancel.is_cancelled() {
         writer.send(&Response::Results {
             generation,
             items: Vec::new(),
-            partial,
+            partial: outcome.partial,
             done: true,
+            parent: outcome.parent,
         });
     }
 }

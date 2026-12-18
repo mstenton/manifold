@@ -35,6 +35,9 @@ pub enum Request {
         /// Limit the question to one domain (for example `apps`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         domain: Option<String>,
+        /// Look inside the item with this id (a folder).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
     },
     /// `action` defaults to the item's first action.
     Act {
@@ -67,12 +70,18 @@ pub enum Response {
         items: Vec<Item>,
         partial: bool,
         done: bool,
+        /// On the final message of a scoped query: the scope's parent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     ActResult {
         id: u64,
         ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// Show what is inside this item next (entering a folder).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browse: Option<String>,
     },
     Status {
         id: u64,
@@ -165,7 +174,8 @@ mod tests {
             Request::Query {
                 generation: 7,
                 text: "fire".into(),
-                domain: None
+                domain: None,
+                scope: None
             }
         );
         let a: Request = serde_json::from_str(r#"{"type":"act","id":3,"item":"x"}"#).unwrap();

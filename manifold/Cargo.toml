@@ -11,6 +11,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 libc = "0.2.191"
 manifold-core = { version = "0.0.0", path = "../core" }
 manifold-domains = { version = "0.0.0", path = "../domains" }
+manifold-plugin-filesystem = { version = "0.0.0", path = "../plugins/filesystem" }
 manifold-plugin-freedesktop = { version = "0.0.0", path = "../plugins/freedesktop" }
 serde_json = "1.0.157"
 

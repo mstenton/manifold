@@ -1,0 +1,260 @@
+//! The files provider: folder listings, and search over the shared walk.
+
+use crate::listing;
+use crate::rules;
+use crate::walk::{Described, Limits, RootIndex};
+use manifold_core::protocol::{Check, CheckState};
+use manifold_core::{Cancel, Item, Matcher, Provider, Query, Sink};
+use manifold_domains::files;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// What a user can set (Lua feeds these in milestone 4).
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    /// `~`, used to shorten paths for display.
+    pub home: Option<PathBuf>,
+    /// Folders to search. Normally just the home folder.
+    pub roots: Vec<PathBuf>,
+    /// Extra ignore patterns (gitignore syntax) on top of the default list.
+    pub extra_ignore: Vec<String>,
+    pub limits: Limits,
+}
+
+impl Settings {
+    /// The defaults: search the home folder.
+    pub fn new(home: Option<PathBuf>) -> Self {
+        Settings {
+            roots: home.iter().cloned().collect(),
+            home,
+            extra_ignore: Vec::new(),
+            limits: Limits::default(),
+        }
+    }
+}
+
+pub struct Filesystem {
+    home: Option<PathBuf>,
+    roots: Vec<RootIndex>,
+    limits: Limits,
+    bad_patterns: Vec<String>,
+    walks_started: Arc<AtomicUsize>,
+}
+
+impl Filesystem {
+    /// Create the provider. This starts the first walk of each root in the
+    /// background.
+    pub fn new(settings: Settings) -> Self {
+        let walks_started = Arc::new(AtomicUsize::new(0));
+        let mut bad_patterns = Vec::new();
+        let roots = settings
+            .roots
+            .iter()
+            .filter(|r| r.is_dir())
+            .map(|root| {
+                let (ignores, bad) = rules::build(root, &settings.extra_ignore);
+                bad_patterns = bad;
+                RootIndex::start(
+                    root.clone(),
+                    ignores,
+                    settings.limits.clone(),
+                    Arc::clone(&walks_started),
+                )
+            })
+            .collect();
+        Filesystem {
+            home: settings.home,
+            roots,
+            limits: settings.limits,
+            bad_patterns,
+            walks_started,
+        }
+    }
+
+    /// How many walks have been started (the first, plus each refresh).
+    pub fn walks_started(&self) -> usize {
+        self.walks_started.load(Ordering::SeqCst)
+    }
+
+    /// Wait until every root has a finished walk. For tests and tooling.
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.roots.iter().all(RootIndex::is_ready) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn search(&self, query: &Query, cancel: &Cancel, sink: &mut Sink) {
+        let mut matcher = Matcher::for_paths(&query.text);
+        let deadline = Instant::now() + self.limits.query_budget;
+        let mut partial = false;
+        // (score, root, chunk, index): small, so a broad query stays cheap.
+        let mut hits: Vec<(u32, u16, u32, u32)> = Vec::new();
+        let views: Vec<_> = self.roots.iter().map(RootIndex::view).collect();
+
+        'scan: for (r, view) in views.iter().enumerate() {
+            partial |= !view.complete;
+            for (c, chunk) in view.chunks.iter().enumerate() {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    partial = true;
+                    break 'scan;
+                }
+                for (i, entry) in chunk.iter().enumerate() {
+                    if let Some(score) = matcher.score(&entry.rel) {
+                        hits.push((score, r as u16, c as u32, i as u32));
+                    }
+                }
+            }
+        }
+        // Best first; among equals, shorter paths.
+        let rank = |&(score, r, c, i): &(u32, u16, u32, u32)| {
+            let len = views[r as usize].chunks[c as usize][i as usize].rel.len();
+            (std::cmp::Reverse(score), len)
+        };
+        let keep = self.limits.max_results.min(hits.len());
+        if keep < hits.len() {
+            hits.select_nth_unstable_by_key(keep, rank);
+            hits.truncate(keep);
+        }
+        hits.sort_by_key(rank);
+
+        let items: Vec<(Item, u32)> = hits
+            .into_iter()
+            .filter_map(|(score, r, c, i)| {
+                let entry = &views[r as usize].chunks[c as usize][i as usize];
+                let path = self.roots[r as usize].root.join(&*entry.rel);
+                Some((
+                    listing::item_for(&path, entry.is_dir, self.home.as_deref())?,
+                    score,
+                ))
+            })
+            .collect();
+        sink.emit_scored(items);
+        if partial {
+            sink.mark_partial();
+        }
+    }
+}
+
+impl Provider for Filesystem {
+    fn name(&self) -> &str {
+        "filesystem"
+    }
+
+    fn serves(&self, domain: &str) -> bool {
+        domain == files::DOMAIN
+    }
+
+    fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink) {
+        if let Some(scope) = &query.scope {
+            let dir = Path::new(scope);
+            if dir.is_absolute() {
+                sink.emit_scored(listing::children(
+                    dir,
+                    &query.text,
+                    self.home.as_deref(),
+                    cancel,
+                ));
+            }
+        } else if query.text.trim().is_empty() {
+            for index in &self.roots {
+                sink.emit_scored(listing::children(
+                    &index.root,
+                    "",
+                    self.home.as_deref(),
+                    cancel,
+                ));
+            }
+        } else {
+            self.search(query, cancel, sink);
+        }
+    }
+
+    fn resolve(&self, id: &str) -> Option<Item> {
+        let path = Path::new(id);
+        if !path.is_absolute() {
+            return None;
+        }
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_dir() && !meta.is_file() {
+            return None;
+        }
+        listing::item_for(path, meta.is_dir(), self.home.as_deref())
+    }
+
+    fn parent(&self, id: &str) -> Option<String> {
+        let path = Path::new(id);
+        if !path.is_absolute() {
+            return None;
+        }
+        path.parent()?.to_str().map(String::from)
+    }
+
+    fn diagnose(&self) -> Vec<Check> {
+        let mut checks = Vec::new();
+        if self.roots.is_empty() {
+            checks.push(Check::missing(
+                "file search",
+                "no folder to search (no home folder, or the configured roots don't exist)",
+                "no files to find",
+            ));
+        }
+        for index in &self.roots {
+            let shown = listing::display(&index.root, self.home.as_deref());
+            checks.push(match index.describe() {
+                Described::Walking { entries } => Check {
+                    name: "file index".into(),
+                    state: CheckState::Degraded,
+                    detail: format!("{shown}: walking, {entries} found so far"),
+                    cost: Some("searches answer from what is found so far and say so".into()),
+                },
+                Described::Ready {
+                    entries,
+                    took,
+                    age,
+                    truncated,
+                    refreshing,
+                } => {
+                    let mut detail = format!(
+                        "{shown}: {entries} entries, walked in {:.1}s, {}s ago{}",
+                        took.as_secs_f32(),
+                        age.as_secs(),
+                        if refreshing { ", refreshing" } else { "" }
+                    );
+                    if truncated {
+                        detail.push_str(&format!(
+                            ", stopped at the {}-entry limit",
+                            self.limits.max_entries
+                        ));
+                        Check {
+                            name: "file index".into(),
+                            state: CheckState::Degraded,
+                            detail,
+                            cost: Some("some files will not be found by search".into()),
+                        }
+                    } else {
+                        Check::ok("file index", detail)
+                    }
+                }
+            });
+        }
+        if !self.bad_patterns.is_empty() {
+            checks.push(Check {
+                name: "file ignore".into(),
+                state: CheckState::Degraded,
+                detail: format!("ignored invalid patterns: {}", self.bad_patterns.join(", ")),
+                cost: Some("those patterns do not hide anything".into()),
+            });
+        }
+        checks
+    }
+}

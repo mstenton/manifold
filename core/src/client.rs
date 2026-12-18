@@ -19,6 +19,9 @@ pub struct Client {
 pub struct QueryResult {
     pub items: Vec<Item>,
     pub partial: bool,
+    /// For a scoped query: the id of the scope's parent, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 impl Client {
@@ -112,8 +115,13 @@ impl Client {
         }
     }
 
-    /// `Ok(Err(message))` means the daemon understood and said no.
-    pub fn act(&mut self, item: &str, action: Option<&str>) -> io::Result<Result<(), String>> {
+    /// `Ok(Err(message))` means the daemon understood and said no. On success,
+    /// `Some(id)` means "browse that item next" (entering a folder).
+    pub fn act(
+        &mut self,
+        item: &str,
+        action: Option<&str>,
+    ) -> io::Result<Result<Option<String>, String>> {
         let id = self.id();
         self.send(&Request::Act {
             id,
@@ -121,7 +129,9 @@ impl Client {
             action: action.map(Into::into),
         })?;
         match self.reply(id)? {
-            Response::ActResult { ok: true, .. } => Ok(Ok(())),
+            Response::ActResult {
+                ok: true, browse, ..
+            } => Ok(Ok(browse)),
             Response::ActResult { error, .. } => Ok(Err(error.unwrap_or_else(|| "failed".into()))),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
@@ -141,12 +151,24 @@ impl Client {
 
     /// Like [`start_query`](Self::start_query), limited to one domain.
     pub fn start_query_in(&mut self, domain: Option<&str>, text: &str) -> io::Result<u64> {
+        self.start_query_with(domain, None, text)
+    }
+
+    /// The general form: optionally limited to a domain and/or looking inside
+    /// the item `scope`.
+    pub fn start_query_with(
+        &mut self,
+        domain: Option<&str>,
+        scope: Option<&str>,
+        text: &str,
+    ) -> io::Result<u64> {
         let generation = self.next_gen;
         self.next_gen += 1;
         self.send(&Request::Query {
             generation,
             text: text.into(),
             domain: domain.map(Into::into),
+            scope: scope.map(Into::into),
         })?;
         Ok(generation)
     }
@@ -158,7 +180,17 @@ impl Client {
 
     /// Run a query limited to one domain (or all, if `None`) to completion.
     pub fn query_in(&mut self, domain: Option<&str>, text: &str) -> io::Result<QueryResult> {
-        let generation = self.start_query_in(domain, text)?;
+        self.query_with(domain, None, text)
+    }
+
+    /// Run a query to completion; see [`start_query_with`](Self::start_query_with).
+    pub fn query_with(
+        &mut self,
+        domain: Option<&str>,
+        scope: Option<&str>,
+        text: &str,
+    ) -> io::Result<QueryResult> {
+        let generation = self.start_query_with(domain, scope, text)?;
         let mut items = Vec::new();
         loop {
             match self.recv()? {
@@ -167,10 +199,15 @@ impl Client {
                     items: batch,
                     partial,
                     done,
+                    parent,
                 } if g == generation => {
                     items.extend(batch);
                     if done {
-                        return Ok(QueryResult { items, partial });
+                        return Ok(QueryResult {
+                            items,
+                            partial,
+                            parent,
+                        });
                     }
                 }
                 Response::Error {

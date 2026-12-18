@@ -1,0 +1,130 @@
+//! The files domain: files and folders.
+//!
+//! An item of type `file` or `folder` carries:
+//! - `path`: its absolute path (the item's `id` is the same string for items
+//!   made by the filesystem plugin, but anything that has a `path` property
+//!   of the right type is a file or folder, whoever made it),
+//! - `parent`: the absolute path of the folder containing it, when known.
+//!
+//! Actions: a folder can be *entered* (look inside it) and *opened* (in
+//! whatever the system uses to show folders); a file can be *opened* (with
+//! its default handler). Who carries these out is not this crate's business.
+
+use manifold_core::{Action, Adapter, Item};
+use serde_json::Value;
+
+pub const DOMAIN: &str = "files";
+pub const TYPE_FILE: &str = "file";
+pub const TYPE_FOLDER: &str = "folder";
+
+pub const ACTION_OPEN: &str = "open";
+pub const ACTION_ENTER: &str = "enter";
+
+pub mod prop {
+    pub const PATH: &str = "path";
+    pub const PARENT: &str = "parent";
+}
+
+/// The absolute path of a file or folder item, if it has one.
+pub fn path_of(item: &Item) -> Option<&str> {
+    if item.domain != DOMAIN || !matches!(item.kind.as_str(), TYPE_FILE | TYPE_FOLDER) {
+        return None;
+    }
+    item.properties
+        .get(prop::PATH)
+        .and_then(Value::as_str)
+        .filter(|p| p.starts_with('/'))
+}
+
+pub fn is_folder(item: &Item) -> bool {
+    item.domain == DOMAIN && item.kind == TYPE_FOLDER
+}
+
+/// A file or folder item. The only place the property layout is written.
+/// `detail` is how the location is shown to people (for example `~/Projects`).
+pub fn item(
+    id: &str,
+    path: &str,
+    parent: Option<&str>,
+    label: &str,
+    detail: Option<String>,
+    folder: bool,
+) -> Item {
+    let kind = if folder { TYPE_FOLDER } else { TYPE_FILE };
+    let mut item = Item::new(id, DOMAIN, kind, label);
+    item.detail = detail;
+    item.properties
+        .insert(prop::PATH.into(), Value::String(path.into()));
+    if let Some(parent) = parent {
+        item.properties
+            .insert(prop::PARENT.into(), Value::String(parent.into()));
+    }
+    item
+}
+
+/// Offers `enter` (folders only) and `open` for files and folders that have a
+/// path, whoever provided them.
+pub struct FilesAdapter;
+
+impl Adapter for FilesAdapter {
+    fn name(&self) -> &str {
+        "files"
+    }
+
+    fn actions(&self, item: &Item) -> Vec<Action> {
+        if path_of(item).is_none() {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        if is_folder(item) {
+            actions.push(Action::new(ACTION_ENTER, "Enter"));
+        }
+        actions.push(Action::new(ACTION_OPEN, "Open"));
+        actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(item: &Item) -> Vec<String> {
+        FilesAdapter
+            .actions(item)
+            .into_iter()
+            .map(|a| a.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_can_be_entered_then_opened_and_a_file_only_opened() {
+        let folder = item("/a/b", "/a/b", Some("/a"), "b", None, true);
+        let file = item("/a/c.txt", "/a/c.txt", Some("/a"), "c.txt", None, false);
+        assert_eq!(ids(&folder), ["enter", "open"]);
+        assert_eq!(ids(&file), ["open"]);
+    }
+
+    #[test]
+    fn actions_follow_type_and_properties_not_the_provider() {
+        // A folder made by hand under another id, as a script might.
+        let mut custom = Item::new("proj:x", DOMAIN, TYPE_FOLDER, "X");
+        assert!(ids(&custom).is_empty(), "no path, no actions");
+        custom
+            .properties
+            .insert(prop::PATH.into(), Value::String("/home/u/x".into()));
+        assert_eq!(ids(&custom), ["enter", "open"]);
+        assert_eq!(path_of(&custom), Some("/home/u/x"));
+        // The same properties on another domain's item mean nothing here.
+        custom.domain = "apps".into();
+        assert!(ids(&custom).is_empty());
+    }
+
+    #[test]
+    fn relative_paths_are_not_paths_we_act_on() {
+        let mut custom = Item::new("x", DOMAIN, TYPE_FILE, "x");
+        custom
+            .properties
+            .insert(prop::PATH.into(), Value::String("relative/x".into()));
+        assert!(path_of(&custom).is_none());
+    }
+}
