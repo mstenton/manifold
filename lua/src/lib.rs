@@ -12,7 +12,8 @@
 //!
 //! ```lua
 //! manifold.settings{ terminal = "kitty", opener = "gio open", prefixes = { commands = "!" },
-//!                    file_roots = { "~", "/mnt/data" }, ignore = { "*.o" } }
+//!                    file_roots = { "~", "/mnt/data" }, ignore = { "*.o" },
+//!                    weights = { apps = 40 } }  -- whole points added to a domain's results
 //!
 //! manifold.item{ id = "proj:manifold", label = "Manifold", domain = "files",
 //!                type = "folder", properties = { path = "~/Projects/manifold" } }
@@ -62,6 +63,8 @@ pub struct Settings {
     /// The shell commands run under, and the flag that makes it run a line
     /// (`["sh", "-c"]`). `None`: the default.
     pub shell: Option<Vec<String>>,
+    /// Whole points added to the score of every result in a domain.
+    pub weights: std::collections::BTreeMap<String, i32>,
 }
 
 /// A default action chosen by `manifold.default{...}`.

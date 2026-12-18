@@ -188,21 +188,36 @@ pid=$(manifold status --json | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')
 t0=$(date +%s.%N)
 kill -TERM "$pid"
 # (In a container nothing reaps orphans, so an exited daemon can stay a zombie:
-# that counts as exited.)
-running() { [ -r "/proc/$1/stat" ] && ! grep -q ') Z ' "/proc/$1/stat"; }
-for _ in $(seq 400); do running "$pid" || break; sleep 0.025; done
+# that counts as exited.) The state is read once: reading the file twice (test it,
+# then grep it) raced with the process being reaped in between, and a file that
+# vanished between the two counted as "still running".
+running() {
+    local state
+    state=$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null) || return 1
+    [ -n "$state" ] && [ "$state" != Z ]
+}
+describe_daemon() {
+    # Say what it is doing, so a slow shutdown names its cause.
+    {
+        echo "daemon $1 after $2:"
+        grep -E '^(State|Threads)' "/proc/$1/status" || true
+        for t in /proc/$1/task/*; do
+            printf '  thread %s: state %s, in %s, syscall %s\n' "${t##*/}" "$(cut -d' ' -f3 "$t/stat" 2>/dev/null)" "$(cat "$t/wchan" 2>/dev/null)" "$(cut -d' ' -f1 "$t/syscall" 2>/dev/null)"
+        done
+        ps -o pid,ppid,stat,wchan:20,args --ppid "$1" 2>/dev/null || true
+        ls -l "/proc/$1/fd" 2>/dev/null | sed 's/^/  fd /' | head -30
+    } >&2
+}
+for n in $(seq 400); do
+    running "$pid" || break
+    [ "$n" = 40 ] && describe_daemon "$pid" "1 s"
+    sleep 0.025
+done
 took=$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.2f", b - a }')
 if running "$pid"; then
-    # Say what it was doing, so a failure names its cause.
-    {
-        echo "daemon $pid after 10 s:"
-        grep -E '^(State|Threads)' "/proc/$pid/status" || true
-        for t in /proc/$pid/task/*; do
-            printf '  thread %s: %s, waiting in %s\n' "${t##*/}" "$(cut -d' ' -f3 "$t/stat" 2>/dev/null)" "$(cat "$t/wchan" 2>/dev/null)"
-        done
-        ps -o pid,ppid,stat,wchan:20,args --ppid "$pid" 2>/dev/null || true
-    } >&2
-    fail "the daemon did not exit on SIGTERM within 10 s"
+    echo "polled $n times, ${took} s after the signal; stat: $(cat "/proc/$pid/stat" 2>&1 | cut -c1-80)" >&2
+    describe_daemon "$pid" "${took} s"
+    fail "the daemon did not exit on SIGTERM (polled $n times over ${took} s)"
 fi
 [ ! -e "$XDG_RUNTIME_DIR/manifold/manifold.sock" ] || fail "the daemon left its socket behind"
 manifold status >/dev/null || fail "no fresh daemon after SIGTERM"

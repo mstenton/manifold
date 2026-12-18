@@ -1,16 +1,18 @@
 #+title: How Manifold works
-#+date: [2026-12-18 Fri]
+#+date: [2026-12-19 Sat]
 #+startup: showall
 
 This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: the code is 0.2.0 (slice 02, commands) pending release; the last tagged
-release is 0.1.0. Manifold finds apps and files and runs shell commands, and
-lets you launch, open, browse and run them from the command line or from rofi.
-Type =>= and a command line to run it (see Commands). =init.lua= adds settings,
-items, actions, prefixes, the shell and default actions.
+Status: the code is 0.3.0-dev (slice 03, ranking) pending release; the last
+tagged release is 0.2.1. Manifold finds apps and files and runs shell commands,
+and lets you launch, open, browse and run them from the command line or from
+rofi, in one list ranked by how well each result matches what you typed (see
+Ranking). Type =>= and a command line to run it (see Commands). =init.lua= adds
+settings, items, actions, prefixes, the shell, default actions and domain
+weights.
 
 * The shape
 One binary, =manifold=, plays two parts:
@@ -28,8 +30,8 @@ a clean machine gets a working Manifold from that one command.
 
 * Crates
 - =core/= (=manifold-core=): the generic concepts and nothing else. Items,
-  actions, queries, the wire messages, the server, the client library, fuzzy
-  matching, usage counts, and three traits (=Provider=, =Adapter=,
+  actions, queries, the wire messages, the server, the client library, ranking
+  (=rank.rs=: how well a result matches, and the order), usage (frecency), and three traits (=Provider=, =Adapter=,
   =Integrator=). It has no code, type or name for any particular domain or
   backend, and it starts and answers queries with none loaded.
 - =domains/= (=manifold-domains=): what kinds of things mean, with no OS code.
@@ -251,16 +253,68 @@ command.
   =commands.json=, or start the line with a space).
 
 * Ranking
-The core, not a domain, ranks. A provider scores each match
-(=manifold_core::Matcher=: fuzzy, smart-case, all words must match) and the core
-adds a usage boost, =6 * ln(1 + uses)= capped at 32, so usage breaks ties and
-nudges close calls but never lets a poor match beat a good one. Each batch is
-ordered by total, then label; an empty query scores everything 0, so the most
-used come first. Only an action that was =Done= counts as use (browsing does
-not). Counts live in =$XDG_STATE_HOME/manifold/usage.json=; a missing or corrupt
-file means starting fresh, and =doctor= says so. Ranking is within one
-provider's batch: apps and files are not merged into one ranked list (scores are
-not on the wire; the core would have to rank across domains).
+The core, not a domain, ranks, and it ranks *one list* across every domain.
+A provider never scores: it describes each candidate (=Candidate=: =name=,
+=aliases=, =context= (the path), =depth=, an optional =group=, =when=, and
+=pinned= for a row that is part of a layout) and offers it with =Sink::offer=.
+The core rates it against the query (=rank.rs=, =Scorer=) and orders the merged
+list. The order is a *tuple*, compared left to right, so a later part can never
+lift a result over an earlier one:
+1. =group= (only in a scoped query: one with a =scope=, a =domain= (so =list
+   <domain>=) or a prefix; ignored in a plain search),
+2. *class*: how the query matched, best first. 1 the name is the query; 2 an
+   alias is; 3 the name starts with it; 4 an alias does; 5 it starts a word in the
+   name (after a space, =-=, =_=, =.=, =/= or a camelCase hump); 6 in an alias; 7
+   inside a word of the name; 8 of an alias; 9 the letters appear in order (the
+   =nucleo= fuzzy match) in the name; 10 in an alias; 11-13 the same three kinds
+   of match against the path. 0 means nothing was typed. A query with a capital
+   in a word is case-sensitive for that word; every word must match, and the
+   weakest word sets the class; a word with =/= is matched against the path,
+   and a literal =.config= is an exact name, not "a dot somewhere then c, o, n...",
+4. *score*, compared only inside a class: =quality + use - depth cost + domain
+   weight=. =quality= (0-99) is how much of the matched text the query covers;
+   =use= is =12 ln(1 + f)=, at most 60, from the decayed use =f= below; the depth
+   cost is 4 per folder level below the first, at most 40; the domain weight is
+   0 unless =init.lua= sets one,
+5. then the last use, shallower, shorter name, name, and id (a total order: the
+   same query gives the same list).
+So usage, depth and weights only order results *of the same class*; an unused
+exact name always beats a heavily used scattered match. With nothing typed
+everything is class 0, so the list is ordered by use, then recency, then name.
+
+*Use* is frecency: each item keeps =(f, t)=; a use sets =f = f * 0.5^((now-t)/H)
++ 1= and reading applies the same decay, with a half-life =H= of 30 days (a
+constant), so what you used a year ago stops outranking this week. It lives in
+=$XDG_STATE_HOME/manifold/usage.json= (=version 2=: =entries: {id: {f, t}}=; a
+0.2 file of plain counts is read as =f = n= at the file's modification time and
+rewritten on the next use). A missing or corrupt file means starting fresh, and
+=doctor= says so. Each *action* says whether it is a use of its item
+(=counts_as_use=, default true; =Action::not_a_use()=): the core records one when
+the action succeeds, whatever its outcome. An invocation's =show=, =stop= and
+=rerun= are not uses; running and showing a command, and entering a folder, are.
+
+*Domain weights:* =manifold.settings{ weights = { apps = 40 } }= adds whole points
+(-100 to 100) to every result of a domain, within a class. A domain no provider
+serves is an error that names it. =doctor='s =ranking= line shows the model, the
+half-life, how many items have recorded use and the weights set.
+
+*The merged list.* The engine rates every batch, merges it into one list (kept to
+5000, else =partial=), and sends *snapshots*: the whole list with each result's
+=class=, =score= and =group= (and the parts of the score, when the query asked
+to =explain=). The first goes out when every provider has answered or after
+60 ms, later ones at most every 100 ms, and none when the list has not changed.
+A client shows a snapshot as sent: it never sorts or merges.
+=manifold search --explain= says why each result is where it is.
+
+*The shell provider* lays out its prompt with groups (what you typed, running,
+remembered, ended) and ranks inside each. A run's output page gives each line
+its own group, so lines stay in the order printed while typing only decides
+which are shown; its status and note rows are =pinned=.
+
+*Cost.* On a home folder of 488,000 paths a search takes 0.2-0.5 s and sends
+about 150 KB; a first snapshot (apps) arrives at 60 ms. See
+=docs/slices/03-ranking.org= for the measurements and what is left to
+consolidate.
 
 * The daemon and its clients
 ** Where things live
@@ -300,11 +354,15 @@ executable); the daemon answers with the same plus its pid.
 
 ** Queries and cancelling
 A =query= carries a generation number (=gen=) that increases per connection,
-the text, and optionally a =domain= (limits which providers are asked) or a
-=scope= (an item id to look inside). A newer query on a connection sets the
+the text, optionally a =domain= (limits which providers are asked) or a
+=scope= (an item id to look inside), and =explain= (also send the parts of each
+score). A newer query on a connection sets the
 older one's cancel flag; providers check it between units of work. The daemon
 sends nothing more for a cancelled generation, and clients drop results with an
-old =gen=. Results stream as batches, then a final message with =done: true=,
+old =gen=. =results= carries =items=, when present *the whole ranked list* that
+replaces the client's previous one (a snapshot, see Ranking), and =ranks=, parallel
+to it. A message without =items= (a heartbeat, or the end of a query whose list
+did not change) leaves the list as it is. The last message has =done: true=,
 =partial= (more existed; the search was cut short) and, for a scoped query,
 =parent=.
 
@@ -312,8 +370,8 @@ old =gen=. Results stream as batches, then a final message with =done: true=,
 - A query whose scope is unknown or ambiguous (including the scope a prefix
   points at) fails with an =error= message naming the scope; it is never an
   empty successful result.
-- While a query runs the daemon sends an empty, not-done =results= message every
-  2 s. A client that hears nothing for 10 s (=client::SILENCE=) fails with
+- While a query runs the daemon sends a not-done =results= message without a
+  list every 2 s. A client that hears nothing for 10 s (=client::SILENCE=) fails with
   "the daemon has not answered for 10 s; it may be stuck". So the limit is on
   silence, never on how long a query takes. A message that arrives in two
   pieces across a timeout is kept, not lost. =Client::split= removes the
@@ -352,6 +410,7 @@ manifold.settings{
   ignore     = { "*.o", "build/" },  -- extra gitignore-style patterns
   prefixes   = { commands = "!" },   -- rebind a prefix; `= false` removes it
   shell      = { "zsh", "-c" },      -- what commands run under (default sh -c)
+  weights    = { apps = 40 },        -- whole points (-100..100) added to a domain's results
 }
 
 manifold.default{                    -- which action is the default for a kind
@@ -415,10 +474,12 @@ manifold.action{                     -- a rule: offered on every matching item
 stdin and stdout (one JSON event per line in, whole pages out). It is an
 ordinary client and has no idea what an app or a file is.
 - It shows everything first (an empty query, most used first). Typing sends a new
-  query, which cancels the previous one; each batch re-sends the page, so rows
-  appear while a slow search continues. Results for an old query are dropped.
-  Apps come first, then files. A partial result adds "more results may still
-  be coming".
+  query, which cancels the previous one; each snapshot of the ranked list
+  replaces the page, so the first rows appear at once and the list settles when
+  a slow search finishes. Results for an old query are dropped. The list is one
+  merged ranking (apps and files mixed by how well they match), shown exactly as
+  the daemon sent it. A closing message that changes nothing does not redraw the
+  page. A partial result adds "more results may still be coming".
 - *The prompt* says where you are: "manifold" for a plain search; for a query
   inside a scope (a prefix such as =>=, or an item you entered) the scope's label
   from the daemon's final results message ("Run a command", a run's command
@@ -431,8 +492,11 @@ ordinary client and has no idea what an app or a file is.
   first report of exactly the text we just cleared is treated as that echo (no
   query; the empty input is sent again), and any other typing is a normal
   search. So "> df -h" does not filter the output of =df -h=.
-- Rows show the label with the detail dimmed, markup-escaped. Each row's =data=
-  is its index; rofi echoes it back, so nothing depends on label text.
+- Rows show the label, then the item's type and detail dimmed ("folder . ~/Projects",
+  "app"; inside a folder or an output page only the detail), markup-escaped. Each
+  row's =data= is the item's id (=item:<id>=); rofi echoes it back, so a click acts
+  on the item the user saw even if the list moved a moment later, and an id no
+  longer listed does nothing. There are no headings.
 - Return runs the default action. Done: the process exits, which closes rofi.
   Failed: the error shows as the page's message. A =browse= outcome shows that
   folder (prompt = its path, entry box cleared, typing filters inside); the last
@@ -450,8 +514,10 @@ All take =--json= (the daemon's objects; unstable).
 - =manifold list <domain> [--in <folder>]=: everything in a domain, best first
   (=list apps=, =list files=), or what is inside a folder. Plain output is one
   line per item: label, id, the action ids on offer.
-- =manifold search <words...>=: across every domain, apps first. It waits for
-  the file search, so it can take up to 1.5 s while the first walk runs.
+- =manifold search [--explain] <words...>=: across every domain, one ranked list.
+  =--explain= prints under each result its class and the parts of its score; with
+  =--json= each item has a =rank= (=class=, =score=, =group=, and =parts=). It waits
+  for the file search, so it can take up to 1.5 s while the first walk runs.
 - =manifold act <item-id> [action]=: carry out an action (the default if none
   is named). Silent on success, except entering a folder prints =browse: <path>=;
   failure prints a message and exits 1.
@@ -465,7 +531,8 @@ as with =ls=. The daemon ignores that signal, so it survives a client hanging up
 =manifold status= shows the pid, version, uptime, clients and the registered
 components. =manifold doctor= shows the core's checks, whatever each component
 reports (what was looked for, what was found, what its absence costs), and the
-client's own lines about the frontend. Today: the socket, the daemon version (degraded while it is still 0.0.0), the usage file, the prefixes, how
+client's own lines about the frontend. Today: the socket, the daemon version (degraded while it is still 0.0.0), the usage file, the
+ranking (model, half-life, recorded use, weights), the prefixes, how
 many domains, the config (where it came from, or that there is none, or that the
 last reload failed), apps and directories, the app watcher, the terminal, the
 file index, the file opener, any action conflict or replacement, and whether
@@ -486,7 +553,8 @@ rofi frontend).
   =lua/src/rules.rs=; what command runs: =domains/src/commands.rs=.
 - How actions combine, and the id rule: =Engine::decorate= in =core/src/engine.rs=
   and =Registry::provider= in =core/src/plugin.rs=.
-- Ranking: =core/src/usage.rs= and =engine.rs=. The wire format:
+- Ranking: =core/src/rank.rs= (classes, score, order), =usage.rs= (frecency) and
+  =engine.rs= (merging, snapshots). A provider only describes candidates. The wire format:
   =core/src/protocol.rs= (keep the "unstable" docs). Reload and the server:
   =core/src/server.rs=.
 - The rofi frontend: =manifold/src/rofi.rs= and =scripts/manifold-rofi=. Doctor's
@@ -502,8 +570,10 @@ and the notes and does nothing else.
 
 * Not built
 Icons (item =icon= values are unused), previews, multi-select, MIME types, a key
-map in Lua, a way to stop the daemon from the CLI, and a log file. Apps and files
-are not merged into one ranked list. Lua cannot answer queries per keystroke (a
+map in Lua, a way to stop the daemon from the CLI, and a log file. A scoped text
+query from the CLI (=search --scope=), a request that lists the prefixes, and
+ranking as something a query asks for (rather than always on) are planned for
+0.3.1. Command guessing (a typed word becoming a command) is not built. Lua cannot answer queries per keystroke (a
 calculator provider needs its own plan). Reload does not reuse a finished file
 walk, and nothing watches =init.lua=, an application directory created after
 start-up, or the filesystem between 60-second walks.

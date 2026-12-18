@@ -257,7 +257,13 @@ impl Engine {
                     scorer.rate_candidate(&c)?
                 };
                 let used = use_points_f(self.registry.usage.frecency(&c.item.id));
-                let rank = Rank::new(c.group, rating, c.depth, used, 0);
+                let weight = self
+                    .registry
+                    .weights
+                    .get(&c.item.domain)
+                    .copied()
+                    .unwrap_or(0);
+                let rank = Rank::new(c.group, rating, c.depth, used, weight);
                 Some(Ranked::new(c, rank))
             })
             .collect();
@@ -500,9 +506,35 @@ impl Engine {
         out
     }
 
+    /// The `ranking` line of `doctor`: which model orders results, how fast
+    /// use fades, how much use is on record, and the domain weights set.
+    fn ranking_check(&self) -> Check {
+        let r = &self.registry;
+        let weights = if r.weights.is_empty() {
+            "no domain weights set".to_string()
+        } else {
+            let set: Vec<String> = r
+                .weights
+                .iter()
+                .map(|(domain, points)| format!("{domain} {points:+}"))
+                .collect();
+            format!("domain weights (set in init.lua): {}", set.join(", "))
+        };
+        Check::ok(
+            "ranking",
+            format!(
+                "model {}: match class first, then score; use halves every {} days; \
+                 {} item(s) with recorded use; {weights}",
+                crate::rank::MODEL,
+                (crate::usage::HALF_LIFE / 86_400.0) as u32,
+                r.usage.entries()
+            ),
+        )
+    }
+
     pub fn doctor(&self) -> Vec<Check> {
         let r = &self.registry;
-        let mut checks = vec![r.usage.diagnose()];
+        let mut checks = vec![r.usage.diagnose(), self.ranking_check()];
         if r.providers.is_empty() {
             checks.push(Check::missing(
                 "domains",

@@ -371,7 +371,7 @@ None.
   no longer puts folders before files. Inside an entered folder and in the =>=
   prompt nothing changed. If you want those back, they need a scope.
 - The =friend-test local= failed once on "the daemon did not exit on SIGTERM"
-  right after the heavy test run, and passed on three reruns. I think it was
+  right after the heavy test run, and passed on three reruns. (Cause found in M5: a race in the script, not the daemon.) I thought it was
   machine load; I have not changed any daemon shutdown code. I will watch it.
 
 ** Proposed changes to FOUNDATION.org
@@ -428,17 +428,11 @@ None.
   fixture (plain and JSON).
 
 ** The SIGTERM check in the friend test (your request)
-The one failure waited the full 10 s (40 x 0.25 s) for the daemon to exit.
-I measured shutdown 40 times: 20 straight after a full test run, and 20 while
-three full test runs ran at the same time. It took 0.00 to 0.03 s every time. I
-could *not* reproduce the slow case, so I do not have a cause, and I have not
-changed any shutdown code. What I did instead: the check now polls every 25 ms,
-prints how long shutdown took in the success line, and on a timeout prints the
-daemon's state, its threads and what each waits in, and its children, so a
-recurrence names its cause. The paths that can wait are bounded: the daemon
-asks itself over its socket (20 tries, 100 ms apart, then exits), then stops
-runs that show output (up to =GRACE=). Treat this as *open* until it either
-recurs with that output or 20 more clean runs happen before the release.
+*Cause found in M5; see "M5".* What M3 recorded was: 40 measured shutdowns, all
+0.00 to 0.03 s, failure not reproduced, diagnostics added. The failure came back
+in M5 at about 1 run in 10, and the diagnostics named it: the daemon had already
+exited (0.00 s after the signal) and the *script's own check raced*. The
+M5 section has the details; the daemon's shutdown was never slow.
 
 ** Proposed changes to FOUNDATION.org
 None.
@@ -568,6 +562,77 @@ most 200, and apps add a few dozen). Two things I saw:
   the opposite), so folders you enter often rise in the empty-query list.
 - The shell's remembered-command ordering no longer has its own recency
   bonus: it uses =when= (the last run) as the tie-break, as the plan says.
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* M5: weights, doctor, the rofi redraw, the release (built)
+** What was built
+- *Domain weights.* ~manifold.settings{ weights = { apps = 40 } }~: whole points
+  from -100 to 100, added to every result of a domain, among results of the same
+  class (a test shows a weighted file lifting above an app of the same class, and
+  not above a better class). A domain no provider serves, a fraction, or a value
+  out of range is an error that names it; a failed reload keeps the old setup.
+  =Registry::weights= holds them; =Engine::rank= adds them.
+- *=doctor= ranking line:* "model 1: match class first, then score; use halves
+  every 30 days; N item(s) with recorded use; domain weights (set in init.lua):
+  apps +40" (or "no domain weights set").
+- *rofi skips a redraw that changes nothing* (your yes from the M4 proposals): the
+  frontend remembers the page it sent, and a closing message that produces the
+  same page sends none. A closing message that does change the page (partial
+  results, the way up in a folder) still does.
+- *Docs:* OVERVIEW.org rewritten for ranking (candidates, the tuple order,
+  frecency, weights, snapshots, the shell layout, the CLI and rofi changes,
+  "Not built"); CHANGELOG.org has a 0.3.0 draft. I did not bump the version or
+  tag.
+- Left as they were, as you said: the cap, the 60 ms first snapshot, action
+  payloads.
+
+** The SIGTERM check: cause and fix
+The friend test failed on "the daemon did not exit on SIGTERM" about 1 run in 10
+once I ran it in a loop (2 of the first 20; none of the 40 runs in M3 had).
+Run with the extra diagnostics, a failure printed: "polled 1 times, 0.00 s after
+the signal", and the daemon's =/proc= entry gone. So the daemon *had exited at
+once*. The script's =running()= tested =[ -r /proc/PID/stat ]= and then ran =grep=
+on it. When the process was reaped between the two, =grep= failed with "no such
+file", and =! grep= made that read as "still running". It fires at the moment of
+reaping, which is why it was rare and looked like load. (The original failure in
+M2, and the one that came right after a heavy test run, were most likely the
+same; I cannot prove the first one.) The fix: =running()= reads the state once
+(=cut= of =/proc/PID/stat=); no file, or state =Z=, means exited. Result: 60 local
+runs in a row clean, then both containers. The shutdown itself was 0.00 to 0.03
+s in every run, so *no daemon change was needed*, and the script now prints how
+long shutdown took and dumps the daemon's threads at 1 s if it is ever slow.
+
+** Release checks
+- fmt, clippy =-D warnings=, rustdoc clean; =cargo test --workspace= 317 passed,
+  three runs; no stray processes.
+- =scripts/friend-test local=: passed before the commit (and 60 more times in a
+  row after the script fix).
+- *Container friend test* (podman, =scripts/friend-test arch debian=, run on the
+  final tree): *arch passed* (Arch Linux), *debian passed* (Debian GNU/Linux 13
+  trixie). Installs from source, starts the daemon, lists apps, launches one, runs
+  and shows a command, remembers history, finds a file, checks nothing else is
+  written, survives a closed pipe, and shuts down on SIGTERM (0.00 s in both).
+- Version still 0.3.0-dev: you bump and tag.
+
+** For 0.3.1 (agreed)
+- =search --scope <item>=: a scoped text query from the CLI (today only
+  =search '>text'= can do it).
+- A request that lists the prefixes (name, text, scope id, label) so a client can
+  offer a mode without hard-coding =commands:prompt=.
+- Ranking as something a query asks for, not the default.
+
+** For consolidation (agreed, not scheduled)
+- *A full file scan per keystroke:* about 0.2 to 0.5 s for 488,000 paths (release
+  build), every time the text changes.
+- *The scorer is 3 to 4 times slower than raw nucleo* over the whole home folder
+  (0.21-0.51 s against 0.03-0.16 s in the same run; 2 to 6 times by query). Class
+  checks (exact, prefix, word start, substring) run before the fuzzy match and
+  allocate more than they need to.
+- *Narrowing previous results when a query only grows:* typing =con= after =co=
+  can only match what =co= matched; a client or the engine could keep the last
+  candidate set and rescan only it.
 
 ** Proposed changes to FOUNDATION.org
 None.

@@ -455,3 +455,25 @@ fn doctor_says_where_the_config_came_from() {
     let loaded = w.doctor();
     assert!(loaded.contains("1 item(s), 1 action rule(s)"), "{loaded}");
 }
+
+#[test]
+fn weights_add_points_to_a_domain_and_doctor_says_so_and_an_unknown_domain_is_named() {
+    let w = World::new();
+    w.init("manifold.settings{ weights = { files = 30 } }");
+    let found = w.json(&["search", "report", "--json", "--explain"]);
+    let parts = found["items"][0]["rank"]["parts"].as_array().unwrap();
+    let weight = parts
+        .iter()
+        .find(|p| p["what"] == "domain weight")
+        .expect("a domain weight part");
+    assert_eq!(weight["points"], 30);
+    let doctor = w.doctor();
+    assert!(doctor.contains("files +30"), "{doctor}");
+
+    // A domain nobody serves: the daemon keeps what it had and names it.
+    w.init("manifold.settings{ weights = { nope = 5 } }");
+    let out = w.manifold(&["reload"]);
+    let said =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("'nope'"), "{said}");
+}

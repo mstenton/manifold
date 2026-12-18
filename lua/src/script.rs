@@ -58,6 +58,7 @@ struct SettingsSpec {
     ignore: Option<Vec<String>>,
     prefixes: Option<std::collections::BTreeMap<String, PrefixSpec>>,
     shell: Option<ShellSpec>,
+    weights: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 /// The shell: a list of words (`{ "zsh", "-c" }`) or one string split on spaces.
@@ -249,6 +250,14 @@ fn declare(lua: &Lua, collected: &Rc<RefCell<Collected>>, home: Option<&Path>) -
                 }
                 s.shell = Some(words);
             }
+            for (domain, points) in spec.weights.into_iter().flatten() {
+                if points.fract() != 0.0 || !(-100.0..=100.0).contains(&points) {
+                    return Err(mlua::Error::runtime(format!(
+                        "manifold.settings: weights.{domain} must be a whole number of points from -100 to 100, got {points}"
+                    )));
+                }
+                s.weights.insert(domain, points as i32);
+            }
             for (name, value) in spec.prefixes.into_iter().flatten() {
                 s.prefixes.insert(
                     name.clone(),
@@ -437,6 +446,21 @@ mod tests {
             e.contains("prefixes.commands must be a text, or false"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn weights_are_whole_points_by_domain_name() {
+        let c = ok(r#"manifold.settings{ weights = { apps = 40, files = -10 } }
+                      manifold.settings{ weights = { commands = 5 } }"#);
+        assert_eq!(c.settings.weights["apps"], 40);
+        assert_eq!(c.settings.weights["files"], -10);
+        assert_eq!(c.settings.weights["commands"], 5);
+        for bad in ["{ apps = 1.5 }", "{ apps = 101 }", "{ apps = -101 }"] {
+            let e = err(&format!("manifold.settings{{ weights = {bad} }}"));
+            assert!(e.contains("weights.apps"), "{bad}: {e}");
+        }
+        let e = err("manifold.settings{ weights = { apps = 'x' } }");
+        assert!(e.contains("invalid type"), "a word is not points: {e}");
     }
 
     #[test]

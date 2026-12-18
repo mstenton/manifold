@@ -143,6 +143,10 @@ fn assemble(
     // Prefixes are registered by providers; the script may rebind or remove
     // them once every provider is in (a clash or unknown name fails the build).
     let registry = registry.rebind_prefixes(settings.prefixes.clone())?;
+    // Weights name domains, so they check against the providers just loaded.
+    let registry = registry
+        .weights(settings.weights.clone())
+        .map_err(|e| format!("manifold.settings: weights: {e}"))?;
     // Default actions the script chose by name win over what adapters declared.
     let registry = lua::register_defaults(registry, config)?;
     Ok(lua::register_actions(registry, config))

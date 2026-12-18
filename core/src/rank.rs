@@ -429,6 +429,10 @@ pub struct Rank {
     weight: i32,
 }
 
+/// Which ordering rules are in force (`doctor` says it). Raised when a change
+/// makes the same query give a different list.
+pub const MODEL: u32 = 1;
+
 /// The most use can add to a score.
 pub const MAX_USE: i32 = 60;
 

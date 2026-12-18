@@ -116,6 +116,9 @@ pub struct Frontend {
     stale_input: Option<String>,
     /// The item and action an `act` in flight is for.
     acting: Option<(u64, Box<Item>)>,
+    /// The page sent last, so a closing message that changes nothing does not
+    /// redraw it.
+    last_page: Option<Value>,
 }
 
 impl Default for Frontend {
@@ -142,6 +145,7 @@ impl Frontend {
             scope_label: None,
             stale_input: None,
             acting: None,
+            last_page: None,
         }
     }
 
@@ -333,7 +337,14 @@ impl Frontend {
                 if matches!(self.view, View::Actions { .. }) {
                     return Vec::new();
                 }
-                vec![Out::Page(self.page(None))]
+                // The closing message often changes nothing (the list came
+                // in the last snapshot): then there is nothing to redraw.
+                let before = self.last_page.take();
+                let page = self.page(None);
+                if before.as_ref() == Some(&page) {
+                    return Vec::new();
+                }
+                vec![Out::Page(page)]
             }
             Response::ActResult {
                 id,
@@ -434,6 +445,7 @@ impl Frontend {
         if let Some(input) = input {
             page["input"] = Value::String(input.into());
         }
+        self.last_page = Some(page.clone());
         page
     }
 }
@@ -767,6 +779,36 @@ mod tests {
         ));
         assert_eq!(texts(page(&outs)), ["Zed", "File", "Alpha"]);
         let outs = f.daemon(Response::Results {
+            generation: 1,
+            items: None,
+            ranks: Vec::new(),
+            partial: true,
+            done: true,
+            parent: None,
+            scope: None,
+        });
+        assert!(
+            page(&outs)["message"]
+                .as_str()
+                .unwrap()
+                .contains("more results")
+        );
+    }
+
+    #[test]
+    fn a_closing_message_that_changes_nothing_does_not_redraw_the_page() {
+        let mut f = Frontend::new();
+        f.start();
+        let outs = f.daemon(results(1, vec![item("a", "Alpha")], false, None));
+        assert_eq!(texts(page(&outs)), ["Alpha"]);
+        // The end of the query adds no list and nothing else: no page.
+        assert!(f.daemon(end(1, None)).is_empty());
+        // But when the end says something the page shows (partial results),
+        // the page is sent.
+        let mut g = Frontend::new();
+        g.start();
+        g.daemon(results(1, vec![item("a", "Alpha")], false, None));
+        let outs = g.daemon(Response::Results {
             generation: 1,
             items: None,
             ranks: Vec::new(),

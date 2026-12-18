@@ -5,6 +5,55 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.3.0
+Ranking: one list, ordered by how well a result matches what you typed.
+
+** Changed
+- *One merged list.* Apps, files and commands used to be separate blocks in a
+  fixed order, each ranked alone. They are now one list, ordered by how the query
+  matched: the exact name first, then a name that starts with it, a word start,
+  the inside of a word, letters in order, and the path last (aliases such as an
+  app's generic name come just after the same kind of name match). Usage, depth
+  and domain weights only order results that matched the same way, so a file you
+  open a hundred times can no longer outrank an exact name. The folder =~/.config=
+  is now first for =.config=; before, files with =config= after a version number
+  in their path beat it.
+- *Use fades.* What you use is counted with a half-life of 30 days, so what you
+  used last week outranks what you used a lot last year. With nothing typed, the
+  list is ordered by use. =usage.json= is now version 2; 0.2 files migrate on
+  load (nothing is lost). *Going back to 0.2 ignores a version 2 file* (it starts
+  fresh), so keep a copy if you may go back.
+- *What counts as use:* running a command and showing its output, and entering a
+  folder, now count. An invocation's own show, stop and rerun do not (stop used
+  to save a throwaway id).
+- *The protocol changed* (=0-unstable.2=): a =results= message carries the whole
+  ranked list and each result's =class=, =score= and =group=; a client shows it
+  as sent. An old client or daemon is replaced like any stale one. The list is
+  sent at most every 100 ms, and the first rows appear within 60 ms.
+- The shell's =>= prompt keeps its layout (what you typed, running, remembered,
+  ended) with real ranking inside each part, and a command's output page keeps
+  the output's order while you type to filter it. =manifold list <domain>=
+  lists in the same layout (running commands first, folders before files).
+- rofi shows the type of each result dimmed ("app", "folder . ~/Projects") and
+  acts on the item you saw even if the list changed a moment later.
+
+** Added
+- =manifold search --explain= says, under each result, why it is there: its
+  match class and the parts of its score. =--json= gives every item a =rank=
+  object (=class=, =score=, =group=, and =parts= with =--explain=).
+- Domain weights: ~manifold.settings{ weights = { apps = 40 } }~ adds whole
+  points (-100 to 100) to every result of a domain, among results that matched
+  the same way. =manifold doctor= has a =ranking= line (model, half-life, how
+  many items have recorded use, weights set).
+- Actions can say they are not a use of their item (=counts_as_use=, shown on
+  the wire only when false).
+
+** Known limits
+- Every keystroke scans the whole file index: about 0.2 to 0.5 s for 488,000
+  paths. The first rows (apps) appear at 60 ms and the list settles when the scan
+  ends.
+- Typing a command name does not offer to run it without the =>= prefix.
+
 * 0.2.1
 A patch release.
 

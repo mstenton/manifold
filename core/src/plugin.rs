@@ -211,6 +211,9 @@ pub struct Registry {
     pub(crate) default_overrides: Vec<DefaultOverride>,
     /// Rebindings from configuration, by prefix name; `None` removes it.
     overrides: std::collections::BTreeMap<String, Option<String>>,
+    /// Points added to the score of every result of a domain (see
+    /// [`Registry::weights`]).
+    pub(crate) weights: std::collections::BTreeMap<String, i32>,
 }
 
 impl Registry {
@@ -365,6 +368,31 @@ impl Registry {
     /// Where usage counts are kept. Without this they live in memory only.
     /// Pass an `Arc` to share one set of counts between registries, as a
     /// reload does, so a count recorded mid-reload is not lost.
+    /// Add `points` to the score of every result in a domain (whole points,
+    /// -100 to 100; 0 by default for every domain). A weight lifts a domain
+    /// only among results of the same match class, never across classes. A
+    /// domain no provider serves is an error naming it.
+    pub fn weights(
+        mut self,
+        weights: std::collections::BTreeMap<String, i32>,
+    ) -> Result<Self, String> {
+        for (domain, points) in &weights {
+            if !self.providers.iter().any(|p| p.serves(domain)) {
+                return Err(format!(
+                    "no domain named '{domain}' to weight (a domain some provider serves, \
+                     such as apps, files or commands, or one your own items declare)"
+                ));
+            }
+            if !(-100..=100).contains(points) {
+                return Err(format!(
+                    "the weight for '{domain}' is {points}; weights are whole points from -100 to 100"
+                ));
+            }
+        }
+        self.weights = weights;
+        Ok(self)
+    }
+
     pub fn usage(mut self, usage: impl Into<Arc<crate::usage::Usage>>) -> Self {
         self.usage = usage.into();
         self

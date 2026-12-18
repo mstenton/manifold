@@ -219,3 +219,88 @@ fn with_nothing_typed_what_you_use_comes_first_and_the_name_only_breaks_ties() {
     // Used twice, used once, then the unused ones alphabetically.
     assert_eq!(labels(&s[0]), ["Gamma", "Beta", "Alpha", "Delta"]);
 }
+
+fn weighted(weights: &[(&str, i32)]) -> Result<Engine, String> {
+    let registry = Registry::new()
+        .provider(Arc::new(Offer {
+            name: "apps",
+            domain: "apps",
+            delay: Duration::ZERO,
+            make: |_| {
+                vec![
+                    thing("apps", "app:fire", "Firefox"),
+                    thing("apps", "app:scatter", "Foo Bar Fox"),
+                ]
+            },
+        }))
+        .unwrap()
+        .provider(Arc::new(Offer {
+            name: "files",
+            domain: "files",
+            delay: Duration::ZERO,
+            make: |_| vec![thing("files", "/f/fire", "firefox-notes.txt")],
+        }))
+        .unwrap()
+        .weights(weights.iter().map(|(d, p)| (d.to_string(), *p)).collect())?;
+    Ok(Engine::new(registry))
+}
+
+#[test]
+fn a_domain_weight_lifts_a_domain_inside_a_class_and_never_across_one() {
+    // "fire": Firefox (app) and firefox-notes.txt (file) are both a prefix
+    // match; the shorter name covers more, so the app leads by quality.
+    let plain = weighted(&[]).unwrap();
+    let s = snapshots(&plain, "fire", None, None);
+    assert_eq!(labels(&s[0])[0], "Firefox");
+    // A file weight big enough lifts the file above the app, same class.
+    let heavy = weighted(&[("files", 100)]).unwrap();
+    let s = snapshots(&heavy, "fire", None, None);
+    assert_eq!(labels(&s[0]), ["firefox-notes.txt", "Firefox"]);
+    // But no weight lifts a worse class above a better one: "foo bar fox"
+    // only matches "fox" at a word start (class 5), the prefix matches are 3.
+    let s = snapshots(&heavy, "fox", None, None);
+    assert_eq!(
+        labels(&s[0])[0],
+        "Foo Bar Fox",
+        "word start beats a weighted file's inner match"
+    );
+    let s2 = snapshots(&weighted(&[("apps", -100)]).unwrap(), "fire", None, None);
+    assert_eq!(labels(&s2[0])[0], "firefox-notes.txt");
+}
+
+#[test]
+fn a_weight_for_an_unknown_domain_or_out_of_range_is_an_error_naming_it() {
+    let e = weighted(&[("nope", 5)]).err().unwrap();
+    assert!(e.contains("'nope'"), "{e}");
+    let e = weighted(&[("apps", 500)]).err().unwrap();
+    assert!(e.contains("'apps'") && e.contains("-100 to 100"), "{e}");
+}
+
+#[test]
+fn doctor_has_a_ranking_line_with_the_model_the_half_life_the_use_and_the_weights() {
+    let e = weighted(&[("apps", 40)]).unwrap();
+    let line = e
+        .doctor()
+        .into_iter()
+        .find(|c| c.name == "ranking")
+        .expect("a ranking check");
+    assert!(
+        line.detail.contains("model 1")
+            && line.detail.contains("30 days")
+            && line.detail.contains("0 item(s) with recorded use")
+            && line.detail.contains("apps +40"),
+        "{}",
+        line.detail
+    );
+    let none = weighted(&[]).unwrap();
+    let line = none
+        .doctor()
+        .into_iter()
+        .find(|c| c.name == "ranking")
+        .unwrap();
+    assert!(
+        line.detail.contains("no domain weights set"),
+        "{}",
+        line.detail
+    );
+}
