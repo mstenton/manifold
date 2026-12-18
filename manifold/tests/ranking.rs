@@ -85,21 +85,25 @@ impl World {
         self.dir.path().join(rel)
     }
 
-    /// The usage file, in the format the daemon reads today (plain counts).
+    /// The usage file (version 2): each line's count, used just now.
     fn write_usage(&self) {
         let home = self.p("home").display().to_string();
-        let counts: serde_json::Map<String, Value> = lines(USAGE)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let entries: serde_json::Map<String, Value> = lines(USAGE)
             .map(|l| {
                 let (id, n) = l.rsplit_once('|').expect("usage lines are `id | count`");
                 (
                     id.trim().replace('~', &home),
-                    Value::from(n.trim().parse::<u64>().unwrap()),
+                    serde_json::json!({"f": n.trim().parse::<f64>().unwrap(), "t": now}),
                 )
             })
             .collect();
         std::fs::write(
             self.p("state/manifold/usage.json"),
-            serde_json::json!({ "counts": counts }).to_string(),
+            serde_json::json!({ "version": 2, "entries": entries }).to_string(),
         )
         .unwrap();
     }

@@ -143,12 +143,17 @@ impl Adapter for CommandsAdapter {
         }
         match state_of(item) {
             Some(state::RUNNING) => vec![
-                Action::new(ACTION_SHOW, "Show output").as_default(),
-                Action::new(ACTION_STOP, "Stop"),
+                // An invocation's id is transient: none of these is a use of it.
+                Action::new(ACTION_SHOW, "Show output")
+                    .as_default()
+                    .not_a_use(),
+                Action::new(ACTION_STOP, "Stop").not_a_use(),
             ],
             Some(_) => vec![
-                Action::new(ACTION_SHOW, "Show output").as_default(),
-                Action::new(ACTION_RERUN, "Run again"),
+                Action::new(ACTION_SHOW, "Show output")
+                    .as_default()
+                    .not_a_use(),
+                Action::new(ACTION_RERUN, "Run again").not_a_use(),
             ],
             None => Vec::new(),
         }

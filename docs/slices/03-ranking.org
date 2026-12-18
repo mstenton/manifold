@@ -442,3 +442,132 @@ recurs with that output or 20 more clean runs happen before the release.
 
 ** Proposed changes to FOUNDATION.org
 None.
+
+* Report: can a prefix's behaviour be reached without parsing text? (asked before M4)
+Report only; nothing was changed. I ran it: a private daemon, the query =>echo hi=
+(typed prefix) against =scope = commands:prompt, text = echo hi= (structured).
+
+*What a prefix does:* it matches the start of the text (longest first, so =>>=
+beats =>=); picks the scope item from the prefix table; strips the prefix and
+one separating space; sets the domain from the scope item; and, on a bad scope,
+names the prefix in the error. It applies only when the query has neither a
+scope nor a domain.
+
+*Reachable with no text parsing: yes, for the query itself.* Same items, same
+=scope= object (=commands:prompt=, "Run a command") on the wire either way, and the
+shell provider never looks at the typed prefix (it tests =scope ==
+commands:prompt=). So the =scope= wire field carries everything the behaviour
+needs.
+
+*What works only through the typed prefix (the gaps):*
+1. *The CLI has no way to give a scope and text together.* =search= has no
+   =--in=/=--scope= (I tried: "unexpected argument '--in'"), and =list <domain>
+   --in ITEM= always sends empty text. So from the CLI a scoped text query is only
+   =search '>echo hi'=. The wire is fine; this is a missing flag.
+2. *The prefix table cannot be read as data.* The names, texts and scope ids are
+   only visible as text in =doctor=. A client cannot ask "which prefixes exist and
+   what do they scope to", so a frontend that wanted a "Run a command" mode
+   without the user typing =>= would have to know the id =commands:prompt=
+   (domain knowledge it should not have).
+3. *The separating space* is dropped by the prefix and not by a structured scope
+   (=scope + " echo hi"= keeps the space and gives a different command, I
+   checked). Not a loss: a structured client chooses its text.
+4. *Longest match, rebinding (=settings.prefixes=) and the prefix-naming error*
+   exist only for the typed route. They are what the typed route is for.
+
+So: the only things that need the typed prefix are the user's own keystrokes and
+the two gaps above (a CLI flag; a "list prefixes" request). I suggest both go into
+0.3.1 with "ranking is something a query asks for, not the default", as you said.
+
+* Measurement: what a snapshot costs on your real home (asked before M4)
+Read-only: a private daemon (private runtime, state and config directories) over
+your real =$HOME= (about 488,000 paths, names never printed), the *installed
+release* binary, queries typed as you would (=a=, =e=, =co=, =con=, =config=,
+=s=, =doc=, =mai=, =i=, =re=), once the index had settled (4.7 s after the
+daemon started). Nothing was selected or run. First measured with the debug test
+binary by mistake: it hit the 1.5 s file-search budget and returned =partial=
+(the scoring is 2 to 6 times slower than raw nucleo, and a debug build is 10
+times slower than release), so *only the release numbers below count*.
+
+| What | Range over the 10 queries |
+|---|---|
+| Snapshots sent per query | 2 (one more message, the end, carries no list) |
+| First snapshot at | 60-61 ms; apps only, 3-38 items, 2-14 KB |
+| Final snapshot at | 228-563 ms (this is the file search) |
+| Items in the final snapshot | 203-238 |
+| Bytes of the final snapshot | 105-150 KB (about 520-630 bytes/item, mostly each item's actions) |
+| Bytes sent per query, all messages | 116-165 KB |
+| =partial= | false every time |
+| rofi: keystroke to first rows | 60-62 ms |
+| rofi: keystroke to the complete list | 250-635 ms (same as the final snapshot plus a few ms) |
+| rofi: size of the last page | 50-72 KB |
+
+Raw matching alone, release, over all 488k paths: 0.21-0.51 s with the new
+scorer, against 0.03-0.16 s with nucleo alone. So a full scan is about 0.2-0.5 s,
+well inside the 1.5 s budget; on a home three times this size, or a slower
+machine, the budget could cut a search short again (it says =partial=).
+
+*Reading:* it is not slow in a way snapshots cause. The time to the full list is
+the file scan, not the transfer: 150 KB over a local socket is a millisecond or
+two, and the cap of 5000 never comes into play (the file provider returns at
+most 200, and apps add a few dozen). Two things I saw:
+1. *The closing message makes rofi redraw the same page again* (3 pages per
+   query, the last two identical, 4-8 ms apart, 50-72 KB each). Harmless, but a
+   waste.
+2. *The list visibly changes once*, at the final snapshot: apps first at 60 ms,
+   then the merged list at 250-600 ms, with items moving. That is the cost of
+   showing something early; the order itself is correct at every step.
+
+*Proposals, none built (say yes to any):*
+- Skip the page when the closing message changes nothing (fixes 1; tiny, in the
+  rofi frontend only).
+- Leave the cap alone: a lower cap for plain searches is not needed (they are
+  already about 240); output pages are the only thing near it.
+- Smaller snapshots, if they ever matter: send actions only for the rows rofi
+  needs (or on demand) rather than for all 240, which would cut about 80% of the
+  bytes; diffs are not worth their complexity at these sizes.
+- For the jump (2): a later first snapshot (say 150 ms) would not avoid it on
+  this home, because the scan ends at 230-560 ms; I would leave it at 60 ms.
+
+* M4: frecency and what counts as use (built)
+** What was built
+- *=Usage= is frecency.* Each id keeps =(f, t)=; a use sets =f = f x
+  0.5^((now - t)/H) + 1=, reading applies the same decay, =H= = 30 days
+  (=usage::HALF_LIFE=, a constant). =Usage::frecency(id)= replaces =count=/=boost=;
+  =record_at= and =frecency_at= take a time so tests control it. A clock set back
+  never makes use grow. The ranking's use points are =12 x ln(1 + f)=, at most 60.
+- *=usage.json= version 2:* ={"version":2,"entries":{id:{"f":..,"t":..}}}=. A 0.2
+  file (={"counts":{id:n}}=) is read as =f = n= at the file's modification time,
+  left alone on disk until the first use, then rewritten as version 2.
+  =Usage::ignoring= (0.2.1's private-command rule) is kept and works on both.
+- *=Action.counts_as_use=* (default true; =Action::not_a_use()=; on the wire only
+  when false; missing means true). =Engine::act= records a use when the action
+  succeeded and says yes, *whatever the outcome*. =Done= is no longer the test.
+  An invocation's =show=, =stop= and =rerun= are not uses (the run ids are
+  transient; =stop= used to record a junk =run:...= id). Everything else is,
+  including =Run and show output= on a command (it browses, and now counts) and
+  entering a folder (it used to be explicitly not counted).
+- *Empty query:* with nothing typed everything is class 0, so use decides, then
+  recency, then depth, then name: the root listing and =list= show what you use
+  most (your request; a test pins it: used twice, used once, then the rest A to Z).
+
+** Tests
+- Usage: a use counts 1 and halves each half-life; 100 uses a year ago are
+  below a use a week ago; a clock set back does not grow use; version 2
+  round-trips and has no =counts=; a 0.2 file whose mtime is a month old
+  migrates to about half its count, is untouched until a use, then rewritten;
+  private ids are dropped from both formats.
+- Actions: =counts_as_use= on the wire (absent unless false, default true); a
+  =not_a_use= action leaves the order alone and the next normal one lifts the
+  item; showing a command is a use, an invocation's show, stop and rerun are not
+  (no entry is added).
+- The fixture's usage file is written as version 2.
+
+** Things you should know
+- /Entering a folder now counts as use./ That is the new rule (the old test said
+  the opposite), so folders you enter often rise in the empty-query list.
+- The shell's remembered-command ordering no longer has its own recency
+  bonus: it uses =when= (the last run) as the tie-break, as the plan says.
+
+** Proposed changes to FOUNDATION.org
+None.

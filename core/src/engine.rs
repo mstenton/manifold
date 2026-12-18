@@ -7,7 +7,7 @@ use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
 use crate::protocol::{Check, Component, ScopeRef};
 use std::time::{Duration, Instant};
 
-use crate::rank::{Candidate, Rank, Ranked, Rating, Scorer, order, use_points};
+use crate::rank::{Candidate, Rank, Ranked, Rating, Scorer, order, use_points_f};
 
 pub struct Engine {
     registry: Registry,
@@ -256,7 +256,7 @@ impl Engine {
                 } else {
                     scorer.rate_candidate(&c)?
                 };
-                let used = use_points(self.registry.usage.count(&c.item.id));
+                let used = use_points_f(self.registry.usage.frecency(&c.item.id));
                 let rank = Rank::new(c.group, rating, c.depth, used, 0);
                 Some(Ranked::new(c, rank))
             })
@@ -441,7 +441,8 @@ impl Engine {
     }
 
     /// Carry out `action` (default: the one marked default) on the item with `id`.
-    /// Only an action that was `Done` counts as use; browsing does not.
+    /// An action that succeeded counts as a use of the item unless it says
+    /// it is not one ([`Action::not_a_use`]).
     pub fn act(
         &self,
         id: &str,
@@ -477,7 +478,10 @@ impl Engine {
             .find(|i| i.can_run(&item, action))
             .ok_or_else(|| format!("nothing can carry out '{}' right now", action.id))?;
         let outcome = integrator.run(&item, action, context)?;
-        if outcome == Outcome::Done {
+        // Use is the action's say, not the outcome's: entering a folder or
+        // showing a command's output is a use; an invocation's own `show`,
+        // `stop` and `rerun` are not (their ids are transient).
+        if action.counts_as_use {
             self.registry.usage.record(&item.id);
         }
         Ok(outcome)

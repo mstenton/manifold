@@ -247,6 +247,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn counts_as_use_is_on_the_wire_only_when_false_and_defaults_to_true() {
+        let plain = serde_json::to_value(crate::Action::new("run", "Run")).unwrap();
+        assert!(plain.get("counts_as_use").is_none(), "{plain}");
+        let quiet = serde_json::to_value(crate::Action::new("stop", "Stop").not_a_use()).unwrap();
+        assert_eq!(quiet["counts_as_use"], false);
+        // An action from a client or daemon that never heard of the field.
+        let old: crate::Action = serde_json::from_str(r#"{"id":"x","label":"X"}"#).unwrap();
+        assert!(old.counts_as_use);
+    }
+
+    #[test]
     fn wire_shapes_are_what_the_docs_say() {
         let q: Request = serde_json::from_str(r#"{"type":"query","gen":7,"text":"fire"}"#).unwrap();
         assert_eq!(

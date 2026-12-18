@@ -189,3 +189,33 @@ fn a_pinned_row_stays_whatever_is_typed_and_a_plain_row_must_match() {
     let s = snapshots(&e, "ap", Some("things"), None);
     assert_eq!(labels(&s[0]), ["exited (0)", "apple"]);
 }
+
+#[test]
+fn with_nothing_typed_what_you_use_comes_first_and_the_name_only_breaks_ties() {
+    use manifold_core::Usage;
+    fn three(_: &str) -> Vec<Candidate> {
+        vec![
+            thing("things", "a", "Alpha"),
+            thing("things", "b", "Beta"),
+            thing("things", "c", "Gamma"),
+            thing("things", "d", "Delta"),
+        ]
+    }
+    let usage = Arc::new(Usage::in_memory());
+    usage.record("c");
+    usage.record("c");
+    usage.record("b");
+    let registry = Registry::new()
+        .usage(Arc::clone(&usage))
+        .provider(Arc::new(Offer {
+            name: "things",
+            domain: "things",
+            delay: Duration::ZERO,
+            make: three,
+        }))
+        .unwrap();
+    let e = Engine::new(registry);
+    let s = snapshots(&e, "", None, None);
+    // Used twice, used once, then the unused ones alphabetically.
+    assert_eq!(labels(&s[0]), ["Gamma", "Beta", "Alpha", "Delta"]);
+}

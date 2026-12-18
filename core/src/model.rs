@@ -68,10 +68,24 @@ pub struct Action {
     /// two adapters offering the same id is an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// Whether carrying this action out is a use of the item, so the item
+    /// ranks higher next time. True unless the action says otherwise (an
+    /// invocation's `stop` is not a use of the invocation). On the wire it
+    /// appears only when false.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub counts_as_use: bool,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A parameter value: text, or a list of text. Nothing else, on purpose; a
@@ -91,12 +105,19 @@ impl Action {
             params: BTreeMap::new(),
             default: false,
             replaces: None,
+            counts_as_use: true,
         }
     }
 
     /// Mark this as the item's default action.
     pub fn as_default(mut self) -> Self {
         self.default = true;
+        self
+    }
+
+    /// Say that carrying this action out is not a use of the item.
+    pub fn not_a_use(mut self) -> Self {
+        self.counts_as_use = false;
         self
     }
 

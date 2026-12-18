@@ -430,7 +430,10 @@ impl Adapter for Entering {
 
     fn actions(&self, item: &Item) -> Vec<Action> {
         if item.kind == "folder" {
-            vec![Action::new("enter", "Enter").as_default()]
+            vec![
+                Action::new("enter", "Enter").as_default(),
+                Action::new("peek", "Peek").not_a_use(),
+            ]
         } else {
             vec![]
         }
@@ -445,7 +448,7 @@ impl Integrator for Navigator {
     }
 
     fn can_run(&self, _: &Item, action: &Action) -> bool {
-        action.id == "enter"
+        action.id == "enter" || action.id == "peek"
     }
 
     fn run(&self, item: &Item, _: &Action, _: &Context) -> Result<Outcome, String> {
@@ -473,8 +476,8 @@ fn a_scoped_query_lists_inside_an_item_and_reports_its_parent() {
     // Only folders can be entered.
     assert!(top.items[0].actions.is_empty());
     assert_eq!(
-        top.items[1].actions,
-        vec![Action::new("enter", "Enter").as_default()]
+        top.items[1].actions[0],
+        Action::new("enter", "Enter").as_default()
     );
 
     let inner = c.query_with(None, Some("root/sub"), "").unwrap();
@@ -492,7 +495,7 @@ fn a_scoped_query_lists_inside_an_item_and_reports_its_parent() {
 }
 
 #[test]
-fn entering_a_folder_says_where_to_browse_and_does_not_count_as_use() {
+fn entering_a_folder_says_where_to_browse_and_counts_as_use_but_an_action_can_say_it_does_not() {
     let (_d, socket) = start(
         Registry::new()
             .provider(Arc::new(Tree))
@@ -501,22 +504,21 @@ fn entering_a_folder_says_where_to_browse_and_does_not_count_as_use() {
             .integrator(Arc::new(Navigator)),
     );
     let mut c = client(&socket);
+    let list = |c: &mut Client| {
+        labels(&c.query_with(None, Some("root"), "").unwrap().items)
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let browse = c.act("root/sub", Some("peek")).unwrap().unwrap();
+    assert_eq!(browse.as_deref(), Some("root/sub"));
+    // "f" and "sub" tie, so label order puts f first. An action that says it
+    // is not a use leaves it so.
+    assert_eq!(list(&mut c), ["f", "sub"]);
+    // Entering is a use, whatever the outcome (here: browse): "sub" rises.
     let browse = c.act("root/sub", None).unwrap().unwrap();
     assert_eq!(browse.as_deref(), Some("root/sub"));
-    // Not counted: a folder you only browsed does not rise in the ranking.
-    // "f" and "sub" tie, so label order puts f first; a counted use would
-    // lift "sub" above it.
-    let before = labels(&c.query_with(None, Some("root"), "").unwrap().items)
-        .into_iter()
-        .map(String::from)
-        .collect::<Vec<_>>();
-    c.act("root/sub", None).unwrap().unwrap();
-    let after = labels(&c.query_with(None, Some("root"), "").unwrap().items)
-        .into_iter()
-        .map(String::from)
-        .collect::<Vec<_>>();
-    assert_eq!(before, after);
-    assert_eq!(before, ["f", "sub"]);
+    assert_eq!(list(&mut c), ["sub", "f"]);
 }
 
 #[test]

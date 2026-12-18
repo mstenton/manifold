@@ -194,3 +194,30 @@ fn an_unreadable_history_file_starts_empty_and_doctor_says_so() {
         .unwrap();
     assert!(check.detail.contains("unreadable"), "{}", check.detail);
 }
+
+#[test]
+fn showing_a_command_is_a_use_of_it_but_an_invocations_own_actions_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage = Arc::new(Usage::in_memory());
+    let (e, store) = engine(&dir.path().join("c.json"), Arc::clone(&usage));
+    // Run and show: the command is used even though the outcome is Browse.
+    let outcome = e
+        .act("command:sleep 5", Some("show"), &Context::default())
+        .unwrap();
+    let manifold_core::Outcome::Browse(run_id) = outcome else {
+        panic!("show browses the run");
+    };
+    assert!(usage.frecency("command:sleep 5") > 0.9);
+    let used = usage.entries();
+    // None of the invocation's own actions is a use of it (its id is transient).
+    e.act(&run_id, Some("show"), &Context::default()).unwrap();
+    e.act(&run_id, Some("stop"), &Context::default()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.counts_running() > 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    e.act(&run_id, Some("rerun"), &Context::default()).unwrap();
+    assert_eq!(usage.entries(), used, "no entry was added for the run");
+    assert_eq!(usage.frecency(&run_id), 0.0);
+}

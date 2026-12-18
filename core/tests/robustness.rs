@@ -99,7 +99,9 @@ fn concurrent_acts_lose_no_counts_and_leave_a_valid_file() {
         "{}",
         usage.diagnose().detail
     );
-    assert_eq!(Usage::persistent(path.clone()).count("t"), 32 * 40);
+    // Every use was kept (decay over a few seconds is far below one use).
+    let kept = Usage::persistent(path.clone()).frecency("t");
+    assert!((kept - 1280.0).abs() < 1.0, "{kept}");
     let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

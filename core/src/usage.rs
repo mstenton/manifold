@@ -1,25 +1,45 @@
-//! How often each item has been acted on, so the things you use most come
-//! first. Generic: it knows item ids and nothing about what they are.
+//! How much each item is used, so the things you use most come first.
+//! Generic: it knows item ids and nothing about what they are.
 //!
-//! The counts live in one small JSON file whose location the binary passes
-//! in (the core never reads XDG variables). A missing or unreadable file
-//! means "start fresh"; `manifold doctor` says so.
+//! Use is *frecency*: each id keeps `(f, t)`, a decayed count and the time of
+//! its last use. A use at `now` makes `f = f * 0.5^((now - t) / H) + 1`, and
+//! reading applies the same decay, so use that is old fades while recent use
+//! counts in full. `H`, the half-life, is [`HALF_LIFE`]: 30 days.
+//!
+//! The entries live in one small JSON file whose location the binary passes
+//! in (the core never reads XDG variables): `{"version":2,"entries":{id:
+//! {"f":..,"t":..}}}`. A 0.2 file (`{"counts":{id: n}}`) is read as `f = n` at
+//! the file's modification time, so nothing is penalised against anything
+//! else on day one, and is rewritten as version 2 on the next use. A missing
+//! or unreadable file means "start fresh"; `manifold doctor` says so.
 
 use crate::protocol::{Check, CheckState};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The most a usage count can add to a match score. Fuzzy scores for a good
-/// match are a few dozen to a few hundred points, so usage breaks ties and
-/// nudges close calls but never lets a poor match beat a good one.
-const MAX_BOOST: f64 = 32.0;
-const BOOST_PER_E_FOLD: f64 = 6.0;
+/// How long it takes a use to count for half as much, in seconds (30 days).
+pub const HALF_LIFE: f64 = 30.0 * 24.0 * 3600.0;
+
+/// The saved form of one id: decayed count `f` as of time `t` (Unix seconds).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Entry {
+    f: f64,
+    t: u64,
+}
+
+impl Entry {
+    /// What the count has decayed to by `now`.
+    fn at(&self, now: u64) -> f64 {
+        let age = now.saturating_sub(self.t) as f64;
+        self.f * 0.5_f64.powf(age / HALF_LIFE)
+    }
+}
 
 #[derive(Default)]
 pub struct Usage {
     path: Option<PathBuf>,
-    counts: Mutex<HashMap<String, u64>>,
+    entries: Mutex<HashMap<String, Entry>>,
     problem: Mutex<Option<String>>,
     /// Held while counting and saving, so saves happen one at a time and the
     /// last one holds the latest counts (see [`crate::persist`]).
@@ -28,18 +48,26 @@ pub struct Usage {
     ignored: Option<fn(&str) -> bool>,
 }
 
+/// Seconds since the Unix epoch.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 impl Usage {
-    /// Counts kept in memory only (tests, or no state directory).
+    /// Use kept in memory only (tests, or no state directory).
     pub fn in_memory() -> Self {
         Self::default()
     }
 
-    /// Counts stored at `path`, loading what is there.
+    /// Use stored at `path`, loading what is there (version 2, or a 0.2 file
+    /// of plain counts).
     pub fn persistent(path: PathBuf) -> Self {
         let mut problem = None;
-        let counts = match std::fs::read_to_string(&path) {
+        let entries = match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Stored>(&text) {
-                Ok(stored) => stored.counts,
+                Ok(stored) => stored.into_entries(|| modified(&path)),
                 Err(e) => {
                     problem = Some(format!(
                         "{} is unreadable ({e}); starting fresh",
@@ -59,7 +87,7 @@ impl Usage {
         };
         Usage {
             path: Some(path),
-            counts: Mutex::new(counts),
+            entries: Mutex::new(entries),
             problem: Mutex::new(problem),
             writer: Mutex::new(()),
             ignored: None,
@@ -73,12 +101,10 @@ impl Usage {
         self.ignored = Some(ignored);
         let _one_writer = lock(&self.writer);
         let snapshot = {
-            let mut counts = lock(&self.counts);
-            let before = counts.len();
-            counts.retain(|id, _| !ignored(id));
-            (counts.len() != before).then(|| Stored {
-                counts: counts.clone(),
-            })
+            let mut entries = lock(&self.entries);
+            let before = entries.len();
+            entries.retain(|id, _| !ignored(id));
+            (entries.len() != before).then(|| Stored::from_entries(&entries))
         };
         if let (Some(snapshot), Some(path)) = (snapshot, &self.path) {
             let result = save(path, &snapshot);
@@ -90,19 +116,29 @@ impl Usage {
         self
     }
 
-    pub fn count(&self, id: &str) -> u64 {
-        lock(&self.counts).get(id).copied().unwrap_or(0)
+    /// How much this id is used now: its decayed count (0 if never used).
+    pub fn frecency(&self, id: &str) -> f64 {
+        self.frecency_at(id, now())
     }
 
-    /// Points added to a match score for this item.
-    pub fn boost(&self, id: &str) -> u32 {
-        let n = self.count(id) as f64;
-        (BOOST_PER_E_FOLD * (1.0 + n).ln()).min(MAX_BOOST).round() as u32
+    /// [`frecency`](Self::frecency) as of `now` (Unix seconds).
+    pub fn frecency_at(&self, id: &str, now: u64) -> f64 {
+        lock(&self.entries).get(id).map_or(0.0, |e| e.at(now))
     }
 
-    /// Note one use and save. A failed save is remembered for `doctor`; it
-    /// never fails the action that was just carried out.
+    /// How many entries are held (for `doctor`).
+    pub fn entries(&self) -> usize {
+        lock(&self.entries).len()
+    }
+
+    /// Note one use now and save. A failed save is remembered for `doctor`;
+    /// it never fails the action that was just carried out.
     pub fn record(&self, id: &str) {
+        self.record_at(id, now());
+    }
+
+    /// [`record`](Self::record) at a given time (Unix seconds).
+    pub fn record_at(&self, id: &str, now: u64) {
         if self.ignored.is_some_and(|ignored| ignored(id)) {
             return;
         }
@@ -110,11 +146,18 @@ impl Usage {
         // order, so an older snapshot never overwrites a newer one.
         let _one_writer = lock(&self.writer);
         let snapshot = {
-            let mut counts = lock(&self.counts);
-            *counts.entry(id.to_string()).or_insert(0) += 1;
-            Stored {
-                counts: counts.clone(),
-            }
+            let mut entries = lock(&self.entries);
+            let entry = entries
+                .entry(id.to_string())
+                .or_insert(Entry { f: 0.0, t: now });
+            // A time before the last use (a clock set back) counts as "now":
+            // use never decays backwards.
+            let t = now.max(entry.t);
+            *entry = Entry {
+                f: entry.at(t) + 1.0,
+                t,
+            };
+            Stored::from_entries(&entries)
         };
         let Some(path) = &self.path else { return };
         let result = save(path, &snapshot);
@@ -140,10 +183,48 @@ impl Usage {
     }
 }
 
+/// The file: version 2 has `entries`; a 0.2 file has only `counts`.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Stored {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    entries: HashMap<String, Entry>,
+    /// Only read, from a 0.2 file.
+    #[serde(default, skip_serializing)]
     counts: HashMap<String, u64>,
+}
+
+impl Stored {
+    fn from_entries(entries: &HashMap<String, Entry>) -> Self {
+        Stored {
+            version: Some(2),
+            entries: entries.clone(),
+            counts: HashMap::new(),
+        }
+    }
+
+    /// The entries this file holds; old plain counts become `f = count` at
+    /// `when()` (the file's modification time).
+    fn into_entries(self, when: impl FnOnce() -> u64) -> HashMap<String, Entry> {
+        let mut entries = self.entries;
+        if !self.counts.is_empty() {
+            let t = when();
+            for (id, n) in self.counts {
+                entries.entry(id).or_insert(Entry { f: n as f64, t });
+            }
+        }
+        entries
+    }
+}
+
+/// When the file was last written, in Unix seconds (now, if unknown).
+fn modified(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or_else(now, |d| d.as_secs())
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -160,6 +241,8 @@ fn save(path: &std::path::Path, stored: &Stored) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: u64 = 24 * 3600;
 
     fn private(id: &str) -> bool {
         id.starts_with("secret:")
@@ -178,10 +261,11 @@ mod tests {
         // Gone from the disk at once, not only from memory.
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("secret"), "{text}");
-        assert_eq!((u.count("secret:old"), u.count("app:a")), (0, 2));
+        assert!((u.frecency("secret:old") - 0.0).abs() < 1e-9);
+        assert!((u.frecency("app:a") - 2.0).abs() < 0.01);
         u.record("secret:new");
         u.record("app:b");
-        assert_eq!((u.count("secret:new"), u.boost("secret:new")), (0, 0));
+        assert_eq!(u.frecency("secret:new"), 0.0);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("secret") && text.contains("app:b"), "{text}");
     }
@@ -197,34 +281,92 @@ mod tests {
     }
 
     #[test]
-    fn boost_grows_slowly_and_is_capped() {
+    fn a_use_counts_one_and_fades_by_half_every_half_life() {
         let u = Usage::in_memory();
-        assert_eq!(u.boost("a"), 0);
-        u.record("a");
-        let one = u.boost("a");
-        for _ in 0..9 {
-            u.record("a");
-        }
-        let ten = u.boost("a");
-        for _ in 0..100_000 {
-            u.record("b");
-        }
-        assert!(0 < one && one < ten, "{one} {ten}");
-        assert_eq!(u.boost("b"), MAX_BOOST as u32);
+        let t0 = 1_000_000_000;
+        u.record_at("a", t0);
+        assert!((u.frecency_at("a", t0) - 1.0).abs() < 1e-9);
+        let month = (HALF_LIFE as u64) + t0;
+        assert!((u.frecency_at("a", month) - 0.5).abs() < 1e-6);
+        assert!((u.frecency_at("a", t0 + 2 * HALF_LIFE as u64) - 0.25).abs() < 1e-6);
+        // A second use a month later: f = 0.5 + 1.
+        u.record_at("a", month);
+        assert!((u.frecency_at("a", month) - 1.5).abs() < 1e-6);
     }
 
     #[test]
-    fn counts_survive_a_restart_and_corrupt_files_start_fresh() {
+    fn old_heavy_use_stops_outranking_recent_use() {
+        let u = Usage::in_memory();
+        let now = 1_900_000_000;
+        // 100 uses a year ago, against 3 uses this week.
+        for _ in 0..100 {
+            u.record_at("old", now - 365 * DAY);
+        }
+        for d in [6, 3, 1] {
+            u.record_at("recent", now - d * DAY);
+        }
+        let (old, recent) = (u.frecency_at("old", now), u.frecency_at("recent", now));
+        assert!(old < 0.1, "{old}");
+        assert!(recent > 2.0, "{recent}");
+        assert!(crate::rank::use_points_f(recent) > crate::rank::use_points_f(old));
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_make_use_grow() {
+        let u = Usage::in_memory();
+        u.record_at("a", 2_000_000_000);
+        u.record_at("a", 1_000_000_000);
+        assert!((u.frecency_at("a", 2_000_000_000) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn version_2_survives_a_restart_and_corrupt_files_start_fresh() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state/usage.json");
         let u = Usage::persistent(path.clone());
         u.record("x");
         u.record("x");
-        assert_eq!(Usage::persistent(path.clone()).count("x"), 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("\"version\":2") && text.contains("\"entries\""),
+            "{text}"
+        );
+        assert!(!text.contains("counts"), "{text}");
+        assert!((Usage::persistent(path.clone()).frecency("x") - 2.0).abs() < 0.01);
 
         std::fs::write(&path, "not json").unwrap();
         let fresh = Usage::persistent(path);
-        assert_eq!(fresh.count("x"), 0);
+        assert_eq!(fresh.frecency("x"), 0.0);
         assert_eq!(fresh.diagnose().state, CheckState::Degraded);
+    }
+
+    #[test]
+    fn a_0_2_file_migrates_at_its_modification_time_and_is_rewritten_on_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        std::fs::write(&path, r#"{"counts":{"app:a":7,"app:b":1}}"#).unwrap();
+        // Make the file look a month old.
+        let month_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * DAY);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(month_ago)
+            .unwrap();
+        let u = Usage::persistent(path.clone());
+        // 7 uses a month ago are worth about 3.5 now; nothing is lost, nothing is full.
+        let a = u.frecency("app:a");
+        assert!((a - 3.5).abs() < 0.1, "{a}");
+        assert_eq!(u.entries(), 2);
+        // Untouched until a use...
+        assert!(std::fs::read_to_string(&path).unwrap().contains("counts"));
+        u.record("app:b");
+        // ...then rewritten as version 2, keeping the migrated entries.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("\"version\":2") && !text.contains("counts"),
+            "{text}"
+        );
+        assert!(text.contains("app:a"));
     }
 }

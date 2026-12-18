@@ -432,9 +432,10 @@ pub struct Rank {
 /// The most use can add to a score.
 pub const MAX_USE: i32 = 60;
 
-/// Points for how much something was used: `12 * ln(1 + n)`, at most [`MAX_USE`].
-pub fn use_points(n: u64) -> i32 {
-    ((12.0 * (1.0 + n as f64).ln()).round() as i32).min(MAX_USE)
+/// Points for how much something is used: `12 * ln(1 + f)`, at most
+/// [`MAX_USE`], where `f` is its decayed use (see [`Usage`](crate::Usage)).
+pub fn use_points_f(f: f64) -> i32 {
+    ((12.0 * (1.0 + f.max(0.0)).ln()).round() as i32).min(MAX_USE)
 }
 
 /// What each level below the first costs, and the most it can cost.
