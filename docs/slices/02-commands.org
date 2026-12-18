@@ -658,3 +658,27 @@ was not changed. Locally, before the commit: =scripts/friend-test local= PASSED.
 
 ** Proposed changes to FOUNDATION.org
 None.
+
+* After M5: the entry box on a new page (hand-testing bug)
+Marcus found that after "> df -h" and =show=, rofi's entry box still held
+"> df -h" and the output page showed only the status row and "..".
+- *What the code already did:* the page sent after a Browse outcome already
+  carried ="input": ""= (and a unit test said so), so that was not the bug. The
+  actions page did not send it.
+- *Cause, from rofi-blocks' source (=src/blocks.c=, read from the local clone;
+  not reproduced in a real rofi):* the plugin remembers the page's input, sends
+  an =input change= whenever rofi's entry differs from it (on every render), and
+  returns =RELOAD_DIALOG= after a selection. If the reloaded view puts the old
+  text back after our empty input, the plugin reports "> df -h" as typed, and we
+  ran it as a search inside the run's scope: the filter.
+- *Fix* (=manifold/src/rofi.rs=): every new page (browse, ".." and "← search",
+  the actions page, "← back") sends an empty =input=, and the frontend remembers
+  the text it cleared (=stale_input=). The first =input change= with exactly that
+  text is treated as the echo: no query, the empty input is sent again. rofi
+  reporting the empty box first does not use it up; any other typing does.
+- *Tests:* unit tests for every transition's empty input and the echo rules; an
+  end-to-end test through =manifold rofi= (type =>echo hi=, Alt+Return, "Run and
+  show output": the output page lists the output, and a replayed old text is not
+  a search). The rofi test world gained an =sh= on its private PATH.
+- *Not confirmed on screen:* if the echo theory is wrong the unit tests would
+  still pass; Marcus's next hand test is the check.

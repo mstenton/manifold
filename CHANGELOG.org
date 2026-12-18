@@ -60,6 +60,9 @@ Run shell commands from the launcher.
 
 ** Fixed
 - The 0.1.0 release reported version 0.0.0 to =doctor=.
+- In rofi, showing a command's output left the command line in the entry box
+  and filtered the output by it; entering any new page (output, folder, actions,
+  back) now empties the box.
 
 * 0.1.0
 The first release.

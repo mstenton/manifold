@@ -104,6 +104,12 @@ pub struct Frontend {
     /// What the last finished query was scoped to (a prefix or a folder), as
     /// the daemon named it: the prompt says it, so you can tell where you are.
     scope_label: Option<String>,
+    /// What was in rofi's entry box when we last emptied it for a new page.
+    /// rofi-blocks reloads its view after a selection and may put the old
+    /// text back *after* our empty `input`, then reports it as typed. The
+    /// first report of exactly this text is that echo, not the user: we send
+    /// the empty input again instead of searching for it.
+    stale_input: Option<String>,
     /// The item and action an `act` in flight is for.
     acting: Option<(u64, Box<Item>)>,
 }
@@ -130,6 +136,7 @@ impl Frontend {
             active: None,
             message: None,
             scope_label: None,
+            stale_input: None,
             acting: None,
         }
     }
@@ -160,6 +167,15 @@ impl Frontend {
     pub fn event(&mut self, event: Event) -> Vec<Out> {
         match event {
             Event::Input(text) => {
+                match self.stale_input.as_deref() {
+                    Some(stale) if stale == text => {
+                        self.stale_input = None;
+                        return vec![Out::Page(self.page(Some("")))];
+                    }
+                    // rofi reporting the empty box we asked for.
+                    Some(_) if text.is_empty() => {}
+                    _ => self.stale_input = None,
+                }
                 if text == self.text || matches!(self.view, View::Actions { .. }) {
                     return Vec::new();
                 }
@@ -205,7 +221,9 @@ impl Frontend {
                         from,
                     };
                     self.message = None;
-                    vec![Out::Page(self.page(None))]
+                    // A new page: its entry box starts empty too.
+                    self.forget_text();
+                    vec![Out::Page(self.page(Some("")))]
                 }
                 _ => Vec::new(),
             },
@@ -218,9 +236,20 @@ impl Frontend {
         self.rows.get(named.or(self.active)?).cloned()
     }
 
+    /// The entry box is being emptied for a new page: remember what it held
+    /// (see `stale_input`).
+    fn forget_text(&mut self) {
+        let old = std::mem::take(&mut self.text);
+        // An already empty box (a second new page in a row) keeps what the
+        // first one remembered.
+        if !old.is_empty() {
+            self.stale_input = Some(old);
+        }
+    }
+
     /// Start over in the current view with an empty entry box.
     fn reset_text(&mut self) -> Vec<Out> {
-        self.text.clear();
+        self.forget_text();
         self.message = None;
         self.parent = None;
         self.scope_label = None;
@@ -775,6 +804,96 @@ mod tests {
         let p = page(&outs);
         assert_eq!(p["prompt"], "/home/me/Projects");
         assert_eq!(p["input"], "", "the entry box is cleared");
+    }
+
+    /// A frontend that has shown results for `typed`, as rofi would after
+    /// the user typed it.
+    fn typed(text: &str) -> Frontend {
+        let mut f = shown();
+        f.event(Event::Input(text.into()));
+        let g = f.generation;
+        f.daemon(results(
+            g,
+            vec![item("a.desktop", "Alpha"), item("b.desktop", "Beta")],
+            true,
+            None,
+        ));
+        f
+    }
+
+    fn browse(f: &mut Frontend, to: &str) -> Vec<Out> {
+        let (id, ..) = act(&f.event(Event::Select(Some(0))));
+        f.daemon(Response::ActResult {
+            id,
+            ok: true,
+            error: None,
+            browse: Some(to.into()),
+        })
+    }
+
+    #[test]
+    fn every_new_page_empties_the_entry_box() {
+        // After a Browse outcome (an output page, a folder): input is "".
+        let mut f = typed("> df -h");
+        let outs = browse(&mut f, "run:1");
+        assert_eq!(page(&outs)["input"], "", "browse");
+        assert_eq!(query(&outs).1, "", "and the query is for nothing typed");
+
+        // The actions page.
+        let mut f = typed("alp");
+        let outs = f.event(Event::Key(1, Some(0)));
+        assert_eq!(page(&outs)["input"], "", "actions page");
+        // Back from it.
+        let outs = f.event(Event::Select(Some(0)));
+        assert_eq!(page(&outs)["input"], "", "back");
+
+        // ".." and "← search" inside a folder.
+        let mut f = typed("proj");
+        browse(&mut f, "/home/me/Projects");
+        let g = f.generation;
+        f.daemon(results(g, vec![], true, Some("/home/me")));
+        f.event(Event::Input("x".into()));
+        let g = f.generation;
+        f.daemon(results(g, vec![], true, Some("/home/me")));
+        let outs = f.event(Event::Select(Some(0)));
+        assert_eq!(page(&outs)["input"], "", "..");
+    }
+
+    #[test]
+    fn the_old_text_coming_back_after_a_new_page_is_not_a_search() {
+        // rofi puts the old text back after the page and reports it as typed.
+        let mut f = typed("> df -h");
+        browse(&mut f, "run:1");
+        let before = f.generation;
+        let outs = f.event(Event::Input("> df -h".into()));
+        assert_eq!(f.generation, before, "no new query");
+        assert!(outs.iter().all(|o| !matches!(o, Out::Send(_))));
+        assert_eq!(page(&outs)["input"], "", "the box is emptied again");
+        // Only once: the same text again is the user typing it.
+        let outs = f.event(Event::Input("> df -h".into()));
+        assert_eq!(query(&outs).1, "> df -h");
+    }
+
+    #[test]
+    fn rofi_reporting_the_empty_box_first_does_not_hide_the_old_text_coming_back() {
+        let mut f = typed("zeta");
+        browse(&mut f, "/home/me/Projects");
+        assert!(f.event(Event::Input(String::new())).is_empty());
+        let before = f.generation;
+        let outs = f.event(Event::Input("zeta".into()));
+        assert_eq!(f.generation, before);
+        assert_eq!(page(&outs)["input"], "");
+    }
+
+    #[test]
+    fn typing_something_else_after_a_new_page_is_a_search_and_forgets_the_old_text() {
+        let mut f = typed("zeta");
+        browse(&mut f, "/home/me/Projects");
+        let outs = f.event(Event::Input("q".into()));
+        assert_eq!(query(&outs).1, "q");
+        // The old text typed later is just text.
+        let outs = f.event(Event::Input("zeta".into()));
+        assert_eq!(query(&outs).1, "zeta");
     }
 
     #[test]

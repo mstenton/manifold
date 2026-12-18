@@ -27,6 +27,8 @@ impl World {
             std::fs::create_dir_all(w.p(f).parent().unwrap()).unwrap();
             std::fs::write(w.p(f), "").unwrap();
         }
+        // Commands run under `sh`, looked up in the client's (private) PATH.
+        std::os::unix::fs::symlink("/bin/sh", w.p("bin/sh")).unwrap();
         let opener = w.p("bin/xdg-open");
         std::fs::write(
             &opener,
@@ -236,4 +238,47 @@ fn a_prefix_puts_the_scope_in_the_prompt_and_deleting_it_takes_it_out() {
     rofi.page_where("the usual prompt and the file", |p| {
         p["prompt"] == "manifold" && texts(p).iter().any(|t| t.starts_with("zeta.txt"))
     });
+}
+
+#[test]
+fn showing_a_commands_output_empties_the_entry_box_and_is_not_filtered_by_it() {
+    let w = World::new();
+    let mut rofi = w.rofi();
+    rofi.page_where("the top of home", |p| texts(p).len() >= 2);
+
+    rofi.send("input change", ">echo hi", "");
+    let typed = rofi.page_where("the typed command", |p| {
+        p["prompt"] == "Run a command" && texts(p).first().is_some_and(|t| t.starts_with("echo hi"))
+    });
+    rofi.send("custom key", "1", &row_of(&typed, "echo hi"));
+    let actions = rofi.page_where("the actions", |p| {
+        texts(p).first().is_some_and(|t| t == "← back")
+    });
+    assert_eq!(actions["input"], "", "the actions page empties the box");
+    rofi.send(
+        "select entry",
+        "Run and show output",
+        &row_of(&actions, "Run and show"),
+    );
+
+    // The page sent on entering the output page empties the box; the pages
+    // after it list the output (not just the status row and "..", which is
+    // what filtering by "> echo hi" left).
+    rofi.page_where("the page that empties the box", |p| p["input"] == "");
+    let output = rofi.page_where("the output page", |p| texts(p).iter().any(|t| t == "hi"));
+    assert!(
+        texts(&output)[0].starts_with("exited (0)"),
+        "{:?}",
+        texts(&output)
+    );
+
+    // rofi puts the old text back and reports it as typed: not a search, and
+    // the box is emptied again.
+    rofi.send("input change", ">echo hi", "");
+    let again = rofi.page_where("the box emptied again", |p| p["input"] == "");
+    assert!(
+        texts(&again).iter().any(|t| t == "hi"),
+        "{:?}",
+        texts(&again)
+    );
 }

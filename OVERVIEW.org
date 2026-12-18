@@ -411,6 +411,13 @@ ordinary client and has no idea what an app or a file is.
   from the daemon's final results message ("Run a command", a run's command
   line). A folder you entered shows its full path. Deleting the prefix puts the
   usual prompt back.
+- *Entering a page empties rofi's entry box* (an output page, a folder, ".." and
+  "← search", the actions page and "← back"): the page sent on the transition
+  carries ="input": ""=. rofi-blocks reloads its view after a selection and can
+  put the old text back after our empty input, then reports it as typed; the
+  first report of exactly the text we just cleared is treated as that echo (no
+  query; the empty input is sent again), and any other typing is a normal
+  search. So "> df -h" does not filter the output of =df -h=.
 - Rows show the label with the detail dimmed, markup-escaped. Each row's =data=
   is its index; rofi echoes it back, so nothing depends on label text.
 - Return runs the default action. Done: the process exits, which closes rofi.
