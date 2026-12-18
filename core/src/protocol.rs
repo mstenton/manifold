@@ -1,0 +1,186 @@
+//! Wire messages: newline-delimited JSON over a Unix socket.
+//!
+//! **Unstable** until 1.0. Every message is one JSON object on one line with
+//! a `"type"` field. Requests other than `query` carry a client-chosen `id`
+//! that the reply echoes. A `query` carries a `gen` (generation), increasing
+//! per connection, which its replies echo; a newer query on the same
+//! connection cancels the older one.
+
+use crate::model::Item;
+use serde::{Deserialize, Serialize};
+
+/// Protocol name and stability marker, exchanged in every hello.
+pub const PROTOCOL: &str = "0-unstable";
+
+/// Sent by both sides first. The daemon fills in `pid`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub version: String,
+    pub protocol: String,
+    /// Modification time of the running executable, in nanoseconds since the
+    /// epoch. A reinstall changes it even when the version number doesn't.
+    pub exe_mtime: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    Hello(Hello),
+    Query {
+        #[serde(rename = "gen")]
+        generation: u64,
+        text: String,
+    },
+    /// `action` defaults to the item's first action.
+    Act {
+        id: u64,
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+    },
+    Status {
+        id: u64,
+    },
+    Doctor {
+        id: u64,
+    },
+    Shutdown {
+        id: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Hello(Hello),
+    /// A batch of results. `done` ends the generation; the final message has
+    /// no items and says whether results were `partial` (more existed, the
+    /// search was cut short).
+    Results {
+        #[serde(rename = "gen")]
+        generation: u64,
+        items: Vec<Item>,
+        partial: bool,
+        done: bool,
+    },
+    ActResult {
+        id: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Status {
+        id: u64,
+        #[serde(flatten)]
+        info: StatusInfo,
+    },
+    Doctor {
+        id: u64,
+        checks: Vec<Check>,
+    },
+    /// A request the daemon could not understand or accept.
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        #[serde(default, rename = "gen", skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusInfo {
+    pub pid: u32,
+    pub version: String,
+    pub uptime_s: u64,
+    /// Connected clients, including the one asking.
+    pub clients: usize,
+    pub components: Vec<Component>,
+}
+
+/// A registered provider, adapter or integrator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Component {
+    pub role: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Ok,
+    Missing,
+    Degraded,
+}
+
+/// One line of `manifold doctor`: what was looked for, what was found, and
+/// what its absence costs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub state: CheckState,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<String>,
+}
+
+impl Check {
+    pub fn ok(name: impl Into<String>, detail: impl Into<String>) -> Self {
+        Check {
+            name: name.into(),
+            state: CheckState::Ok,
+            detail: detail.into(),
+            cost: None,
+        }
+    }
+
+    pub fn missing(
+        name: impl Into<String>,
+        detail: impl Into<String>,
+        cost: impl Into<String>,
+    ) -> Self {
+        Check {
+            name: name.into(),
+            state: CheckState::Missing,
+            detail: detail.into(),
+            cost: Some(cost.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_shapes_are_what_the_docs_say() {
+        let q: Request = serde_json::from_str(r#"{"type":"query","gen":7,"text":"fire"}"#).unwrap();
+        assert_eq!(
+            q,
+            Request::Query {
+                generation: 7,
+                text: "fire".into()
+            }
+        );
+        let a: Request = serde_json::from_str(r#"{"type":"act","id":3,"item":"x"}"#).unwrap();
+        assert!(matches!(a, Request::Act { action: None, .. }));
+
+        let s = Response::Status {
+            id: 4,
+            info: StatusInfo {
+                pid: 1,
+                version: "v".into(),
+                uptime_s: 2,
+                clients: 1,
+                components: vec![],
+            },
+        };
+        let v: serde_json::Value = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["type"], "status");
+        assert_eq!(v["id"], 4);
+        assert_eq!(v["pid"], 1);
+        assert_eq!(serde_json::from_value::<Response>(v).unwrap(), s);
+    }
+}

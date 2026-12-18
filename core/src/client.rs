@@ -1,0 +1,174 @@
+//! A blocking client for the daemon's socket. The CLI and any frontend use
+//! this; nothing here is special to one of them.
+
+use crate::model::Item;
+use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, StatusInfo};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+pub struct Client {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: u64,
+    next_gen: u64,
+}
+
+/// The finished answer to one query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryResult {
+    pub items: Vec<Item>,
+    pub partial: bool,
+}
+
+impl Client {
+    pub fn connect(socket: &Path) -> io::Result<Self> {
+        let writer = UnixStream::connect(socket)?;
+        Ok(Client {
+            reader: BufReader::new(writer.try_clone()?),
+            writer,
+            next_id: 1,
+            next_gen: 1,
+        })
+    }
+
+    pub fn send(&mut self, request: &Request) -> io::Result<()> {
+        let mut line = serde_json::to_vec(request).map_err(io::Error::other)?;
+        line.push(b'\n');
+        self.writer.write_all(&line)
+    }
+
+    pub fn recv(&mut self) -> io::Result<Response> {
+        let mut line = String::new();
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        serde_json::from_str(&line).map_err(io::Error::other)
+    }
+
+    /// Introduce ourselves; returns the daemon's hello.
+    pub fn hello(&mut self, version: &str, exe_mtime: u64) -> io::Result<Hello> {
+        self.send(&Request::Hello(Hello {
+            version: version.into(),
+            protocol: PROTOCOL.into(),
+            exe_mtime,
+            pid: None,
+        }))?;
+        match self.recv()? {
+            Response::Hello(h) => Ok(h),
+            other => Err(io::Error::other(format!("expected hello, got {other:?}"))),
+        }
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Wait for the reply carrying `id`, skipping query results.
+    fn reply(&mut self, id: u64) -> io::Result<Response> {
+        loop {
+            let response = self.recv()?;
+            match &response {
+                Response::Status { id: got, .. }
+                | Response::Doctor { id: got, .. }
+                | Response::ActResult { id: got, .. }
+                    if *got == id =>
+                {
+                    return Ok(response);
+                }
+                Response::Error {
+                    id: Some(got),
+                    message,
+                    ..
+                } if *got == id => return Err(io::Error::other(message.clone())),
+                // The daemon could not even attribute the failure to a
+                // request (for example, no hello yet). Don't wait forever.
+                Response::Error {
+                    id: None,
+                    generation: None,
+                    message,
+                } => return Err(io::Error::other(message.clone())),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn status(&mut self) -> io::Result<StatusInfo> {
+        let id = self.id();
+        self.send(&Request::Status { id })?;
+        match self.reply(id)? {
+            Response::Status { info, .. } => Ok(info),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    pub fn doctor(&mut self) -> io::Result<Vec<Check>> {
+        let id = self.id();
+        self.send(&Request::Doctor { id })?;
+        match self.reply(id)? {
+            Response::Doctor { checks, .. } => Ok(checks),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// `Ok(Err(message))` means the daemon understood and said no.
+    pub fn act(&mut self, item: &str, action: Option<&str>) -> io::Result<Result<(), String>> {
+        let id = self.id();
+        self.send(&Request::Act {
+            id,
+            item: item.into(),
+            action: action.map(Into::into),
+        })?;
+        match self.reply(id)? {
+            Response::ActResult { ok: true, .. } => Ok(Ok(())),
+            Response::ActResult { error, .. } => Ok(Err(error.unwrap_or_else(|| "failed".into()))),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        let id = self.id();
+        self.send(&Request::Shutdown { id })?;
+        self.reply(id).map(|_| ())
+    }
+
+    /// Start a query and return its generation without waiting, for frontends
+    /// that stream results and supersede them.
+    pub fn start_query(&mut self, text: &str) -> io::Result<u64> {
+        let generation = self.next_gen;
+        self.next_gen += 1;
+        self.send(&Request::Query {
+            generation,
+            text: text.into(),
+        })?;
+        Ok(generation)
+    }
+
+    /// Run a query to completion, collecting every batch.
+    pub fn query(&mut self, text: &str) -> io::Result<QueryResult> {
+        let generation = self.start_query(text)?;
+        let mut items = Vec::new();
+        loop {
+            match self.recv()? {
+                Response::Results {
+                    generation: g,
+                    items: batch,
+                    partial,
+                    done,
+                } if g == generation => {
+                    items.extend(batch);
+                    if done {
+                        return Ok(QueryResult { items, partial });
+                    }
+                }
+                Response::Error {
+                    generation: Some(g),
+                    message,
+                    ..
+                } if g == generation => return Err(io::Error::other(message)),
+                _ => {}
+            }
+        }
+    }
+}

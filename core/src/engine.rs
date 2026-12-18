@@ -1,0 +1,130 @@
+//! The coordinator: runs queries and actions over whatever is registered.
+//! It holds no domain logic; every decision comes from a provider, adapter
+//! or integrator.
+
+use crate::model::{Action, Item};
+use crate::plugin::{Cancel, Query, Registry, Sink};
+use crate::protocol::{Check, Component};
+
+pub struct Engine {
+    registry: Registry,
+}
+
+impl Engine {
+    pub fn new(registry: Registry) -> Self {
+        Engine { registry }
+    }
+
+    /// Fill in an item's actions: what adapters offer, minus anything no
+    /// integrator can carry out right now.
+    pub fn decorate(&self, item: &mut Item) {
+        let mut actions: Vec<Action> = Vec::new();
+        for adapter in &self.registry.adapters {
+            for action in adapter.actions(item) {
+                let runnable = self
+                    .registry
+                    .integrators
+                    .iter()
+                    .any(|i| i.can_run(item, &action));
+                if runnable && !actions.iter().any(|a| a.id == action.id) {
+                    actions.push(action);
+                }
+            }
+        }
+        item.actions = actions;
+    }
+
+    /// Ask every provider in turn, streaming batches through `emit`.
+    /// Returns whether the results were partial.
+    pub fn query(&self, text: &str, cancel: &Cancel, emit: &mut dyn FnMut(Vec<Item>)) -> bool {
+        let query = Query { text: text.into() };
+        let mut partial = false;
+        for provider in &self.registry.providers {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let mut decorated = |mut items: Vec<Item>| {
+                for item in &mut items {
+                    self.decorate(item);
+                }
+                emit(items);
+            };
+            let mut sink = Sink::new(&mut decorated);
+            provider.query(&query, cancel, &mut sink);
+            partial |= sink.is_partial();
+        }
+        partial
+    }
+
+    /// Carry out `action` (default: the first offered) on the item with `id`.
+    pub fn act(&self, id: &str, action: Option<&str>) -> Result<(), String> {
+        let mut item = self
+            .registry
+            .providers
+            .iter()
+            .find_map(|p| p.resolve(id))
+            .ok_or_else(|| format!("no such item: {id}"))?;
+        self.decorate(&mut item);
+        let action = match action {
+            Some(wanted) => item
+                .actions
+                .iter()
+                .find(|a| a.id == wanted)
+                .ok_or_else(|| {
+                    let offered: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
+                    format!("item {id} has no action '{wanted}' (offered: {offered:?})")
+                })?,
+            None => item
+                .actions
+                .first()
+                .ok_or_else(|| format!("item {id} has no actions available"))?,
+        };
+        let integrator = self
+            .registry
+            .integrators
+            .iter()
+            .find(|i| i.can_run(&item, action))
+            .ok_or_else(|| format!("nothing can carry out '{}' right now", action.id))?;
+        integrator.run(&item, action)
+    }
+
+    pub fn components(&self) -> Vec<Component> {
+        let r = &self.registry;
+        let part = |role: &str, name: &str| Component {
+            role: role.into(),
+            name: name.into(),
+        };
+        let mut out = Vec::new();
+        out.extend(r.providers.iter().map(|p| part("provider", p.name())));
+        out.extend(r.adapters.iter().map(|a| part("adapter", a.name())));
+        out.extend(r.integrators.iter().map(|i| part("integrator", i.name())));
+        out
+    }
+
+    pub fn doctor(&self) -> Vec<Check> {
+        let r = &self.registry;
+        let mut checks = Vec::new();
+        if r.providers.is_empty() {
+            checks.push(Check::missing(
+                "domains",
+                "no domains loaded",
+                "nothing to search",
+            ));
+        } else {
+            checks.push(Check::ok(
+                "domains",
+                format!("{} provider(s) loaded", r.providers.len()),
+            ));
+        }
+        for p in &r.providers {
+            checks.extend(p.diagnose());
+        }
+        for a in &r.adapters {
+            checks.extend(a.diagnose());
+        }
+        for i in &r.integrators {
+            checks.extend(i.diagnose());
+        }
+        checks
+    }
+}
