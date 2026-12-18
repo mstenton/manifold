@@ -5,10 +5,11 @@
 #
 # --- Marcus's real queries
 Steam => app:Steam
-# (the version-number files above beat it today; one of them is used 100 times)
-pending: .config => folder:.config@~
-pending: org => folder:org@~
-pending: emacs => app:Emacs | folder:emacs@~/.config
+# (version-number files beat it before 0.3.0; one of them is used 100 times)
+.config => folder:.config@~
+org => folder:org@~
+emacs => app:Emacs | folder:emacs@~/.config
+# Still pending: the app and the folders come in separate batches until M3 merges them.
 pending: hypr => folder:hypr@~/.config
 qute => app:qutebrowser
 #
@@ -22,15 +23,15 @@ firef => app:Firefox | file:firefox-notes.txt@~/Documents
 # An alias (the generic name) beats a name that merely contains the word.
 browser => app:Firefox | app:qutebrowser
 # A better name match beats a heavily used worse one (40 uses of report-final-old).
-pending: report => folder:report@~/Documents | file:report-final-old.txt@~/Documents
+report => folder:report@~/Documents | file:report-final-old.txt@~/Documents
 # Equal matches: the one you use beats the one you don't.
 inbox => file:inbox.org@~/Documents | file:inbox.org@~/org
 # Equal matches: the shallower beats the deeper.
-pending: readme => file:readme.md@~/Projects | file:readme.txt@~/.local/share/Steam/steamapps/common
+readme => file:readme.md@~/Projects | file:readme.txt@~/.local/share/Steam/steamapps/common
 # Prefix, then start of a word, then inside a word.
 mode => file:model-notes.txt@~/Documents | file:org-mode-cheatsheet.pdf@~/Documents | file:remodel-plan.txt@~/Documents
 # More of the name covered ranks higher among prefixes.
-pending: doc => folder:Documents@~ | file:docker-compose.yml@~/Documents
+doc => folder:Documents@~ | file:docker-compose.yml@~/Documents
 # A command from history: what you typed first, then what you use most.
 >git => command:git | command:git log --oneline | command:git status
 >sta => command:sta | command:git status

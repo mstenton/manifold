@@ -2,7 +2,7 @@
 //! user entered. These are live reads of the directory (cheap and always
 //! current), not served from the walk.
 
-use manifold_core::{Cancel, Item, Matcher};
+use manifold_core::{Cancel, Candidate, Item};
 use manifold_domains::files;
 use std::path::Path;
 
@@ -27,14 +27,14 @@ pub fn display(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// What is directly inside `dir`, matched against `text`. Hidden entries are
-/// left out unless the text starts with a dot. With no text, folders sort
-/// ahead of files (score 1 against 0).
-pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) -> Vec<(Item, u32)> {
+/// What is directly inside `dir`, for the core to match against `text`.
+/// Hidden entries are left out unless the text starts with a dot. With no
+/// text, folders are group 0 and files group 1, so inside an entered folder
+/// folders come first (the core ignores groups when nothing is scoped).
+pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) -> Vec<Candidate> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut matcher = Matcher::new(text);
     let show_hidden = text.starts_with('.');
     let mut out = Vec::new();
     for entry in read.flatten() {
@@ -55,16 +55,9 @@ pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) ->
         if !is_dir && !meta.is_file() {
             continue;
         }
-        let Some(score) = matcher.score(name) else {
-            continue;
-        };
-        let score = if matcher.is_empty() {
-            u32::from(is_dir)
-        } else {
-            score
-        };
         if let Some(item) = item_for(&path, is_dir, home) {
-            out.push((item, score));
+            let group = u32::from(text.trim().is_empty() && !is_dir);
+            out.push(Candidate::new(item).group(group));
         }
     }
     out

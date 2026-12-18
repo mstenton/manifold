@@ -1,7 +1,7 @@
 //! The items a script declares, as a provider.
 
 use manifold_core::protocol::Check;
-use manifold_core::{Cancel, Item, Matcher, Provider, Query, Sink};
+use manifold_core::{Cancel, Candidate, Item, Provider, Query, Sink};
 use std::path::PathBuf;
 
 /// Where the configuration came from, for `doctor`.
@@ -47,18 +47,19 @@ impl Provider for LuaProvider {
         if query.scope.is_some() {
             return;
         }
-        let mut matcher = Matcher::new(&query.text);
-        let hits: Vec<(Item, u32)> = self
+        let offered = self
             .items
             .iter()
             .filter(|i| query.domain.as_deref().is_none_or(|d| d == i.domain))
-            .filter_map(|item| {
-                let by_label = matcher.score(&item.label);
-                let by_detail = item.detail.as_deref().and_then(|d| matcher.score(d));
-                Some((item.clone(), by_label.max(by_detail)?))
+            .map(|item| {
+                let mut candidate = Candidate::new(item.clone());
+                if let Some(detail) = &item.detail {
+                    candidate = candidate.alias(detail.clone());
+                }
+                candidate
             })
             .collect();
-        sink.emit_scored(hits);
+        sink.offer(offered);
     }
 
     fn resolve(&self, id: &str) -> Option<Item> {

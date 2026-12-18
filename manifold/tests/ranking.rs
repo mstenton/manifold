@@ -22,6 +22,7 @@ const APPS: &str = include_str!("ranking/apps");
 const USAGE: &str = include_str!("ranking/usage");
 const HISTORY: &str = include_str!("ranking/history");
 const QUERIES: &str = include_str!("ranking/queries");
+const PAGES: &str = include_str!("ranking/pages");
 
 /// The lines of a fixture file that are not blank or comments.
 fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -155,6 +156,49 @@ impl World {
     }
 }
 
+impl World {
+    fn command(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_manifold"))
+            .args(args)
+            .env("XDG_RUNTIME_DIR", self.p("run"))
+            .env("XDG_CONFIG_HOME", self.p("config"))
+            .env("XDG_DATA_HOME", self.p("nothing-here"))
+            .env("XDG_DATA_DIRS", self.p("data"))
+            .env("XDG_STATE_HOME", self.p("state"))
+            .env("HOME", self.p("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap()
+    }
+
+    /// Run `printf` over `output` ("a,b,c" prints three lines) and show its
+    /// page; the labels of the rows that answer `typed` there, in order.
+    fn page(&self, output: &str, typed: &str) -> Vec<String> {
+        let lines: Vec<String> = output.split(',').map(|l| format!("'{l}'")).collect();
+        let command = format!("command:printf '%s\\n' {}", lines.join(" "));
+        let acted = self.command(&["act", &command, "show"]);
+        let said = String::from_utf8_lossy(&acted.stdout).to_string();
+        let run = said
+            .trim()
+            .strip_prefix("browse: ")
+            .unwrap_or_else(|| panic!("no run to browse: {said} {:?}", acted.stderr))
+            .to_string();
+        let mut client =
+            manifold_core::Client::connect(&self.p("run/manifold/manifold.sock")).unwrap();
+        client.hello("test", "test").unwrap();
+        let result = client
+            .query_with(Some("commands"), Some(&run), typed)
+            .unwrap();
+        let mut labels: Vec<String> = result.items.into_iter().map(|i| i.label).collect();
+        assert!(
+            labels.len() > 1,
+            "the status row and some lines: {labels:?}"
+        );
+        labels.remove(0); // the status row
+        labels
+    }
+}
+
 impl Drop for World {
     fn drop(&mut self) {
         common::reap(&self.p("run"));
@@ -272,4 +316,28 @@ fn the_fixture_files_agree_with_each_other() {
         assert!(!case.expected.is_empty() && case.expected.iter().all(|s| !s.is_empty()));
     }
     assert!(lines(TREE).count() > 20 && lines(APPS).count() >= 5);
+}
+
+#[test]
+fn an_output_page_keeps_the_order_of_the_output_while_the_query_filters_it() {
+    let w = World::new();
+    let mut wrong = Vec::new();
+    for line in lines(PAGES) {
+        let (left, expected) = line.split_once("=>").expect("`output ; typed => lines`");
+        let (output, typed) = left.split_once(';').expect("`output ; typed`");
+        let (output, typed) = (output.trim(), typed.trim());
+        let expected: Vec<String> = expected
+            .trim()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect();
+        let got = w.page(output, typed);
+        println!("page {output:?} typing {typed:?}: {got:?}");
+        if got != expected {
+            wrong.push(format!(
+                "{output} ; {typed}: wanted {expected:?}, got {got:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

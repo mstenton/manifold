@@ -294,7 +294,8 @@ fn shutdown_stops_the_server_and_removes_the_socket() {
     panic!("socket still there after shutdown");
 }
 
-/// Two equally good matches, in the "alpha" domain only.
+/// Two equal matches and a better one (the name starts with the query), in
+/// the "alpha" domain only.
 struct Ranked;
 
 impl Provider for Ranked {
@@ -307,8 +308,8 @@ impl Provider for Ranked {
     }
 
     fn query(&self, _: &Query, _: &Cancel, sink: &mut Sink) {
-        let item = |id: &str| Item::new(id, "alpha", "thing", id);
-        sink.emit_scored(vec![(item("a"), 50), (item("b"), 50), (item("c"), 10)]);
+        let item = |id: &str, label: &str| Item::new(id, "alpha", "thing", label);
+        sink.emit(vec![item("a", "ax"), item("b", "bx"), item("c", "xc")]);
     }
 
     fn resolve(&self, id: &str) -> Option<Item> {
@@ -334,14 +335,14 @@ fn results_are_ordered_by_score_then_by_how_much_you_use_them() {
             .integrator(Arc::new(GreeterHandle(greeter))),
     );
     let mut c = client(&socket);
-    // Equal scores tie-break on label; the weaker match is last.
-    assert_eq!(labels(&c.query("x").unwrap().items), ["a", "b", "c"]);
-    // Using "b" lifts it above "a", but not above a much better match.
+    // The better class first; equal matches tie-break on name.
+    assert_eq!(labels(&c.query("x").unwrap().items), ["xc", "ax", "bx"]);
+    // Using "bx" lifts it above "ax", but never above a better class.
     c.act("b", None).unwrap().unwrap();
-    assert_eq!(labels(&c.query("x").unwrap().items), ["b", "a", "c"]);
+    assert_eq!(labels(&c.query("x").unwrap().items), ["xc", "bx", "ax"]);
     // A failed action does not count as use.
-    c.act("c", Some("nope")).unwrap().unwrap_err();
-    assert_eq!(labels(&c.query("x").unwrap().items), ["b", "a", "c"]);
+    c.act("a", Some("nope")).unwrap().unwrap_err();
+    assert_eq!(labels(&c.query("x").unwrap().items), ["xc", "bx", "ax"]);
 }
 
 #[test]

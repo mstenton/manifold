@@ -1,0 +1,17 @@
+# A command's output page, filtered by what you type: the lines that match
+# stay in the order the command printed them. Scoring decides which lines
+# match, never their order.
+#
+# output lines (separated by ",") ; typed text => lines that must be shown, in order
+# (the status row always comes first and is not listed)
+#
+# An exact line, a prefix and a word start, printed worst first.
+snap,ap-tool,apple,ap ; ap => snap,ap-tool,apple,ap
+# Better matches printed last do not jump ahead.
+xx-config,config.d,config ; config => xx-config,config.d,config
+# Letters that only appear in order still match, and keep their place.
+a-b-c,abc,cab ; abc => a-b-c,abc
+# Two words, both needed, in output order.
+beta alpha,alpha,alpha beta,gamma ; alpha beta => beta alpha,alpha beta
+# Nothing typed: every line.
+two,one,three ;  => two,one,three

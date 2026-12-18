@@ -314,3 +314,65 @@ None.
 
 ** Proposed changes to FOUNDATION.org
 None.
+
+* M2: one scorer in the core (built)
+** What was built
+- =core/src/rank.rs= (replaces =matching.rs=): =Candidate= (name, aliases,
+  context, depth, group, when), =Scorer= (rates a candidate: class and quality),
+  =Rank= (class, score and its parts), =order= (the total order above). Nothing
+  in it knows a domain.
+- =Sink::emit_scored= is gone. =Sink::offer(Vec<Candidate>)= is the contract;
+  =Sink::emit(Vec<Item>)= stays as "match by label". A candidate that does not
+  match the query is dropped by the core, not by the provider.
+- Providers describe, never score: apps (name, generic name as an alias),
+  files (file name, relative path as context, depth), Lua (label, detail as an
+  alias), shell (below). The file provider pre-selects its 200 best with the same
+  =Scorer= (class, then quality less depth), so the walk stays cheap; the core
+  then rates those again and adds use.
+- =Engine::rank= rates and orders each batch. Use is =12·ln(1+n)=, at most 60
+  (the count, until M4 brings frecency). Domain weight is 0 (M5).
+- Groups count only when the query is scoped (a prefix, an entered folder, a run).
+  The folder listing: folders are group 0 and files group 1 when nothing is
+  typed, so folders stay first inside an entered folder.
+- Shell: the =>= prompt is groups 0 typed line, 1 running, 2 remembered, 3 ended,
+  ranked inside each group. The fake scores (3e9 and so on) are gone. An output
+  page gives the status row group 0, a note group 1, and *line n group 2+n*: the
+  page keeps the output's order whatever the query filters. Scoring decides only
+  which lines are shown.
+- Two details of the matching rule I had to settle: a word with a =/= is matched
+  against the path if the candidate has one, otherwise against its names (a
+  command line holds slashes); with no query, nothing is matched, so name length
+  does not order the list (it is alphabetical).
+
+** Tests
+- 21 unit tests on the scorer and the order, including: use and depth never
+  cross a class, groups order only a scoped query, the version-number path
+  scores in a worse class than the =.config= folder, the score parts add up.
+- The fixture: =.config=, =org=, =emacs=, =report=, =readme=, =doc= now pass
+  (their =pending:= marks are gone). Left pending: =hypr= (twice), because the
+  app and the folders come in separate batches until M3 merges them.
+- =manifold/tests/ranking/pages=: output pages with a query. Lines printed
+  worst-match-first (=snap,ap-tool,apple,ap= typing =ap=) come back in output
+  order, and so for the other cases.
+- Two existing tests changed because ordering moved from fake scores to groups:
+  the server test (labels now choose the class), and the =list commands= test
+  (see below).
+
+** Things you should know
+- *A pinned row.* The status and note rows of an output page must stay while the
+  query filters lines, but the core drops what does not match. I did not add a
+  field to =Candidate= (you asked to hear about contract changes first). The shell
+  provider gives those two rows the typed text as an alias, so they always
+  match. It works, but it is a trick. Proposal: =Candidate::pinned()=, "part of
+  the layout, kept whatever the query". Say yes and I add it in M3.
+- *=list commands= and the root listing are plain queries*, so groups no longer
+  apply: =list commands= is now ordered by use and recency (it used to put
+  running first, then remembered, then ended), and the empty-query root listing
+  no longer puts folders before files. Inside an entered folder and in the =>=
+  prompt nothing changed. If you want those back, they need a scope.
+- The =friend-test local= failed once on "the daemon did not exit on SIGTERM"
+  right after the heavy test run, and passed on three reruns. I think it was
+  machine load; I have not changed any daemon shutdown code. I will watch it.
+
+** Proposed changes to FOUNDATION.org
+None.

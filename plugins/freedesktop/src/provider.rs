@@ -4,7 +4,7 @@
 use crate::env::Env;
 use crate::index::{self, Index};
 use manifold_core::protocol::{Check, CheckState};
-use manifold_core::{Cancel, Item, Matcher, Provider, Query, Sink};
+use manifold_core::{Cancel, Candidate, Item, Provider, Query, Sink};
 use manifold_domains::apps;
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -102,20 +102,25 @@ impl Provider for DesktopEntries {
         domain == apps::DOMAIN
     }
 
-    fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink) {
-        let mut matcher = Matcher::new(&query.text);
+    fn query(&self, _: &Query, cancel: &Cancel, sink: &mut Sink) {
         let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-        let mut hits: Vec<(Item, u32)> = Vec::new();
+        let mut offered = Vec::with_capacity(index.apps.len());
         for app in &index.apps {
             if cancel.is_cancelled() {
                 return;
             }
-            let best = app.names.iter().filter_map(|n| matcher.score(n)).max();
-            if let Some(score) = best {
-                hits.push((app.item.clone(), score));
+            // The name, then the generic name ("Web Browser") as an alias.
+            let mut names = app.names.iter();
+            let mut candidate = Candidate::new(app.item.clone());
+            if let Some(name) = names.next() {
+                candidate = candidate.name(name.clone());
             }
+            for alias in names {
+                candidate = candidate.alias(alias.clone());
+            }
+            offered.push(candidate);
         }
-        sink.emit_scored(hits);
+        sink.offer(offered);
     }
 
     fn resolve(&self, id: &str) -> Option<Item> {

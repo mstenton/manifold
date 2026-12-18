@@ -9,6 +9,7 @@
 
 use crate::model::{Action, Context, Item};
 use crate::protocol::Check;
+use crate::rank::Candidate;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -99,29 +100,32 @@ impl Cancel {
 /// Where a provider sends results while it works. Each `emit` reaches the
 /// client straight away, so a long search can stream.
 pub struct Sink<'a> {
-    emit: &'a mut dyn FnMut(Vec<(Item, u32)>),
+    emit: &'a mut dyn FnMut(Vec<Candidate>),
     partial: bool,
 }
 
 impl<'a> Sink<'a> {
-    pub(crate) fn new(emit: &'a mut dyn FnMut(Vec<(Item, u32)>)) -> Self {
+    pub(crate) fn new(emit: &'a mut dyn FnMut(Vec<Candidate>)) -> Self {
         Sink {
             emit,
             partial: false,
         }
     }
 
-    /// Send items that have no match score (everything ranks equally, then
-    /// by how much each is used).
+    /// Offer items matched by their label alone. A provider with a lot to
+    /// search offers only what could match (see [`Scorer`](crate::Scorer)); the core rates
+    /// and orders what it is given.
     pub fn emit(&mut self, items: Vec<Item>) {
-        self.emit_scored(items.into_iter().map(|i| (i, 0)).collect());
+        self.offer(items.into_iter().map(Candidate::new).collect());
     }
 
-    /// Send items with a match score (higher is better, see
-    /// [`Matcher`](crate::Matcher)). The core adds usage and orders each batch.
-    pub fn emit_scored(&mut self, items: Vec<(Item, u32)>) {
-        if !items.is_empty() {
-            (self.emit)(items);
+    /// Offer candidates: each says what to match it by, never how well it
+    /// matches. The core rates every one with the same rules and orders them
+    /// (see [`rank`](crate::rank)). A candidate that does not match the query
+    /// is dropped: the core, not the provider, decides what matches.
+    pub fn offer(&mut self, candidates: Vec<Candidate>) {
+        if !candidates.is_empty() {
+            (self.emit)(candidates);
         }
     }
 

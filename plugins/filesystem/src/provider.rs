@@ -4,7 +4,7 @@ use crate::listing;
 use crate::rules;
 use crate::walk::{Described, Limits, RootIndex};
 use manifold_core::protocol::{Check, CheckState};
-use manifold_core::{Cancel, Item, Matcher, Provider, Query, Sink};
+use manifold_core::{Cancel, Candidate, Class, Item, Provider, Query, Rank, Scorer, Sink};
 use manifold_domains::files;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,11 +91,12 @@ impl Filesystem {
     }
 
     fn search(&self, query: &Query, cancel: &Cancel, sink: &mut Sink) {
-        let mut matcher = Matcher::for_paths(&query.text);
+        let mut scorer = Scorer::new(&query.text);
         let deadline = Instant::now() + self.limits.query_budget;
         let mut partial = false;
-        // (score, root, chunk, index): small, so a broad query stays cheap.
-        let mut hits: Vec<(u32, u16, u32, u32)> = Vec::new();
+        // (class, closeness, root, chunk, index): small, so a broad query
+        // stays cheap. The core rates what is kept again, adding use.
+        let mut hits: Vec<(Class, std::cmp::Reverse<i32>, u16, u32, u32)> = Vec::new();
         let views: Vec<_> = self.roots.iter().map(RootIndex::view).collect();
 
         'scan: for (r, view) in views.iter().enumerate() {
@@ -109,40 +110,61 @@ impl Filesystem {
                     break 'scan;
                 }
                 for (i, entry) in chunk.iter().enumerate() {
-                    if let Some(score) = matcher.score(&entry.rel) {
-                        hits.push((score, r as u16, c as u32, i as u32));
+                    let name = name_of(&entry.rel);
+                    if let Some(rating) = scorer.rate(name, [], Some(&entry.rel)) {
+                        let rank = Rank::new(0, rating, depth_of(&entry.rel), 0, 0);
+                        hits.push((
+                            rating.class,
+                            std::cmp::Reverse(rank.score),
+                            r as u16,
+                            c as u32,
+                            i as u32,
+                        ));
                     }
                 }
             }
         }
-        // Best first; among equals, shorter paths.
-        let rank = |&(score, r, c, i): &(u32, u16, u32, u32)| {
+        // Best class first, then closest; among equals, shorter paths.
+        let key = |&(class, score, r, c, i): &(Class, std::cmp::Reverse<i32>, u16, u32, u32)| {
             let len = views[r as usize].chunks[c as usize][i as usize].rel.len();
-            (std::cmp::Reverse(score), len)
+            (class, score, len)
         };
         let keep = self.limits.max_results.min(hits.len());
         if keep < hits.len() {
-            hits.select_nth_unstable_by_key(keep, rank);
+            hits.select_nth_unstable_by_key(keep, key);
             hits.truncate(keep);
         }
-        hits.sort_by_key(rank);
+        hits.sort_by_key(key);
 
-        let items: Vec<(Item, u32)> = hits
+        let offered: Vec<Candidate> = hits
             .into_iter()
-            .filter_map(|(score, r, c, i)| {
+            .filter_map(|(_, _, r, c, i)| {
                 let entry = &views[r as usize].chunks[c as usize][i as usize];
                 let path = self.roots[r as usize].root.join(&*entry.rel);
-                Some((
-                    listing::item_for(&path, entry.is_dir, self.home.as_deref())?,
-                    score,
-                ))
+                let item = listing::item_for(&path, entry.is_dir, self.home.as_deref())?;
+                Some(
+                    Candidate::new(item)
+                        .name(name_of(&entry.rel))
+                        .context(&*entry.rel)
+                        .depth(depth_of(&entry.rel)),
+                )
             })
             .collect();
-        sink.emit_scored(items);
+        sink.offer(offered);
         if partial {
             sink.mark_partial();
         }
     }
+}
+
+/// The last segment of a path relative to its root: the name people use.
+fn name_of(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// How many levels a relative path has (`a.txt` is 1, `a/b.txt` is 2).
+fn depth_of(rel: &str) -> u32 {
+    rel.split('/').count() as u32
 }
 
 impl Provider for Filesystem {
@@ -158,7 +180,7 @@ impl Provider for Filesystem {
         if let Some(scope) = &query.scope {
             let dir = Path::new(scope);
             if dir.is_absolute() {
-                sink.emit_scored(listing::children(
+                sink.offer(listing::children(
                     dir,
                     &query.text,
                     self.home.as_deref(),
@@ -167,7 +189,7 @@ impl Provider for Filesystem {
             }
         } else if query.text.trim().is_empty() {
             for index in &self.roots {
-                sink.emit_scored(listing::children(
+                sink.offer(listing::children(
                     &index.root,
                     "",
                     self.home.as_deref(),

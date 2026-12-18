@@ -5,24 +5,25 @@
 use crate::capture::Lines;
 use crate::store::{Run, Store, now};
 use manifold_core::protocol::Check;
-use manifold_core::{Cancel, Item, Matcher, Prefix, Provider, Query, Sink};
+use manifold_core::{Cancel, Candidate, Item, Prefix, Provider, Query, Sink};
 use manifold_domains::commands::{self as cmd, prop, state};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Scores that keep each kind of row where it belongs: what you typed first,
-/// then running, then ended, each newest first (the run number is added).
-const TYPED: u32 = 3_000_000_000;
-const RUNNING: u32 = 2_000_000_000;
-/// Remembered commands: between running and ended runs. The core adds how
-/// much each is used, so the ones you run most come first; recency breaks ties.
-const REMEMBERED: u32 = 1_500_000_000;
-const ENDED: u32 = 1_000_000_000;
+/// The layout of the `>` prompt, as groups (the core orders groups first in a
+/// scope, then ranks inside each group): what you typed, what is running,
+/// what you ran before, what has ended.
+const TYPED: u32 = 0;
+const RUNNING: u32 = 1;
+const REMEMBERED: u32 = 2;
+const ENDED: u32 = 3;
 
-/// Output rows keep the order of the output: status first, then each line.
-const STATUS_ROW: u32 = 2_000_000;
-const NOTE_ROW: u32 = 1_999_000;
-const LINE_ROW: u32 = 1_000_000;
+/// An output page is a layout, not a ranking: the status row, a note, then
+/// each line at its own group, so the page stays in output order however the
+/// query filters it (scoring decides which lines match, never their order).
+const STATUS_GROUP: u32 = 0;
+const NOTE_GROUP: u32 = 1;
+const LINE_GROUP: u32 = 2;
 
 /// How long, after a run ends, to wait for the last of its output to arrive
 /// (something it started in the background may still hold the pipe open).
@@ -36,6 +37,12 @@ impl Commands {
     pub fn new(store: Arc<Store>) -> Self {
         Commands { store }
     }
+}
+
+/// A number that grows with time, finer than a second: the second, then a
+/// tie-break (higher is newer) for things that happened within it.
+fn moment(second: u64, within: u64) -> u64 {
+    (second << 12) | (within & 0xfff)
 }
 
 pub fn invocation_item(run: &Run) -> Item {
@@ -107,18 +114,23 @@ fn status_text(run: &Run) -> String {
 impl Commands {
     /// The page for a run: its status, a note if output was dropped or hidden
     /// or never kept, then one row per line, in order.
-    fn page(&self, run: &Run) -> Vec<(Item, u32)> {
-        let mut rows = vec![(
+    /// The page for a run, in output order. The status and note rows are part
+    /// of the page whatever is typed, so they carry the query as a name of
+    /// their own (an always-matching layout row) while the output lines carry
+    /// only their text.
+    fn page(&self, run: &Run, query: &str) -> Vec<Candidate> {
+        let pinned = |item: Item, group: u32| Candidate::new(item).alias(query).group(group);
+        let mut rows = vec![pinned(
             row(
                 run,
                 "status",
                 status_text(run),
                 Some(format!("$ {}", run.line)),
             ),
-            STATUS_ROW,
+            STATUS_GROUP,
         )];
         let Some(capture) = self.store.capture(&run.id) else {
-            rows.push((
+            rows.push(pinned(
                 row(
                     run,
                     "note",
@@ -127,7 +139,7 @@ impl Commands {
                         .into(),
                     None,
                 ),
-                NOTE_ROW,
+                NOTE_GROUP,
             ));
             return rows;
         };
@@ -147,15 +159,20 @@ impl Commands {
             if hidden_lines > 0 {
                 parts.push(format!("{hidden_lines} earlier lines are not shown"));
             }
-            rows.push((
+            rows.push(pinned(
                 row(run, "note", format!("… {}", parts.join("; ")), None),
-                NOTE_ROW,
+                NOTE_GROUP,
             ));
         } else if lines.is_empty() && run.ended.is_some() {
-            rows.push((row(run, "note", "(no output)".into(), None), NOTE_ROW));
+            rows.push(pinned(
+                row(run, "note", "(no output)".into(), None),
+                NOTE_GROUP,
+            ));
         }
         for (n, line) in lines.into_iter().enumerate() {
-            rows.push((row(run, &n.to_string(), line, None), LINE_ROW - n as u32));
+            rows.push(
+                Candidate::new(row(run, &n.to_string(), line, None)).group(LINE_GROUP + n as u32),
+            );
         }
         rows
     }
@@ -186,13 +203,7 @@ impl Commands {
             }
             std::thread::sleep(Duration::from_millis(30));
         };
-        let mut matcher = Matcher::new(text.trim());
-        let rows: Vec<_> = self
-            .page(&run)
-            .into_iter()
-            .filter(|(item, score)| *score == STATUS_ROW || matcher.score(&item.label).is_some())
-            .collect();
-        sink.emit_scored(rows);
+        sink.offer(self.page(&run, text.trim()));
     }
 }
 
@@ -227,37 +238,40 @@ impl Provider for Commands {
         {
             let mut typed = cmd::command_item(&query.text);
             typed.detail = Some("run".into());
-            rows.push((typed, TYPED));
+            rows.push(Candidate::new(typed).name(query.text.trim()).group(TYPED));
         }
-        let mut matcher = Matcher::new(query.text.trim());
-        let searching = !matcher.is_empty();
+        let searching = !query.text.trim().is_empty();
         for run in self.store.all() {
             // In the prompt, ended runs show up when you search for them; the
             // bare list is what is running and what you have run before.
             let ended = run.ended.is_some();
-            if (in_prompt && ended && !searching) || matcher.score(&run.line).is_none() {
+            if in_prompt && ended && !searching {
                 continue;
             }
-            let base = if ended { ENDED } else { RUNNING };
-            rows.push((
-                invocation_item(&run),
-                base.saturating_add(run.n.min(900_000_000) as u32),
-            ));
+            let group = if ended { ENDED } else { RUNNING };
+            rows.push(
+                Candidate::new(invocation_item(&run))
+                    .name(run.line.clone())
+                    .group(group)
+                    .when(moment(run.started, run.n)),
+            );
         }
+        // Newest first: the position breaks ties inside one second.
         for (rank, entry) in self.store.history().list().into_iter().enumerate() {
             // What you typed is already the first row.
             if in_prompt && entry.line == query.text {
                 continue;
             }
-            let Some(score) = matcher.score(&entry.line) else {
-                continue;
-            };
-            let recency = 10u32.saturating_sub(rank as u32);
             let mut item = cmd::command_item(&entry.line);
             item.detail = Some(format!("run {}", ago(now().saturating_sub(entry.last))));
-            rows.push((item, REMEMBERED + score.min(1_000_000) + recency));
+            rows.push(
+                Candidate::new(item)
+                    .name(entry.line.clone())
+                    .group(REMEMBERED)
+                    .when(moment(entry.last, u64::MAX - rank as u64)),
+            );
         }
-        sink.emit_scored(rows);
+        sink.offer(rows);
     }
 
     fn resolve(&self, id: &str) -> Option<Item> {
@@ -270,9 +284,9 @@ impl Provider for Commands {
         if let Some((run_id, _)) = id.split_once('#') {
             let run = self.store.get(run_id)?;
             return self
-                .page(&run)
+                .page(&run, "")
                 .into_iter()
-                .map(|(i, _)| i)
+                .map(|c| c.item)
                 .find(|i| i.id == id);
         }
         self.store.get(id).map(|run| invocation_item(&run))

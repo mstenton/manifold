@@ -11,19 +11,19 @@
 
 pub mod client;
 pub mod engine;
-pub mod matching;
 pub mod model;
 pub mod persist;
 pub mod plugin;
 pub mod protocol;
+pub mod rank;
 pub mod server;
 pub mod usage;
 
 pub use client::Client;
-pub use matching::Matcher;
 pub use model::{Action, Context, Item, Param};
 pub use plugin::{
     Adapter, Cancel, DefaultOverride, Integrator, Outcome, Prefix, Provider, Query, Registry, Sink,
     id_clash,
 };
+pub use rank::{Candidate, Class, Rank, Ranked, Rating, Scorer};
 pub use usage::Usage;

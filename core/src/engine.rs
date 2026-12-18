@@ -5,6 +5,7 @@
 use crate::model::{Action, Context, Item};
 use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
 use crate::protocol::{Check, Component, ScopeRef};
+use crate::rank::{Candidate, Rank, Ranked, Scorer, order, use_points};
 
 pub struct Engine {
     registry: Registry,
@@ -147,9 +148,26 @@ impl Engine {
         })
     }
 
+    /// Rate and order one batch of candidates: those that do not match the
+    /// query are dropped, the rest are sorted by [`rank::order`](crate::rank::order).
+    /// `scoped`: the query is inside a scope, so explicit groups count.
+    pub fn rank(&self, scorer: &mut Scorer, offered: Vec<Candidate>, scoped: bool) -> Vec<Ranked> {
+        let mut ranked: Vec<Ranked> = offered
+            .into_iter()
+            .filter_map(|c| {
+                let rating = scorer.rate_candidate(&c)?;
+                let used = use_points(self.registry.usage.count(&c.item.id));
+                let rank = Rank::new(c.group, rating, c.depth, used, 0);
+                Some(Ranked::new(c, rank))
+            })
+            .collect();
+        ranked.sort_by(|a, b| order(a, b, scoped));
+        ranked
+    }
+
     /// Ask every provider that serves `domain` in turn, streaming batches
-    /// through `emit`. Each batch is ordered by match score plus a usage
-    /// boost, then label. With a `scope` (an item id), only providers serving
+    /// through `emit`. Each batch is rated and ordered by the core (see
+    /// [`rank`](crate::rank)). With a `scope` (an item id), only providers serving
     /// that item's domain are asked, and the scope's parent is reported.
     pub fn query(
         &self,
@@ -209,6 +227,7 @@ impl Engine {
             scope: scope.map(Into::into),
         };
         let mut partial = false;
+        let mut scorer = Scorer::new(&query.text);
         for provider in &self.registry.providers {
             if cancel.is_cancelled() {
                 break;
@@ -216,20 +235,12 @@ impl Engine {
             if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
                 continue;
             }
-            let mut decorated = |scored: Vec<(Item, u32)>| {
-                let mut ranked: Vec<(u32, Item)> = scored
-                    .into_iter()
-                    .map(|(item, score)| (score + self.registry.usage.boost(&item.id), item))
-                    .collect();
-                ranked.sort_by(|(a, x), (b, y)| {
-                    b.cmp(a)
-                        .then_with(|| x.label.to_lowercase().cmp(&y.label.to_lowercase()))
-                });
-                let mut items: Vec<Item> = ranked.into_iter().map(|(_, item)| item).collect();
-                for item in &mut items {
-                    self.decorate_or_note(item);
+            let mut decorated = |offered: Vec<Candidate>| {
+                let mut ranked = self.rank(&mut scorer, offered, query.scope.is_some());
+                for r in &mut ranked {
+                    self.decorate_or_note(&mut r.item);
                 }
-                emit(items);
+                emit(ranked.into_iter().map(|r| r.item).collect());
             };
             let mut sink = Sink::new(&mut decorated);
             provider.query(&query, cancel, &mut sink);

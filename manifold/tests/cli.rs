@@ -231,7 +231,8 @@ fn stopping_the_daemon_stops_runs_that_show_output_but_not_plain_runs() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|i| i["label"] == line)
+            // The remembered command has the same label but no process.
+            .find(|i| i["label"] == line && i["properties"]["pid"].is_i64())
             .unwrap()["properties"]["pid"]
             .as_i64()
             .unwrap()

@@ -155,13 +155,15 @@ fn the_bare_prompt_lists_what_runs_then_what_you_ran_and_hides_ended_runs_until_
             .count(),
         1
     );
-    // list commands: running, then remembered commands, then ended runs.
+    // list commands is a plain query, so no layout: everything, by match then
+    // use then recency (groups order only inside a scope such as the prompt).
     let mut listed = Vec::new();
     e.query("", Some("commands"), None, &Cancel::new(), &mut |b| {
         listed.extend(b)
     });
-    let kinds: Vec<_> = listed.iter().map(|i| i.kind.as_str()).collect();
-    assert_eq!(kinds, ["invocation", "command", "command", "invocation"]);
+    let mut kinds: Vec<_> = listed.iter().map(|i| i.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["command", "command", "invocation", "invocation"]);
 }
 
 #[test]
