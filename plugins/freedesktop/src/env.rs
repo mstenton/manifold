@@ -137,16 +137,25 @@ impl Env {
         out
     }
 
-    /// Find `program` the way a shell would: as given if it has a slash,
-    /// otherwise the first executable file in `$PATH`.
+    /// Find `program` the way a shell would, as an absolute path: a name with
+    /// a slash is used as given (a relative one is taken relative to the
+    /// daemon's directory, the only one known when deciding what to offer),
+    /// otherwise it is the first executable file in `$PATH`.
     pub fn which(&self, program: &str) -> Option<PathBuf> {
+        let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        self.which_in(program, &base)
+    }
+
+    /// Like [`which`](Self::which), with a relative program (or `PATH` entry)
+    /// taken relative to `base`: the directory the program will run in.
+    pub fn which_in(&self, program: &str, base: &Path) -> Option<PathBuf> {
         if program.contains('/') {
-            let p = Path::new(program);
-            return is_executable(p).then(|| p.to_path_buf());
+            let p = base.join(program);
+            return is_executable(&p).then_some(p);
         }
         self.path_dirs()
             .into_iter()
-            .map(|d| d.join(program))
+            .map(|d| base.join(d).join(program))
             .find(|p| is_executable(p))
     }
 }

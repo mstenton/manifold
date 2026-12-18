@@ -18,40 +18,60 @@ pub type TerminalWrap = Arc<dyn Fn(&[String]) -> Vec<String> + Send + Sync>;
 
 pub struct Shell {
     store: Arc<Store>,
-    /// The shell and the flag that makes it run a line: `sh -c`.
-    shell: Vec<String>,
+    /// The shell and the flag that makes it run a line (`sh -c`), with the
+    /// shell resolved *once*, from the daemon's `PATH`, to an absolute path. It
+    /// is run by that path, whatever the client's `PATH` is; the command line
+    /// inside it is looked up by the shell, in the client's environment. `None`
+    /// when it was not found: then `run`, `show` and `terminal` are not offered.
+    shell: Option<Vec<String>>,
+    /// What the user (or the default) called the shell, for `doctor`.
+    shell_name: String,
     terminal: Option<TerminalWrap>,
 }
 
 impl Shell {
     pub fn new(store: Arc<Store>, shell: Vec<String>, terminal: Option<TerminalWrap>) -> Self {
+        let shell_name = shell.join(" ");
+        // The daemon's PATH and directory: the only ones there are at load.
+        let (path, _) = spawn::path_for(&Context::default());
+        let base = std::env::current_dir().unwrap_or_else(|_| "/".into());
+        let resolved = shell.split_first().and_then(|(program, flags)| {
+            let mut argv = vec![
+                spawn::which(program, &path, &base)?
+                    .to_string_lossy()
+                    .into(),
+            ];
+            argv.extend(flags.iter().cloned());
+            Some(argv)
+        });
         Shell {
             store,
-            shell,
+            shell: resolved,
+            shell_name,
             terminal,
         }
     }
 
-    fn shell_argv(&self, line: &str) -> Vec<String> {
-        let mut argv = self.shell.clone();
+    /// The argv that runs `line` under the resolved shell.
+    fn shell_argv(&self, line: &str) -> Result<Vec<String>, String> {
+        let mut argv = self.shell.clone().ok_or_else(|| {
+            format!(
+                "the shell '{}' was not found on the daemon's PATH",
+                self.shell_name
+            )
+        })?;
         argv.push(line.into());
-        argv
-    }
-
-    fn shell_found(&self) -> bool {
-        self.shell
-            .first()
-            .is_some_and(|s| spawn::which(s, &spawn::path_for(&Context::default())).is_some())
+        Ok(argv)
     }
 
     /// Start `line` the way action `via` says, record it, and return the id of
     /// the new invocation. Only `show` captures output.
     fn start(&self, line: &str, via: &str, context: &Context) -> Result<String, String> {
         let argv = match via {
-            ACTION_RUN | ACTION_SHOW => self.shell_argv(line),
+            ACTION_RUN | ACTION_SHOW => self.shell_argv(line)?,
             ACTION_TERMINAL => {
                 let wrap = self.terminal.as_ref().ok_or("no terminal was found")?;
-                wrap(&self.shell_argv(line))
+                wrap(&self.shell_argv(line)?)
             }
             other => return Err(format!("the shell cannot '{other}'")),
         };
@@ -88,9 +108,11 @@ impl Integrator for Shell {
 
     fn can_run(&self, item: &Item, action: &Action) -> bool {
         if cmd::command_line(item).is_some() {
+            // Offered exactly when `start` can dispatch it: the same resolved
+            // shell (and terminal) is what runs.
             return match action.id.as_str() {
-                ACTION_RUN | ACTION_SHOW => true,
-                ACTION_TERMINAL => self.terminal.is_some(),
+                ACTION_RUN | ACTION_SHOW => self.shell.is_some(),
+                ACTION_TERMINAL => self.shell.is_some() && self.terminal.is_some(),
                 _ => false,
             };
         }
@@ -98,7 +120,7 @@ impl Integrator for Shell {
             (Some(_), ACTION_SHOW) => true,
             (Some(state::RUNNING), ACTION_STOP) => true,
             (Some(_), ACTION_STOP) => cmd::holds_output(item),
-            (Some(s), ACTION_RERUN) if s != state::RUNNING => true,
+            (Some(s), ACTION_RERUN) if s != state::RUNNING => self.shell.is_some(),
             _ => false,
         }
     }
@@ -129,15 +151,20 @@ impl Integrator for Shell {
     }
 
     fn diagnose(&self) -> Vec<Check> {
-        let shell = self.shell.join(" ");
-        let mut checks = vec![if self.shell_found() {
-            Check::ok("shell", format!("{shell} (commands run under it)"))
-        } else {
-            Check::missing(
+        let shell = &self.shell_name;
+        let mut checks = vec![match &self.shell {
+            Some(argv) => Check::ok(
                 "shell",
-                format!("'{shell}' not found on PATH"),
-                "commands cannot be run",
-            )
+                format!(
+                    "{shell} (commands run under {}, found on the daemon's PATH)",
+                    argv[0]
+                ),
+            ),
+            None => Check::missing(
+                "shell",
+                format!("'{shell}' not found on the daemon's PATH"),
+                "commands cannot be run (run, show and terminal are not offered)",
+            ),
         }];
         let problems = self.store.problems();
         if !problems.is_empty() {

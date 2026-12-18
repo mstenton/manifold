@@ -30,12 +30,16 @@ impl Drop for Rig {
 }
 
 fn engine(terminal: Option<TerminalWrap>) -> Rig {
+    engine_with(None, terminal)
+}
+
+fn engine_with(shell: Option<Vec<String>>, terminal: Option<TerminalWrap>) -> Rig {
     let store = Arc::new(Store::default());
     let registry = register(
         Registry::new(),
         Settings {
             terminal,
-            shell: None,
+            shell,
             store: Some(Arc::clone(&store)),
         },
     )
@@ -284,4 +288,79 @@ fn doctor_reports_the_shell_the_runs_and_a_missing_terminal() {
             .iter()
             .all(|c| c.name != "commands in a terminal")
     );
+}
+
+#[test]
+fn a_missing_shell_removes_run_show_and_terminal_instead_of_failing_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine_with(
+        Some(vec!["no-such-shell-for-manifold".into(), "-c".into()]),
+        Some(fake_terminal(dir.path().join("note"))),
+    );
+    let mut items = Vec::new();
+    e.query(">echo hi", None, None, &Cancel::new(), &mut |b| {
+        items.extend(b)
+    });
+    assert_eq!(items[0].id, cmd::command_id("echo hi"));
+    assert!(items[0].actions.is_empty(), "{:?}", items[0].actions);
+    // What `item` shows is what `act` accepts: nothing to name.
+    for action in ["run", "show", "terminal"] {
+        let err = e
+            .act(&items[0].id, Some(action), &Context::default())
+            .unwrap_err();
+        assert!(err.contains("has no action"), "{action}: {err}");
+    }
+    let doctor = e.doctor();
+    let shell = doctor.iter().find(|c| c.name == "shell").unwrap();
+    assert!(
+        shell.detail.contains("no-such-shell-for-manifold") && shell.detail.contains("PATH"),
+        "{}",
+        shell.detail
+    );
+}
+
+#[test]
+fn a_found_shell_is_run_by_its_absolute_path_whatever_the_clients_path_is() {
+    // The shell is the daemon's choice, resolved once from the daemon's PATH.
+    // A client whose PATH has no `sh` in it can still run a command.
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("mark");
+    let e = engine(None);
+    let context = Context {
+        env: Some([("PATH".to_string(), "/nonexistent".to_string())].into()),
+        cwd: None,
+    };
+    let line = format!("echo ran > {}", mark.display());
+    let items = ask(&e, &format!(">{line}"), None);
+    assert!(items[0].actions.iter().any(|a| a.id == "run"));
+    e.act(&items[0].id, Some("run"), &context).unwrap();
+    wait_for("the command to run", || read(&mark) == "ran\n");
+}
+
+#[test]
+fn the_command_line_inside_the_shell_is_looked_up_on_the_clients_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let tool = bin.join("manifold-test-tool");
+    std::fs::write(&tool, "#!/bin/sh\necho from-tool\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mark = dir.path().join("mark");
+    let e = engine(None);
+    let context = Context {
+        env: Some(
+            [(
+                "PATH".to_string(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            )]
+            .into(),
+        ),
+        cwd: None,
+    };
+    let line = format!("manifold-test-tool > {}", mark.display());
+    e.act(&cmd::command_id(&line), None, &context).unwrap();
+    wait_for("the client's tool to run", || read(&mark) == "from-tool\n");
 }

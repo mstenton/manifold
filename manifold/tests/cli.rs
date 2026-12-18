@@ -461,8 +461,9 @@ fn init_lua_can_choose_the_shell_and_doctor_says_when_it_is_missing() {
     );
     let failed = with_sh(&w, &["act", "command:echo nope"]);
     assert!(!failed.status.success());
+    // Not offered, so not refused later: there is nothing to act with.
     assert!(
-        text(&failed).contains("command not found"),
+        text(&failed).contains("has no actions available"),
         "{}",
         text(&failed)
     );

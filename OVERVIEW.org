@@ -134,6 +134,24 @@ program is looked up on the client's =PATH=. It does not change what the daemon
 discovers (desktop-entry directories, locale, file roots). It is held for the
 one action and never stored or logged.
 
+*Which =PATH= counts (one rule).*
+- *The shell and the terminal wrapper* are the daemon's choice. The daemon
+  resolves each *once, from its own =PATH=*, when it loads (and on reload), and
+  runs it *by that absolute path*, whatever the client's =PATH= is. The command
+  line inside the shell runs with the *client's environment, =PATH= included*:
+  the shell looks those programs up, not the daemon. What is offered and what
+  runs are the same resolved program: a missing shell removes =run=, =show= and
+  =terminal= (and =rerun=), =doctor= says so, and nothing is offered and then
+  refused.
+- *Apps and files opened by the desktop plugin* are offered on the daemon's
+  =PATH= (a =TryExec= that is missing hides the app) and started on the client's
+  (else the daemon's). When one is not found the error says which: /command not
+  found: foo (looked on the client's PATH)/.
+- *A relative program* (one with a =/= that does not start with it) is resolved
+  against the directory it will run in: the client's directory if it exists,
+  else the daemon's. The daemon can only judge it against its own directory when
+  deciding what to offer, and the error names the directory it used.
+
 * Apps
 The freedesktop provider scans =applications/= under =$XDG_DATA_HOME= then each
 of =$XDG_DATA_DIRS= (defaults =~/.local/share= and =/usr/local/share:/usr/share=),
@@ -496,7 +514,9 @@ manifold.action{                     -- a rule: offered on every matching item
   Later calls change only the keys they name; =~= means the home folder.
 - =shell=: the program and the flag that makes it run a line, as a list or a
   string (="bash -c"=). Non-interactive: aliases and shell functions do not
-  exist in it. If it is not found, =doctor= says commands cannot run.
+  exist in it. It is looked up on the daemon's =PATH= once, when the daemon
+  loads; if it is not found, =run=, =show= and =terminal= are not offered and
+  =doctor= says commands cannot run.
 - =default=: =manifold.default{ domain, type, action }= makes =action= the default
   for every item of that domain and type that offers it, whatever the adapters
   declared (it also settles two adapters that both declared a default). An item
