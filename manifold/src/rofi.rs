@@ -170,6 +170,8 @@ impl Frontend {
             domain: None,
             scope,
             explain: false,
+            // A launcher wants the ranked list; a bare query gets the stable one.
+            order: manifold_core::Order::Ranked,
         })
     }
 
@@ -721,6 +723,23 @@ mod tests {
         assert_eq!(first["input action"], "send");
         assert_eq!(first["event format"], EVENT_FORMAT);
         assert_eq!(query(&outs), (1, String::new(), None));
+    }
+
+    #[test]
+    fn rofi_asks_for_the_ranked_order_every_time() {
+        let mut f = Frontend::new();
+        let first = f.start();
+        let mut typed = f.event(Event::Input("hy".into()));
+        typed.extend(first);
+        let orders: Vec<_> = typed
+            .iter()
+            .filter_map(|o| match o {
+                Out::Send(Request::Query { order, .. }) => Some(*order),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(orders.len(), 2, "the start query and the typed one");
+        assert!(orders.iter().all(|o| *o == manifold_core::Order::Ranked));
     }
 
     #[test]

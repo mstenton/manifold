@@ -134,6 +134,14 @@ run=$(manifold act "command:echo friend-output" show | sed -n 's/^browse: //p')
 [ -n "$run" ] || fail "show did not say where to browse"
 manifold list commands --in "$run" | grep -q "friend-output" || fail "the output page does not show the command's output"
 ok "the > prefix offers a command; running it works, and its output can be shown"
+
+# 4c. Scope and ordering are reachable without the prefix convention.
+[ "$(manifold search --scope commands:prompt echo hi)" = "$(manifold search '>echo hi')" ] || fail "search --scope differs from the prefix"
+manifold prefixes --json | grep -q '"scope":"commands:prompt"' || fail "the prefix table does not name the prompt scope"
+manifold scopes --json | grep -q '"id":"commands:prompt"' || fail "the prompt is not listed as a scope"
+manifold item commands:prompt --json | grep -q '"id":"commands:prompt"' || fail "item by id did not find the prompt"
+manifold search --order ranked --explain echo >/dev/null || fail "a ranked, explained search failed"
+ok "search --scope matches the prefix; prefixes, scopes and item are readable as data"
 if [ "${FRIEND_BARE:-}" = 1 ]; then
     manifold doctor | grep -qE "^missing +commands in a terminal:" || fail "doctor should say terminal runs are unavailable"
     ok "doctor says running in a terminal is unavailable here"
@@ -187,14 +195,15 @@ pid=$(manifold status --json | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')
 [ -n "$pid" ] || fail "could not find the daemon's pid"
 t0=$(date +%s.%N)
 kill -TERM "$pid"
-# (In a container nothing reaps orphans, so an exited daemon can stay a zombie:
-# that counts as exited.) The state is read once: reading the file twice (test it,
-# then grep it) raced with the process being reaped in between, and a file that
-# vanished between the two counted as "still running".
+# Strict: a zombie still counts as running. Containers start with --init (see
+# scripts/friend-test), so pid 1 reaps the orphaned daemon as a real init does.
+# The state is read once: reading the file twice (test it, then grep it) raced
+# with the process being reaped in between, and a file that vanished between
+# the two counted as "still running".
 running() {
     local state
     state=$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null) || return 1
-    [ -n "$state" ] && [ "$state" != Z ]
+    [ -n "$state" ]
 }
 describe_daemon() {
     # Say what it is doing, so a slow shutdown names its cause.

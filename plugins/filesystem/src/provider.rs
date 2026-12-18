@@ -201,6 +201,13 @@ impl Provider for Filesystem {
         }
     }
 
+    fn scopes(&self) -> Vec<Item> {
+        self.roots
+            .iter()
+            .filter_map(|index| self.resolve(&index.root.to_string_lossy()))
+            .collect()
+    }
+
     fn resolve(&self, id: &str) -> Option<Item> {
         let path = Path::new(id);
         if !path.is_absolute() {

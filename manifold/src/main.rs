@@ -10,7 +10,7 @@ mod paths;
 mod rofi;
 mod signals;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
 
 /// One shared meaning for the things on your desktop.
@@ -38,24 +38,57 @@ enum Command {
     Reload,
     /// What was found, what is missing, and what that costs.
     Doctor,
-    /// Everything in one domain, best first (for example `manifold list apps`).
+    /// Everything in one domain (for example `manifold list apps`), in a
+    /// stable order unless `--order ranked`.
     List {
         /// A domain name: apps or files.
         domain: String,
         /// Look inside this item (a folder path) instead of at the top.
         #[arg(long = "in", value_name = "ITEM")]
         scope: Option<String>,
+        /// Only what matches these words.
+        text: Vec<String>,
+        /// `stable` (the default): scope's own layout, then domain, then id;
+        /// reads no usage. `ranked`: best match first, by use and weight.
+        #[arg(long, value_enum, default_value = "stable")]
+        order: OrderArg,
+        /// With `--order ranked`: say why each result is where it is.
+        #[arg(long)]
+        explain: bool,
     },
     /// Search every domain.
     Search {
         /// What to look for; several words are joined.
         #[arg(required = true)]
         query: Vec<String>,
+        /// Look inside this item (a prefix is one way to name it; see
+        /// `manifold scopes`). The words then filter what is inside.
+        #[arg(long, value_name = "ITEM")]
+        scope: Option<String>,
+        /// Only providers of this domain.
+        #[arg(long)]
+        domain: Option<String>,
+        /// `stable` (the default): domain, then id, and no usage is read.
+        /// `ranked`: best match first, by use and weight.
+        #[arg(long, value_enum, default_value = "stable")]
+        order: OrderArg,
         /// Say why each result is where it is: its match class and the parts
-        /// of its score. With `--json`, the parts are in each item's `rank`.
+        /// of its score (needs `--order ranked`). With `--json`, the parts
+        /// are in each item's `rank`.
         #[arg(long)]
         explain: bool,
     },
+    /// One item by id, with its actions.
+    Item {
+        /// An item id from `list` or `search`.
+        id: String,
+    },
+    /// The prefix table: the text, the scope it names, who registered it.
+    Prefixes,
+    /// Places a query can be scoped to, without browsing.
+    Scopes,
+    /// Ask the daemon to exit (the next command starts a new one).
+    Shutdown,
     /// Carry out an action on an item. Without an action, the item's default one.
     Act {
         /// An item id from `list` or `search`, for example firefox.desktop.
@@ -63,6 +96,22 @@ enum Command {
         /// An action id, for example launch.
         action: Option<String>,
     },
+}
+
+/// How a query wants its results ordered (see `manifold_core::Order`).
+#[derive(Clone, Copy, ValueEnum)]
+enum OrderArg {
+    Stable,
+    Ranked,
+}
+
+impl From<OrderArg> for manifold_core::Order {
+    fn from(o: OrderArg) -> Self {
+        match o {
+            OrderArg::Stable => manifold_core::Order::Stable,
+            OrderArg::Ranked => manifold_core::Order::Ranked,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -114,20 +163,60 @@ fn run(cli: Cli) -> Result<(), String> {
                 )),
             }
         }
-        Command::List { domain, scope } => {
-            let result = connect::connect()?
-                .query_with(Some(&domain), scope.as_deref(), "")
-                .map_err(|e| e.to_string())?;
-            output::items(&result, cli.json, false);
-            Ok(())
-        }
-        Command::Search { query, explain } => {
+        Command::List {
+            domain,
+            scope,
+            text,
+            order,
+            explain,
+        } => {
             let mut client = connect::connect()?;
+            client.set_order(order.into());
             client.set_explain(explain);
-            let result = client.query(&query.join(" ")).map_err(|e| e.to_string())?;
+            let result = client
+                .query_with(Some(&domain), scope.as_deref(), &text.join(" "))
+                .map_err(|e| e.to_string())?;
             output::items(&result, cli.json, explain);
             Ok(())
         }
+        Command::Search {
+            query,
+            scope,
+            domain,
+            order,
+            explain,
+        } => {
+            let mut client = connect::connect()?;
+            client.set_order(order.into());
+            client.set_explain(explain);
+            let result = client
+                .query_with(domain.as_deref(), scope.as_deref(), &query.join(" "))
+                .map_err(|e| e.to_string())?;
+            output::items(&result, cli.json, explain);
+            Ok(())
+        }
+        Command::Item { id } => {
+            let item = connect::connect()?.item(&id).map_err(|e| e.to_string())?;
+            output::item(&id, item.as_ref(), cli.json);
+            if item.is_some() {
+                Ok(())
+            } else if cli.json {
+                Err(String::new())
+            } else {
+                Err(format!("no item has the id '{id}'"))
+            }
+        }
+        Command::Prefixes => {
+            let prefixes = connect::connect()?.prefixes().map_err(|e| e.to_string())?;
+            output::prefixes(&prefixes, cli.json);
+            Ok(())
+        }
+        Command::Scopes => {
+            let scopes = connect::connect()?.scopes().map_err(|e| e.to_string())?;
+            output::scopes(&scopes, cli.json);
+            Ok(())
+        }
+        Command::Shutdown => connect::stop_daemon(),
         Command::Act { item, action } => {
             let outcome = connect::connect()?
                 .act_in(

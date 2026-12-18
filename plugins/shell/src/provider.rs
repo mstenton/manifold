@@ -294,6 +294,10 @@ impl Provider for Commands {
         vec![cmd::PROMPT_ID.into()]
     }
 
+    fn scopes(&self) -> Vec<Item> {
+        vec![prompt_item()]
+    }
+
     /// An invocation sits under the prompt, so "back" returns to the list.
     fn parent(&self, id: &str) -> Option<String> {
         let run_id = id.split_once('#').map_or(id, |(run, _)| run);

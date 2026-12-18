@@ -57,6 +57,8 @@ pub(crate) struct Bound {
     pub provider: String,
     pub name: String,
     pub text: String,
+    /// What the provider registered it as (before any rebinding).
+    pub default_text: String,
     pub scope: String,
 }
 
@@ -169,6 +171,12 @@ pub trait Provider: Send + Sync {
     fn prefixes(&self) -> Vec<Prefix> {
         Vec::new()
     }
+    /// Places this provider offers as standing scopes (a query's `scope` can
+    /// name them): the commands prompt, a file root. Not every scope: any
+    /// folder can be one, and they are not listed. Empty by default.
+    fn scopes(&self) -> Vec<Item> {
+        Vec::new()
+    }
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
@@ -255,6 +263,7 @@ impl Registry {
                 provider: p.name().into(),
                 name: prefix.name,
                 text: text.clone().unwrap_or_default(),
+                default_text: prefix.text.clone(),
                 scope: prefix.scope,
             };
             if let Some(text) = &text {

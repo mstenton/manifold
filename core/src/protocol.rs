@@ -10,7 +10,7 @@ use crate::model::{Context, Item};
 use serde::{Deserialize, Serialize};
 
 /// Protocol name and stability marker, exchanged in every hello.
-pub const PROTOCOL: &str = "0-unstable.2";
+pub const PROTOCOL: &str = "0-unstable.3";
 
 /// Sent by both sides first. The daemon fills in `pid`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +44,10 @@ pub enum Request {
         /// Also say how each score was made up (`parts` in each rank).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         explain: bool,
+        /// `stable` (the default when absent) or `ranked`; see
+        /// [`Order`](crate::rank::Order). Ranks are sent only for `ranked`.
+        #[serde(default)]
+        order: crate::rank::Order,
     },
     /// `action` defaults to the item's first action.
     Act {
@@ -68,6 +72,20 @@ pub enum Request {
         id: u64,
     },
     Shutdown {
+        id: u64,
+    },
+    /// Fetch one item by id, with its actions (what `act` would resolve).
+    /// Answered with `item`.
+    Item {
+        id: u64,
+        item: String,
+    },
+    /// The prefix table. Answered with `prefixes`.
+    Prefixes {
+        id: u64,
+    },
+    /// The scopes a client can offer without browsing. Answered with `scopes`.
+    Scopes {
         id: u64,
     },
 }
@@ -120,6 +138,19 @@ pub enum Response {
         id: u64,
         checks: Vec<Check>,
     },
+    /// The answer to `item`: the item, or `null` when no provider knows the id.
+    Item {
+        id: u64,
+        item: Option<Item>,
+    },
+    Prefixes {
+        id: u64,
+        prefixes: Vec<PrefixInfo>,
+    },
+    Scopes {
+        id: u64,
+        scopes: Vec<ScopeInfo>,
+    },
     /// A request the daemon could not understand or accept.
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +159,42 @@ pub enum Response {
         generation: Option<u64>,
         message: String,
     },
+}
+
+/// One prefix as the daemon holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefixInfo {
+    /// Stable name, what `init.lua` refers to to rebind or remove it.
+    pub name: String,
+    /// The text in force; `null` when configuration removed the prefix.
+    pub text: Option<String>,
+    /// What the plugin registered it as.
+    pub default_text: String,
+    /// The id of the item a query with this prefix is scoped to.
+    pub scope: String,
+    /// That item's label, when a provider can resolve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_label: Option<String>,
+    /// The plugin that registered the prefix.
+    pub provider: String,
+    /// `default` or `lua` (rebound or removed by configuration).
+    pub source: String,
+    pub removed: bool,
+}
+
+/// A place a query can be scoped to (`scope` on a query), discoverable
+/// without browsing. Prefixes are one way to name a scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeInfo {
+    pub id: String,
+    pub label: String,
+    pub domain: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The plugin that offers it.
+    pub provider: String,
+    /// The prefix texts in force that name it (possibly none).
+    pub prefixes: Vec<String>,
 }
 
 /// Where one result stands, as sent with a snapshot.
@@ -268,6 +335,7 @@ mod tests {
                 domain: None,
                 scope: None,
                 explain: false,
+                order: crate::rank::Order::Stable,
             }
         );
         let a: Request = serde_json::from_str(r#"{"type":"act","id":3,"item":"x"}"#).unwrap();

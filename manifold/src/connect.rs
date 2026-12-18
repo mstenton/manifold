@@ -115,6 +115,24 @@ enum Probe {
     NotRunning,
 }
 
+/// `manifold shutdown`: ask the daemon to exit and wait for it to go. Never
+/// starts one: with none running there is nothing to do, and that is success.
+pub fn stop_daemon() -> Result<(), String> {
+    let socket = paths::socket_path()?;
+    let mut client = match probe(&socket)? {
+        Probe::NotRunning => return Ok(()),
+        Probe::Matches(client) | Probe::Stale { client, .. } => client,
+    };
+    let _ = client.set_silence(Duration::from_secs(1));
+    let _ = client.shutdown();
+    drop(client);
+    if gone(&socket, LEAVE) {
+        Ok(())
+    } else {
+        Err("the daemon was asked to exit and has not yet".into())
+    }
+}
+
 fn probe(socket: &Path) -> Result<Probe, String> {
     let mut client = match Client::connect(socket) {
         Ok(c) => c,

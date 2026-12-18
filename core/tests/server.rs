@@ -25,7 +25,16 @@ fn start(registry: Registry) -> (tempfile::TempDir, PathBuf) {
     (dir, socket)
 }
 
+/// A client that asks for the ranked order: most of these tests are about
+/// ranking. The wire default is `stable`; see `stable_is_the_default_...`.
 fn client(socket: &std::path::Path) -> Client {
+    let mut c = raw_client(socket);
+    c.set_order(manifold_core::Order::Ranked);
+    c
+}
+
+/// A client with the wire's defaults.
+fn raw_client(socket: &std::path::Path) -> Client {
     let mut c = Client::connect(socket).unwrap();
     c.hello("test", "test").unwrap();
     c
@@ -187,6 +196,7 @@ fn old_generations_are_refused() {
             domain: None,
             scope: None,
             explain: false,
+            order: manifold_core::Order::Stable,
         })
         .unwrap();
     }
@@ -553,4 +563,192 @@ fn a_results_message_carries_the_whole_list_with_ranks_and_the_end_adds_none() {
             }
         }
     }
+}
+
+/// A provider with a prefix and a standing scope, for the discovery requests.
+struct Prompted;
+
+impl Provider for Prompted {
+    fn name(&self) -> &str {
+        "prompted"
+    }
+
+    fn query(&self, _: &Query, _: &Cancel, sink: &mut Sink) {
+        sink.emit(vec![Item::new("p:one", "pd", "thing", "one")]);
+    }
+
+    fn resolve(&self, id: &str) -> Option<Item> {
+        match id {
+            "p:prompt" => Some(Item::new(id, "pd", "prompt", "Prompt")),
+            "p:one" | "p:other" => Some(Item::new(id, "pd", "thing", id)),
+            _ => None,
+        }
+    }
+
+    fn prefixes(&self) -> Vec<manifold_core::Prefix> {
+        vec![manifold_core::Prefix::new("run", ">", "p:prompt")]
+    }
+
+    fn scopes(&self) -> Vec<Item> {
+        vec![
+            Item::new("p:prompt", "pd", "prompt", "Prompt"),
+            Item::new("p:other", "pd", "thing", "Standing"),
+        ]
+    }
+}
+
+#[test]
+fn the_wire_default_is_stable_and_ranks_come_only_with_ranked() {
+    let (_d, socket) = start(Registry::new().provider(Arc::new(Ranked)).unwrap());
+    // A client that says nothing about order gets the stable one: domain,
+    // then id (a, b, c), not the ranked order (xc first), and no ranks.
+    let mut plain = raw_client(&socket);
+    let r = plain.query("x").unwrap();
+    assert_eq!(labels(&r.items), ["ax", "bx", "xc"]);
+    assert!(r.ranks.is_empty(), "a stable query carries no ranks");
+    // The raw wire: a query with no `order` field is stable.
+    let q: Request = serde_json::from_str(r#"{"type":"query","gen":1,"text":"x"}"#).unwrap();
+    assert!(matches!(
+        q,
+        Request::Query {
+            order: manifold_core::Order::Stable,
+            ..
+        }
+    ));
+    // Asked for, the ranked order and its ranks.
+    let mut ranked = client(&socket);
+    let r = ranked.query("x").unwrap();
+    assert_eq!(labels(&r.items), ["xc", "ax", "bx"]);
+    assert_eq!(r.ranks.len(), 3);
+    // `explain` needs ranks: a stable query that asks is refused, by name.
+    plain.set_explain(true);
+    let e = plain.query("x").unwrap_err();
+    assert!(e.to_string().contains("explain needs order=ranked"), "{e}");
+}
+
+#[test]
+fn a_stable_query_reads_no_use_and_records_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("usage.json");
+    let usage = Arc::new(manifold_core::Usage::persistent(file.clone()));
+    for _ in 0..5 {
+        usage.record("c");
+    }
+    let before = (
+        std::fs::read(&file).unwrap(),
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+    );
+    let registry = |u: &Arc<manifold_core::Usage>| {
+        Registry::new()
+            .provider(Arc::new(Ranked))
+            .unwrap()
+            .usage(Arc::clone(u))
+    };
+    let engine = manifold_core::engine::Engine::new(registry(&usage));
+    let fresh =
+        manifold_core::engine::Engine::new(registry(&Arc::new(manifold_core::Usage::in_memory())));
+    let run = |engine: &manifold_core::engine::Engine, by| {
+        let seen = Mutex::new(Vec::new());
+        engine.query_ordered("x", None, None, by, &Cancel::new(), &|s| {
+            seen.lock().unwrap().push(s)
+        });
+        seen.into_inner().unwrap().pop().unwrap()
+    };
+    let (used, unused) = (
+        run(&engine, manifold_core::Order::Stable),
+        run(&fresh, manifold_core::Order::Stable),
+    );
+    // Same order and the same ranks as an engine that has never seen any use.
+    assert_eq!(labels_of(&used), labels_of(&unused));
+    assert_eq!(used.ranks, unused.ranks, "no use points in a stable rank");
+    // The ranked order does read it (that is its point), and the file is untouched by either.
+    let ranked_used = run(&engine, manifold_core::Order::Ranked);
+    let ranked_unused = run(&fresh, manifold_core::Order::Ranked);
+    assert_ne!(ranked_used.ranks, ranked_unused.ranks, "ranked reads use");
+    let after = (
+        std::fs::read(&file).unwrap(),
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+    );
+    assert_eq!(before, after, "queries never write the usage file");
+}
+
+fn labels_of(s: &manifold_core::engine::Snapshot) -> Vec<&str> {
+    s.items.iter().map(|i| i.label.as_str()).collect()
+}
+
+#[test]
+fn an_item_by_id_the_prefix_table_and_the_scopes_are_requests() {
+    let (_d, socket) = start(
+        Registry::new()
+            .provider(Arc::new(Prompted))
+            .unwrap()
+            .adapter(Arc::new(Greets)),
+    );
+    let mut c = raw_client(&socket);
+    assert_eq!(c.item("p:one").unwrap().unwrap().label, "p:one");
+    assert!(c.item("p:nothing").unwrap().is_none());
+
+    let prefixes = c.prefixes().unwrap();
+    assert_eq!(prefixes.len(), 1);
+    let p = &prefixes[0];
+    assert_eq!(
+        (p.name.as_str(), p.text.as_deref(), p.default_text.as_str()),
+        ("run", Some(">"), ">")
+    );
+    assert_eq!(
+        (
+            p.scope.as_str(),
+            p.scope_label.as_deref(),
+            p.provider.as_str()
+        ),
+        ("p:prompt", Some("Prompt"), "prompted")
+    );
+    assert_eq!((p.source.as_str(), p.removed), ("default", false));
+
+    // Standing scopes and the prefix's scope, once each, with what names them.
+    let scopes = c.scopes().unwrap();
+    let ids: Vec<_> = scopes.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["p:prompt", "p:other"]);
+    assert_eq!(scopes[0].prefixes, [">"]);
+    assert!(scopes[1].prefixes.is_empty());
+    assert_eq!(
+        (
+            scopes[0].domain.as_str(),
+            scopes[0].kind.as_str(),
+            scopes[0].provider.as_str()
+        ),
+        ("pd", "prompt", "prompted")
+    );
+}
+
+#[test]
+fn a_rebound_or_removed_prefix_says_so_in_the_table() {
+    let registry = |changes: Vec<(String, Option<String>)>| {
+        Registry::new()
+            .provider(Arc::new(Prompted))
+            .unwrap()
+            .rebind_prefixes(changes)
+            .unwrap()
+    };
+    let rebound =
+        manifold_core::engine::Engine::new(registry(vec![("run".into(), Some("!".into()))]))
+            .prefix_table();
+    assert_eq!(
+        (
+            rebound[0].text.as_deref(),
+            rebound[0].default_text.as_str(),
+            rebound[0].source.as_str()
+        ),
+        (Some("!"), ">", "lua")
+    );
+    let removed =
+        manifold_core::engine::Engine::new(registry(vec![("run".into(), None)])).prefix_table();
+    assert_eq!(
+        (
+            removed[0].text.clone(),
+            removed[0].removed,
+            removed[0].source.as_str()
+        ),
+        (None, true, "lua")
+    );
 }

@@ -41,7 +41,7 @@ for target in "${targets[@]}"; do
                 echo "friend-test: neither podman nor docker is installed" >&2
                 exit 2
             }
-            "$runtime" run --rm -v "$repo":/src:ro "$(image "$target")" \
+            "$runtime" run --rm --init -v "$repo":/src:ro "$(image "$target")" \
                 bash /src/scripts/friend-test-inside container "$target"
             rc=$?
             ;;

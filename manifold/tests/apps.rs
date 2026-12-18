@@ -141,7 +141,7 @@ fn act_launches_detached_and_remembers_what_you_use_across_restarts() {
         &format!("touch {}", marker.display()),
     );
     assert_eq!(
-        ids(&d.json(&["list", "apps", "--json"])),
+        ids(&d.json(&["list", "apps", "--order", "ranked", "--json"])),
         ["alpha.desktop", "beta.desktop"]
     );
 
@@ -157,7 +157,7 @@ fn act_launches_detached_and_remembers_what_you_use_across_restarts() {
     // A new daemon reads the saved counts: Beta now comes first.
     d.stop_daemon();
     assert_eq!(
-        ids(&d.json(&["list", "apps", "--json"])),
+        ids(&d.json(&["list", "apps", "--order", "ranked", "--json"])),
         ["beta.desktop", "alpha.desktop"]
     );
 }

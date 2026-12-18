@@ -261,7 +261,15 @@ fn handle_request(
             domain,
             scope,
             explain,
+            order,
         } => {
+            if explain && order != crate::rank::Order::Ranked {
+                return writer.send(&error(
+                    None,
+                    Some(generation),
+                    "explain needs order=ranked: a stable query has no ranks".into(),
+                ));
+            }
             if generation <= state.latest_gen {
                 return writer.send(&error(
                     None,
@@ -282,6 +290,7 @@ fn handle_request(
                     domain: domain.as_deref(),
                     scope: scope.as_deref(),
                     explain,
+                    order,
                 };
                 run_query(&shared, &writer, generation, &target, &cancel);
             });
@@ -353,6 +362,18 @@ fn handle_request(
             });
             true
         }
+        Request::Item { id, item } => match shared.engine().item(&item) {
+            Ok(item) => writer.send(&Response::Item { id, item }),
+            Err(message) => writer.send(&error(Some(id), None, message)),
+        },
+        Request::Prefixes { id } => writer.send(&Response::Prefixes {
+            id,
+            prefixes: shared.engine().prefix_table(),
+        }),
+        Request::Scopes { id } => writer.send(&Response::Scopes {
+            id,
+            scopes: shared.engine().scope_table(),
+        }),
         Request::Shutdown { id } => {
             writer.send(&Response::ActResult {
                 id,
@@ -374,6 +395,7 @@ struct QueryTarget<'a> {
     domain: Option<&'a str>,
     scope: Option<&'a str>,
     explain: bool,
+    order: crate::rank::Order,
 }
 
 /// The daemon's version, as `doctor` shows it. Clients and the daemon are the
@@ -443,21 +465,28 @@ fn run_query(
                 }
             }
         });
-        let outcome = shared.engine().query_ranked(
+        let ranked = target.order == crate::rank::Order::Ranked;
+        let outcome = shared.engine().query_ordered(
             target.text,
             target.domain,
             target.scope,
+            target.order,
             cancel,
             &|snapshot| {
                 if !cancel.is_cancelled() {
                     writer.send(&Response::Results {
                         generation,
                         items: Some(snapshot.items),
-                        ranks: snapshot
-                            .ranks
-                            .iter()
-                            .map(|r| WireRank::from_rank(r, target.explain))
-                            .collect(),
+                        // Ranks only when ranking was asked for.
+                        ranks: if ranked {
+                            snapshot
+                                .ranks
+                                .iter()
+                                .map(|r| WireRank::from_rank(r, target.explain))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
                         partial: false,
                         done: false,
                         parent: None,

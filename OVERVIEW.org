@@ -6,8 +6,8 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: the code is 0.3.0-dev (slice 03, ranking) pending release; the last
-tagged release is 0.2.1. Manifold finds apps and files and runs shell commands,
+Status: the code is 0.3.1-dev (slice 03, patch 0.3.1: scope and ordering are
+requests) pending release; the last tagged release is 0.3.0. Manifold finds apps and files and runs shell commands,
 and lets you launch, open, browse and run them from the command line or from
 rofi, in one list ranked by how well each result matches what you typed (see
 Ranking). Type =>= and a command line to run it (see Commands). =init.lua= adds
@@ -110,6 +110,18 @@ the CLI and every frontend behave the same, and none parses prefixes.
   build of the engine (a failed reload keeps the old one). =doctor= lists every
   prefix in force.
 - The final =results= message of a scoped query carries =scope: {id, label}=.
+- *A prefix is a convention; a scope is the capability.* Everything a prefix does
+  is reachable without it: =manifold search --scope <id> <words>= (or the wire's
+  =scope= field) is the same query as the prefixed text, with the same items and
+  the same =scope= object (a test compares them). =manifold prefixes= (the
+  =prefixes= request) is the table as data: =name=, =text= (null if removed),
+  =default_text=, =scope=, =scope_label=, =provider=, =source= (=default= or
+  =lua=) and =removed=. =manifold scopes= (the =scopes= request) lists the places
+  a client can scope to without browsing: each provider's standing scopes
+  (=Provider::scopes=: the commands prompt, a file root) and whatever a prefix
+  points at, each with the prefix texts that name it. A folder you reach by
+  browsing is a scope too but is not listed. A =scope= and a =domain= that
+  disagree (the scope is in another domain) is an error that names both.
 The commands provider registers the first one (=>=, see Commands).
 
 ** Context
@@ -298,6 +310,22 @@ the action succeeds, whatever its outcome. An invocation's =show=, =stop= and
 serves is an error that names it. =doctor='s =ranking= line shows the model, the
 half-life, how many items have recorded use and the weights set.
 
+*Ordering is the query's choice.* A query's =order= is =stable= or =ranked=:
+- *=stable=* (the default, on the wire and in the CLI): the same matching (the
+  query still filters), then the provider's =group= (a scoped query only, so a
+  command's output lines stay in the order printed), then domain, then id (byte
+  order). The same daemon state gives the same list. It reads no use and applies
+  no weight, a stable query never records use, and no ranks are sent. This is the
+  order for a script, a Stream Deck button or anything that needs a list it can
+  rely on.
+- *=ranked=*: everything above (class, score, use, weights, groups). rofi asks for
+  it on every query; the CLI says =--order ranked=. =ranks= are sent, and
+  =--explain= (the =explain= field), which needs them, is an error with =stable=.
+A stable query on files is still the provider's best 200 by match, marked
+=partial=: stable means a deterministic order, *not a complete list*. Only
+=act= records use. =manifold item <id>= (the =item= request) fetches one item
+with its actions, or nothing (exit 1; JSON =null=).
+
 *The merged list.* The engine rates every batch, merges it into one list (kept to
 5000, else =partial=), and sends *snapshots*: the whole list with each result's
 =class=, =score= and =group= (and the parts of the score, when the query asked
@@ -355,13 +383,13 @@ executable); the daemon answers with the same plus its pid.
 ** Queries and cancelling
 A =query= carries a generation number (=gen=) that increases per connection,
 the text, optionally a =domain= (limits which providers are asked) or a
-=scope= (an item id to look inside), and =explain= (also send the parts of each
-score). A newer query on a connection sets the
+=scope= (an item id to look inside), =order= (=stable= if absent, or =ranked=) and
+=explain= (also send the parts of each score; needs =ranked=). A newer query on a connection sets the
 older one's cancel flag; providers check it between units of work. The daemon
 sends nothing more for a cancelled generation, and clients drop results with an
 old =gen=. =results= carries =items=, when present *the whole ranked list* that
-replaces the client's previous one (a snapshot, see Ranking), and =ranks=, parallel
-to it. A message without =items= (a heartbeat, or the end of a query whose list
+replaces the client's previous one (a snapshot, see Ranking), and, for a ranked
+query only, =ranks=, parallel to it. A message without =items= (a heartbeat, or the end of a query whose list
 did not change) leaves the list as it is. The last message has =done: true=,
 =partial= (more existed; the search was cut short) and, for a scoped query,
 =parent=.
@@ -384,7 +412,8 @@ did not change) leaves the list as it is. The last message has =done: true=,
 
 ** Other requests
 =act= (default action if none is named; the reply may carry =browse=), =status=,
-=doctor=, =reload=, =shutdown=. Anything before =hello= is refused.
+=doctor=, =reload=, =shutdown=, =item= (one item by id, with its actions, or
+null), =prefixes= and =scopes= (the tables above, as data). Anything before =hello= is refused.
 
 ** Reloading
 The daemon holds one engine (the registered providers, adapters and
@@ -473,6 +502,8 @@ manifold.action{                     -- a rule: offered on every matching item
 =-blocks-wrap 'manifold rofi'=; rofi starts =manifold rofi= and talks to it over
 stdin and stdout (one JSON event per line in, whole pages out). It is an
 ordinary client and has no idea what an app or a file is.
+- It asks for the =ranked= order on every query (the only consumer that does by
+  default).
 - It shows everything first (an empty query, most used first). Typing sends a new
   query, which cancels the previous one; each snapshot of the ranked list
   replaces the page, so the first rows appear at once and the list settles when
@@ -511,13 +542,21 @@ tested without rofi.
 
 * The command line
 All take =--json= (the daemon's objects; unstable).
-- =manifold list <domain> [--in <folder>]=: everything in a domain, best first
-  (=list apps=, =list files=), or what is inside a folder. Plain output is one
-  line per item: label, id, the action ids on offer.
-- =manifold search [--explain] <words...>=: across every domain, one ranked list.
-  =--explain= prints under each result its class and the parts of its score; with
-  =--json= each item has a =rank= (=class=, =score=, =group=, and =parts=). It waits
-  for the file search, so it can take up to 1.5 s while the first walk runs.
+- =manifold list <domain> [--in <item>] [--order stable|ranked] [--explain] [words...]=:
+  everything in a domain (=list apps=, =list files=), or what is inside an item,
+  optionally filtered by words. Plain output is one line per item: label, id,
+  the action ids on offer.
+- =manifold search [--scope <item>] [--domain <name>] [--order stable|ranked]
+  [--explain] <words...>=: across every domain (or one, or inside a scope). The
+  default order is =stable=; =--order ranked= is what rofi shows. =--explain=
+  (ranked only) prints under each result its class and the parts of its score;
+  with =--json= a ranked item has a =rank= (=class=, =score=, =group=, and
+  =parts=); a stable one has none. It waits for the file search, so it can take
+  up to 1.5 s while the first walk runs.
+- =manifold item <id>=: one item and its actions (exit 1 if none).
+- =manifold prefixes= and =manifold scopes=: the tables above (=--json= for a script).
+- =manifold shutdown=: ask the daemon to exit; with none running, it does nothing
+  and succeeds. (A reinstall sends the same request.)
 - =manifold act <item-id> [action]=: carry out an action (the default if none
   is named). Silent on success, except entering a folder prints =browse: <path>=;
   failure prints a message and exits 1.
@@ -570,10 +609,8 @@ and the notes and does nothing else.
 
 * Not built
 Icons (item =icon= values are unused), previews, multi-select, MIME types, a key
-map in Lua, a way to stop the daemon from the CLI, and a log file. A scoped text
-query from the CLI (=search --scope=), a request that lists the prefixes, and
-ranking as something a query asks for (rather than always on) are planned for
-0.3.1. Command guessing (a typed word becoming a command) is not built. Lua cannot answer queries per keystroke (a
+map in Lua, and a log file. Scoped acts without recording use (=act --no-use=) are an open
+question. Command guessing (a typed word becoming a command) is not built. Lua cannot answer queries per keystroke (a
 calculator provider needs its own plan). Reload does not reuse a finished file
 walk, and nothing watches =init.lua=, an application directory created after
 start-up, or the filesystem between 60-second walks.

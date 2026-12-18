@@ -541,6 +541,36 @@ pub fn order(a: &Ranked, b: &Ranked, scoped: bool) -> Ordering {
         .then_with(|| a.item.id.cmp(&b.item.id))
 }
 
+/// How a query wants its results ordered.
+///
+/// `Stable` (the default, on the wire too) is for consumers that need an order
+/// they can rely on: the *same matching* as `Ranked` (a query still filters),
+/// then, in a scoped query, the provider's own `group` (its layout: a command's
+/// output lines in the order printed), then domain, then id (byte order). It
+/// reads no use and applies no weight, so it does not change with how much you
+/// use things. `Ranked` is the launcher's order: class, then score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Order {
+    #[default]
+    Stable,
+    Ranked,
+}
+
+/// The stable order: group (scoped only), domain, id.
+pub fn order_stable(a: &Ranked, b: &Ranked, scoped: bool) -> Ordering {
+    let key = |r: &Ranked| (if scoped { r.rank.group } else { 0 }, r.item.domain.clone());
+    key(a).cmp(&key(b)).then_with(|| a.item.id.cmp(&b.item.id))
+}
+
+/// Compare two results in the order a query asked for.
+pub fn compare(order_by: Order, a: &Ranked, b: &Ranked, scoped: bool) -> Ordering {
+    match order_by {
+        Order::Ranked => order(a, b, scoped),
+        Order::Stable => order_stable(a, b, scoped),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,6 +794,47 @@ mod tests {
             ["early-but-worse", "late-but-best"]
         );
         assert_eq!(sorted(list, false), ["late-but-best", "early-but-worse"]);
+    }
+
+    #[test]
+    fn stable_order_is_group_then_domain_then_id_and_ignores_use_and_class() {
+        let mk = |domain: &str, id: &str, group: u32, rating: Rating, used: i32| {
+            let cand = Candidate::new(Item::new(id, domain, "t", id)).group(group);
+            let rank = Rank::new(group, rating, 0, used, 0);
+            Ranked::new(cand, rank)
+        };
+        let best = Rating {
+            class: Class(1),
+            quality: 99,
+        };
+        let worst = Rating {
+            class: Class(9),
+            quality: 1,
+        };
+        let mut list = [
+            mk("files", "b", 0, best, MAX_USE),
+            mk("apps", "z", 0, worst, 0),
+            mk("apps", "a", 0, worst, 0),
+            mk("apps", "line-10", 1, worst, 0),
+            mk("apps", "line-2", 0, worst, 0),
+        ];
+        list.sort_by(|a, b| compare(Order::Stable, a, b, false));
+        let ids: Vec<_> = list.iter().map(|r| r.item.id.as_str()).collect();
+        assert_eq!(ids, ["a", "line-10", "line-2", "z", "b"], "domain, then id");
+        list.sort_by(|a, b| compare(Order::Stable, a, b, true));
+        let ids: Vec<_> = list.iter().map(|r| r.item.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["a", "line-2", "z", "b", "line-10"],
+            "group first when scoped"
+        );
+        assert_eq!(
+            "stable",
+            serde_json::to_string(&Order::Stable)
+                .unwrap()
+                .trim_matches('"')
+        );
+        assert_eq!(Order::default(), Order::Stable);
     }
 
     #[test]

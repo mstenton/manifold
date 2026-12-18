@@ -636,3 +636,189 @@ long shutdown took and dumps the daemon's threads at 1 s if it is ever slow.
 
 ** Proposed changes to FOUNDATION.org
 None.
+
+* 0.3.1: capabilities, not conventions (built; plan approved by Marcus)
+The rule for this patch: the framework models *capabilities* (scope, ordering,
+lookup), and a prefix or a ranked list are conventions built on them. Every
+consumer (CLI, a script, a Stream Deck, rofi) must reach the capability directly.
+Nothing here changes FOUNDATION.org.
+
+*State to settle first:* =Cargo.toml= says =0.3.0= and HEAD is =Release 0.3.0=
+(bc59c0a); main is not on =0.3.1-dev= yet. Say if I should commit that bump as
+the first step (I would, as in 0.3.0).
+
+** What I found (reading, before planning)
+- *Query on the wire* carries =text=, =domain=, =scope=, =explain=. The CLI reaches
+  =text= (=search=), =domain= and =scope= only with *empty text* (=list <domain> --in=),
+  =explain= (=search= only). So scope+text, domain+text and =list --explain= are
+  wire-only.
+- =list <domain> --in ITEM= works with any item id (I used a run id before), but
+  when both are given the engine takes the domain from the scope item and ignores
+  the domain you named, silently.
+- *Other CLI gaps:* the wire has =shutdown= (a reinstall uses it) and the CLI has
+  no command for it ("a way to stop the daemon from the CLI" is in OVERVIEW's
+  "Not built"); the wire cannot fetch one item (see 3), so neither can the CLI
+  (=act= takes an id but returns no item).
+- *Prefix table:* =Bound= keeps provider, name, text in force, scope id. It does
+  not keep the default text, so "rebound by Lua" is not known after the fact. The
+  scope's label is only found by resolving the scope item.
+- *Scopes are not listable.* A scope is any item id its provider can look inside:
+  every folder, every run, the prompt. There is no list of "places to start".
+- *Fetch by id:* =Engine::resolve= exists and =act= uses it; no request exposes it.
+- *Usage:* a query never records use (only =act= does). A query reads it (=use=
+  points), and the =weight= and =group= parts are also ranking.
+- *Containers:* =podman run --init= works here (pid 1 is podman-init).
+
+** 1. Scope and text together from the CLI
+- =manifold search [--scope ID] [--domain NAME] [--order stable|ranked] [--explain] words...=
+  and =manifold list DOMAIN [--in ITEM] [--order ..] [--explain] [words...]=. The
+  words are sent exactly as given.
+- =--scope= and =--domain= together is an error in the CLI (today the domain
+  would be ignored silently); the engine keeps its rule, and I note it in
+  OVERVIEW.
+- *Test:* in a private daemon, =search '>echo hi'=, =search '> echo hi'= and =search
+  --scope commands:prompt 'echo hi'= give the same items, ranks and =scope=
+  object (compared as JSON, with =--order ranked --explain=, since a stable query has no ranks; plus a stable comparison of the items); and the same for a
+  folder scope against =list files --in <folder> <text>=.
+- =manifold shutdown= (asks the daemon to exit, the same request a reinstall
+  sends; prints nothing, exit 0 if there was none running). Small, so I include it.
+- Not fixed, noted: =act= has no =--no-use= (see Questions).
+
+** 2. Prefixes and scopes as data
+- *Request =prefixes=* -> =prefixes: [{name, text, default_text, scope, scope_label,
+  provider, source}]=; =source= is =default= or =lua= (rebound), and a prefix
+  config removed is listed with =text: null, source: "lua", removed: true=.
+  =Bound= gains the default text. CLI: =manifold prefixes [--json]= (a table for a
+  person, JSON for a script).
+- *Request =scopes=* -> =scopes: [{id, label, domain, type, provider, prefixes:
+  [text...]}]=. A scope item is listed when a provider names it a *standing
+  scope* (new, additive =Provider::scopes() -> Vec<Item>=, empty by default: the
+  commands prompt; each file root) or when a prefix points at it (so every
+  prefix's scope is always there). =prefixes= is the texts that name it. A folder
+  you reach by browsing is also a scope but is not listed; the doc says so. CLI:
+  =manifold scopes [--json]=.
+- Prefixes stay one way to name a scope; nothing about them is removed.
+
+** 3. Ordering is chosen by the query
+- *Query field =order=: =ranked= or =stable=.*
+  - =ranked=: today (class, score with use and weights, groups when scoped).
+  - =stable=: the same *matching* (the same set of results for the text: a query
+    still filters), ordered by =group= (only in a scoped query: the provider's own
+    layout, e.g. a command's output lines stay in output order), then =domain=,
+    then =id= (byte order). No use, no weights, no class, no score; usage is not
+    read. Deterministic: the same daemon state gives the same list.
+- *Default on the wire: =stable=* (my proposal). A client that says nothing gets
+  the reproducible answer and never depends on, or is surprised by, how much you
+  use things; ranking is opt-in. Cost: a client written against 0.3.0 sees a
+  different order, but the protocol string changes (below), so no 0.3.0 client
+  talks to a 0.3.1 daemon unreplaced. *rofi is the only consumer that asks for =ranked= by
+  default.* The CLI follows the wire default (Marcus): =search= and =list= are
+  =stable=, and =--order ranked= is the opt-in. The Rust =Client= follows the wire
+  default; callers that want ranking say =set_order(Ranked)=.
+- *=ranks= on the wire, =rank= in =--json=, =--explain=:* only when =order= is
+  =ranked=. =--explain= with =--order stable= is an error.
+- *The file provider's pre-selection* (it keeps its best 200 by match before the
+  core sees them) depends on match quality, not on use, so a stable result set is
+  still deterministic. It is =partial= as today. I note it in OVERVIEW.
+- *A stable query must not read or record use.* A test: a daemon whose
+  =usage.json= gives one item heavy use returns the same order for =stable= as
+  for an empty usage file, differs for =ranked=; and the file's bytes and mtime are
+  unchanged after stable queries. (Queries never record; =act= does. See Questions.)
+- *Fetch one item by id:* *request =item {id}* -> =item {id, item | null}*, the item
+  decorated with its actions (what =act= resolves). An id two providers claim is
+  an error naming both, as today. Small (the engine already resolves), so I build
+  it: CLI =manifold item <id> [--json]=; exit 1 and a message when nothing has
+  that id.
+
+** Protocol change (=PROTOCOL= becomes =0-unstable.3=)
+- =query= gains =order= (=ranked= | =stable=; missing means =stable=).
+- =ranks= are sent only when =order= is =ranked= (and =explain= needs it).
+- New requests =prefixes=, =scopes=, =item= and their responses.
+- =Provider::scopes()= (additive, default empty); =Registry= keeps each prefix's
+  default text.
+An old client or daemon sees a different protocol string and is replaced like any
+stale one.
+
+** 4. The strict SIGTERM check in the friend test
+- Run the containers with =--init= (pid 1 then reaps orphans, which is why an
+  exited daemon could stay a zombie in 0.2.0). Remove the zombie allowance from
+  =running()=: a zombie counts as still running again.
+- Run =scripts/friend-test arch debian= ten times. If every run passes strict, keep
+  it and report the count. If any fail, put the allowance back, say what the
+  failing run's diagnostics showed, and report that it is still needed.
+
+** Order of work (each ends with checks, friend-test local, a commit)
+1. Dev bump (if yes), =order= on the wire and in the engine (stable order, no use
+   read, ranks only when ranked), Client and CLI flags, the stable-usage test, the
+   scope+text comparison test.
+2. =item=, =prefixes=, =scopes= requests, =Provider::scopes=, the CLI commands,
+   =shutdown=, tests.
+3. Friend-test strictness; OVERVIEW (scope, ordering, the new requests, the CLI);
+   CHANGELOG 0.3.1 draft naming the protocol change; containers at the end.
+I bump the version and tag nothing; you do.
+
+** Decisions (Marcus) and an open question
+1. Wire default =stable=: yes.
+2. =stable= includes the provider's =group= when scoped: yes.
+3. =act --no-use=: *not built; open question.* A script that runs actions
+   repeatedly counts each as a use. A stable query never records use; only =act=
+   does. Revisit if a consumer needs to act without ranking effects.
+4. *Changed:* the CLI follows the wire default, =stable=, for =search= and =list=;
+   =--order ranked= is the opt-in. rofi is the only consumer that asks for =ranked=
+   by default.
+5. Dev bump to =0.3.1-dev=: yes, committed first (82ecb9f).
+
+** Proposed changes to FOUNDATION.org
+None.
+
+** What was built (0.3.1)
+Everything in the plan, in one commit (the three steps were small enough to
+check together; fmt, clippy, rustdoc, tests x3 and =friend-test local= ran before
+it).
+- *Ordering:* =Order= (=Stable= default, =Ranked=) in =rank.rs=; a query's =order=
+  on the wire; =Engine::query_ordered= (=query_ranked= is the ranked wrapper).
+  A stable query skips the use and weight lookups in =Engine::rank=, so the
+  numbers cannot depend on use. The server sends =ranks= only for ranked, and
+  refuses =explain= with stable. =Client::set_order=; rofi sends =ranked= (test).
+- *Scope with text:* =search --scope --domain --order --explain=, =list <domain>
+  --in <item> [words]=. Test =search_with_a_scope_gives_exactly_what_the_prefix_gives=
+  compares =search '>echo hi'=, =search '> echo hi'= and =search --scope
+  commands:prompt 'echo hi'= (stable, and ranked with =--explain=), and a folder
+  against =list files --in <folder> <words>=.
+- *Discovery:* requests =item=, =prefixes=, =scopes=; =Provider::scopes()=
+  (shell: the prompt; filesystem: each root); =Bound= keeps the default text so
+  =source= is =default= or =lua=. CLI: =item=, =prefixes=, =scopes=, =shutdown=.
+- *Friend test:* =search --scope= matches the prefix, and the three tables read
+  as data; containers run =--init=; the zombie allowance is gone.
+- *Docs:* OVERVIEW.org (scope and ordering, requests, CLI), CHANGELOG.org 0.3.1
+  draft naming the protocol change. Version stays 0.3.1-dev; you bump and tag.
+
+** Findings: gaps between the wire and the CLI
+Fixed (small): scope+text (=search --scope=), domain+text (=search --domain=),
+words on =list=, =list --explain=, no =shutdown= command, no way to fetch an item,
+the prefix table, scopes. A =scope= plus a mismatching =domain= was silently
+ignored; it is now an error naming both (engine).
+Noted, not fixed:
+- =act= cannot take a =context= from the CLI beyond its own environment and
+  directory (fine for scripts; not a gap for now).
+- The wire has no request to list *all* items of a domain except a query with empty
+  text (=list=); that is the capability, so no new request.
+- A scope reached by browsing (any folder, any run) is not listed in =scopes=; only
+  standing scopes and prefix targets are. A client that wants a folder names its
+  path.
+
+** Result of the strict SIGTERM check
+Containers now run with =--init= (podman's init is pid 1 and reaps the orphaned
+daemon), and =running()= treats a zombie as still running. =scripts/friend-test
+arch debian= ten times in a row: *20 of 20 passed* strict (SIGTERM 0.00-0.03 s).
+So the loosening from 0.2.0 is no longer needed, and I removed it. It was needed
+only because nothing in the container reaped orphans; the flake that looked like a
+slow shutdown was the script's own race (see M5).
+Containers on the final tree (with the new friend-test checks): arch passed, debian passed.
+
+** Open question
+- =act --no-use= (Marcus, Q3): not built. A stable query never records use; only
+  =act= does. A script that runs actions repeatedly counts each as a use.
+
+** For consolidation / not touched
+The consolidation list above is unchanged.

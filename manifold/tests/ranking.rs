@@ -126,7 +126,7 @@ impl World {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let out = Command::new(env!("CARGO_BIN_EXE_manifold"))
-                .args(["search", query, "--json"])
+                .args(["search", query, "--json", "--order", "ranked"])
                 .env("XDG_RUNTIME_DIR", self.p("run"))
                 .env("XDG_CONFIG_HOME", self.p("config"))
                 .env("XDG_DATA_HOME", self.p("nothing-here"))
@@ -350,7 +350,7 @@ fn an_output_page_keeps_the_order_of_the_output_while_the_query_filters_it() {
 fn explain_says_the_class_and_the_parts_of_every_score() {
     let w = World::new();
     // The plain form: a line of why under each result.
-    let plain = w.command(&["search", "hypr", "--explain"]);
+    let plain = w.command(&["search", "hypr", "--order", "ranked", "--explain"]);
     let text = String::from_utf8_lossy(&plain.stdout).to_string();
     assert!(
         text.contains("class 1: the name is the query; score ")
@@ -361,7 +361,7 @@ fn explain_says_the_class_and_the_parts_of_every_score() {
     );
     // JSON: a `rank` on each item, in the order the daemon ranked them; the
     // parts only when asked.
-    let json = w.command(&["search", "hypr", "--json", "--explain"]);
+    let json = w.command(&["search", "hypr", "--order", "ranked", "--json", "--explain"]);
     let v: Value = serde_json::from_slice(&json.stdout).unwrap();
     let items = v["items"].as_array().unwrap();
     assert!(v.get("ranks").is_none());
@@ -371,7 +371,7 @@ fn explain_says_the_class_and_the_parts_of_every_score() {
         .collect();
     assert!(classes.windows(2).all(|c| c[0] <= c[1]), "{classes:?}");
     assert!(items[0]["rank"]["parts"].as_array().unwrap().len() >= 3);
-    let quiet = w.command(&["search", "hypr", "--json"]);
+    let quiet = w.command(&["search", "hypr", "--order", "ranked", "--json"]);
     let q: Value = serde_json::from_slice(&quiet.stdout).unwrap();
     assert!(q["items"][0]["rank"]["score"].is_i64());
     assert!(q["items"][0]["rank"].get("parts").is_none());

@@ -2,7 +2,11 @@
 //! this; nothing here is special to one of them.
 
 use crate::model::{Context, Item};
-use crate::protocol::{Check, Hello, PROTOCOL, Request, Response, ScopeRef, StatusInfo, WireRank};
+use crate::protocol::{
+    Check, Hello, PROTOCOL, PrefixInfo, Request, Response, ScopeInfo, ScopeRef, StatusInfo,
+    WireRank,
+};
+use crate::rank::Order;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -23,6 +27,7 @@ pub struct Client {
     next_id: u64,
     next_gen: u64,
     explain: bool,
+    order: Order,
 }
 
 /// The finished answer to one query.
@@ -60,6 +65,7 @@ impl Client {
             next_id: 1,
             next_gen: 1,
             explain: false,
+            order: Order::default(),
         })
     }
 
@@ -107,6 +113,9 @@ impl Client {
             let response = self.recv()?;
             match &response {
                 Response::Status { id: got, .. }
+                | Response::Item { id: got, .. }
+                | Response::Prefixes { id: got, .. }
+                | Response::Scopes { id: got, .. }
                 | Response::Doctor { id: got, .. }
                 | Response::ActResult { id: got, .. }
                     if *got == id =>
@@ -135,6 +144,39 @@ impl Client {
         self.send(&Request::Status { id })?;
         match self.reply(id)? {
             Response::Status { info, .. } => Ok(info),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// One item by id, with its actions; `None` when no provider knows it.
+    pub fn item(&mut self, item: &str) -> io::Result<Option<Item>> {
+        let id = self.id();
+        self.send(&Request::Item {
+            id,
+            item: item.into(),
+        })?;
+        match self.reply(id)? {
+            Response::Item { item, .. } => Ok(item),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// The prefix table.
+    pub fn prefixes(&mut self) -> io::Result<Vec<PrefixInfo>> {
+        let id = self.id();
+        self.send(&Request::Prefixes { id })?;
+        match self.reply(id)? {
+            Response::Prefixes { prefixes, .. } => Ok(prefixes),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// The scopes a client can offer without browsing.
+    pub fn scopes(&mut self) -> io::Result<Vec<ScopeInfo>> {
+        let id = self.id();
+        self.send(&Request::Scopes { id })?;
+        match self.reply(id)? {
+            Response::Scopes { scopes, .. } => Ok(scopes),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
     }
@@ -238,6 +280,12 @@ impl Client {
         self.explain = on;
     }
 
+    /// Choose the order of the queries that follow: `Stable` (the default, as
+    /// on the wire) or `Ranked`. Ranks come back only for `Ranked`.
+    pub fn set_order(&mut self, order: Order) {
+        self.order = order;
+    }
+
     /// The general form: optionally limited to a domain and/or looking inside
     /// the item `scope`.
     pub fn start_query_with(
@@ -254,6 +302,7 @@ impl Client {
             domain: domain.map(Into::into),
             scope: scope.map(Into::into),
             explain: self.explain,
+            order: self.order,
         })?;
         Ok(generation)
     }
@@ -291,7 +340,9 @@ impl Client {
                 } if g == generation => {
                     // A snapshot replaces the list; no `items` leaves it as it was.
                     if let Some(list) = snapshot {
-                        if snapshot_ranks.len() != list.len() {
+                        // Ranks are present for a ranked query and absent for a
+                        // stable one; when present they run in step with the items.
+                        if !snapshot_ranks.is_empty() && snapshot_ranks.len() != list.len() {
                             return Err(io::Error::other(
                                 "the daemon sent a list and ranks of different lengths",
                             ));

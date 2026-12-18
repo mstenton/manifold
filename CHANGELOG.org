@@ -5,6 +5,43 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.3.1
+Scope and ordering are capabilities a script can ask for directly, not
+conventions only a launcher uses.
+
+** Changed
+- *The protocol changed* (=0-unstable.3=; an old client or daemon is replaced like
+  any stale one). A =query= has an =order=: =stable= or =ranked=. *If it says
+  nothing it is =stable=.* Ranks (=ranks= on the wire, =rank= in =--json=) are sent
+  only for =ranked=. New requests: =item=, =prefixes= and =scopes=.
+- *The command line follows the wire: =search= and =list= are now =stable= by
+  default.* That is a different order from 0.3.0 (domain then id, not best match
+  first; no usage is read). =--order ranked= gives the 0.3.0 order. rofi asks for
+  =ranked= and looks the same as before.
+- =--explain= needs =--order ranked=: with a stable order it is an error.
+- A =scope= together with a =domain= that does not hold it is an error that names
+  both (it used to ignore the domain).
+- The friend test's SIGTERM check is strict again: containers run with =--init=
+  and a daemon that is still a zombie counts as running.
+
+** Added
+- =manifold search --scope <item> <words>=: a scoped text query, identical to the
+  prefixed one (=search '>echo hi'=). =search --domain=. =list <domain> [--in
+  <item>] [words]=: the words filter what is listed.
+- =manifold prefixes= and =manifold scopes=, with =--json=: the prefix table
+  (text, default text, scope, provider, whether =init.lua= rebound or removed it)
+  and the places a query can be scoped to, without browsing (=Provider::scopes=).
+- =manifold item <id>=: one item by id, with its actions.
+- =manifold shutdown=: ask the daemon to exit.
+- A stable query reads no usage and records none (a test checks the numbers and
+  the usage file's bytes and modification time).
+
+** Known limits
+- Stable on files is still the provider's best 200 by match and marked partial: a
+  deterministic order, not a complete list.
+- =act= always counts as use. Whether a script should be able to act without
+  that (=act --no-use=) is an open question.
+
 * 0.3.0
 Ranking: one list, ordered by how well a result matches what you typed.
 

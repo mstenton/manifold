@@ -25,5 +25,5 @@ pub use plugin::{
     Adapter, Cancel, DefaultOverride, Integrator, Outcome, Prefix, Provider, Query, Registry, Sink,
     id_clash,
 };
-pub use rank::{Candidate, Class, Rank, Ranked, Rating, Scorer};
+pub use rank::{Candidate, Class, Order, Rank, Ranked, Rating, Scorer};
 pub use usage::Usage;

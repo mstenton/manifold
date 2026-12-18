@@ -7,7 +7,7 @@ use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
 use crate::protocol::{Check, Component, ScopeRef};
 use std::time::{Duration, Instant};
 
-use crate::rank::{Candidate, Rank, Ranked, Rating, Scorer, order, use_points_f};
+use crate::rank::{Candidate, Order, Rank, Ranked, Rating, Scorer, compare, use_points_f};
 
 pub struct Engine {
     registry: Registry,
@@ -72,12 +72,18 @@ impl<'a> Merged<'a> {
     }
 
     /// Add a batch (already ordered); decorate what stays in the list.
-    fn merge(&mut self, batch: Vec<Ranked>, scoped: bool, mut decorate: impl FnMut(&mut Item)) {
+    fn merge(
+        &mut self,
+        batch: Vec<Ranked>,
+        scoped: bool,
+        by: Order,
+        mut decorate: impl FnMut(&mut Item),
+    ) {
         if batch.is_empty() {
             return;
         }
         self.ranked.extend(batch);
-        self.ranked.sort_by(|a, b| order(a, b, scoped));
+        self.ranked.sort_by(|a, b| compare(by, a, b, scoped));
         if self.ranked.len() > MAX_RESULTS {
             self.ranked.truncate(MAX_RESULTS);
             self.cut = true;
@@ -247,7 +253,13 @@ impl Engine {
     /// Rate and order one batch of candidates: those that do not match the
     /// query are dropped, the rest are sorted by [`rank::order`](crate::rank::order).
     /// `scoped`: the query is inside a scope, so explicit groups count.
-    pub fn rank(&self, scorer: &mut Scorer, offered: Vec<Candidate>, scoped: bool) -> Vec<Ranked> {
+    pub fn rank(
+        &self,
+        scorer: &mut Scorer,
+        offered: Vec<Candidate>,
+        scoped: bool,
+        by: Order,
+    ) -> Vec<Ranked> {
         let mut ranked: Vec<Ranked> = offered
             .into_iter()
             .filter_map(|c| {
@@ -256,18 +268,24 @@ impl Engine {
                 } else {
                     scorer.rate_candidate(&c)?
                 };
-                let used = use_points_f(self.registry.usage.frecency(&c.item.id));
-                let weight = self
-                    .registry
-                    .weights
-                    .get(&c.item.domain)
-                    .copied()
-                    .unwrap_or(0);
+                // A stable query reads no use and applies no weight: its order
+                // must not depend on how much anything is used.
+                let (used, weight) = match by {
+                    Order::Ranked => (
+                        use_points_f(self.registry.usage.frecency(&c.item.id)),
+                        self.registry
+                            .weights
+                            .get(&c.item.domain)
+                            .copied()
+                            .unwrap_or(0),
+                    ),
+                    Order::Stable => (0, 0),
+                };
                 let rank = Rank::new(c.group, rating, c.depth, used, weight);
                 Some(Ranked::new(c, rank))
             })
             .collect();
-        ranked.sort_by(|a, b| order(a, b, scoped));
+        ranked.sort_by(|a, b| compare(by, a, b, scoped));
         ranked
     }
 
@@ -286,6 +304,21 @@ impl Engine {
         text: &str,
         domain: Option<&str>,
         scope: Option<&str>,
+        cancel: &Cancel,
+        emit: &(dyn Fn(Snapshot) + Sync),
+    ) -> QueryOutcome {
+        self.query_ordered(text, domain, scope, Order::Ranked, cancel, emit)
+    }
+
+    /// [`query_ranked`](Self::query_ranked) with the order the query asked for:
+    /// `Ranked` (class, score, use, weights) or `Stable` (group when scoped,
+    /// then domain, then id; reads no use). The results matched are the same.
+    pub fn query_ordered(
+        &self,
+        text: &str,
+        domain: Option<&str>,
+        scope: Option<&str>,
+        by: Order,
         cancel: &Cancel,
         emit: &(dyn Fn(Snapshot) + Sync),
     ) -> QueryOutcome {
@@ -326,6 +359,17 @@ impl Engine {
                     };
                 }
             };
+            if let Some(asked) = &domain
+                && *asked != item.domain
+            {
+                return QueryOutcome {
+                    error: Some(format!(
+                        "scope '{scope}' is in the {} domain, not '{asked}'",
+                        item.domain
+                    )),
+                    ..Default::default()
+                };
+            }
             scope_ref = Some(ScopeRef {
                 id: item.id.clone(),
                 label: item.label.clone(),
@@ -361,9 +405,9 @@ impl Engine {
                     continue;
                 }
                 let mut take = |offered: Vec<Candidate>| {
-                    let ranked = self.rank(&mut scorer, offered, scoped);
+                    let ranked = self.rank(&mut scorer, offered, scoped, by);
                     let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
-                    list.merge(ranked, scoped, |item| self.decorate_or_note(item));
+                    list.merge(ranked, scoped, by, |item| self.decorate_or_note(item));
                     list.send_if_due();
                 };
                 let mut sink = Sink::new(&mut take);
@@ -420,6 +464,91 @@ impl Engine {
             &bound.scope,
             &bound.text,
         ))
+    }
+
+    /// One item by id, with its actions, as `act` would resolve it. `Ok(None)`
+    /// when no provider knows the id; an error when two do.
+    pub fn item(&self, id: &str) -> Result<Option<Item>, String> {
+        let Some(mut item) = self.resolve(id)? else {
+            return Ok(None);
+        };
+        self.decorate_noted(&mut item)?;
+        Ok(Some(item))
+    }
+
+    /// The prefix table: what is in force, what it was registered as, who
+    /// registered it, and whether configuration changed it.
+    pub fn prefix_table(&self) -> Vec<crate::protocol::PrefixInfo> {
+        self.registry
+            .prefixes
+            .iter()
+            .map(|b| {
+                let removed = b.text.is_empty();
+                crate::protocol::PrefixInfo {
+                    name: b.name.clone(),
+                    text: (!removed).then(|| b.text.clone()),
+                    default_text: b.default_text.clone(),
+                    scope: b.scope.clone(),
+                    scope_label: self
+                        .registry
+                        .providers
+                        .iter()
+                        .find_map(|p| p.resolve(&b.scope))
+                        .map(|i| i.label),
+                    provider: b.provider.clone(),
+                    source: if b.text == b.default_text {
+                        "default"
+                    } else {
+                        "lua"
+                    }
+                    .into(),
+                    removed,
+                }
+            })
+            .collect()
+    }
+
+    /// The scopes a client can offer: every provider's standing scopes, and
+    /// every item a prefix points at, each with the prefix texts that name it.
+    pub fn scope_table(&self) -> Vec<crate::protocol::ScopeInfo> {
+        let mut out: Vec<crate::protocol::ScopeInfo> = Vec::new();
+        let mut add = |provider: &str, item: Item| {
+            if !out.iter().any(|s| s.id == item.id) {
+                out.push(crate::protocol::ScopeInfo {
+                    id: item.id,
+                    label: item.label,
+                    domain: item.domain,
+                    kind: item.kind,
+                    provider: provider.into(),
+                    prefixes: Vec::new(),
+                });
+            }
+        };
+        for p in &self.registry.providers {
+            for item in p.scopes() {
+                add(p.name(), item);
+            }
+        }
+        for b in &self.registry.prefixes {
+            if let Some((p, item)) = self
+                .registry
+                .providers
+                .iter()
+                .find_map(|p| p.resolve(&b.scope).map(|i| (p, i)))
+            {
+                add(p.name(), item);
+            }
+        }
+        for s in &mut out {
+            s.prefixes = self
+                .registry
+                .prefixes
+                .iter()
+                .filter(|b| b.scope == s.id && !b.text.is_empty())
+                .map(|b| b.text.clone())
+                .collect();
+        }
+        out
     }
 
     /// The prefixes in force, as (name, text, provider), for `doctor`.

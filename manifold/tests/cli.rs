@@ -523,3 +523,164 @@ fn a_usage_file_written_by_0_2_0_loses_its_private_commands_when_the_daemon_star
         "{text}"
     );
 }
+
+fn json_of(out: &Output) -> serde_json::Value {
+    assert!(out.status.success(), "{}", text(out));
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(out)))
+}
+
+#[test]
+fn search_with_a_scope_gives_exactly_what_the_prefix_gives() {
+    let w = World::new();
+    // The prefixed forms (with and without the separating space) and the
+    // explicit scope are the same query, stable or ranked, explained or not.
+    for flags in [&[][..], &["--order", "ranked", "--explain"][..]] {
+        let run = |args: &[&str]| {
+            let mut all = vec!["--json", "search"];
+            all.extend(flags);
+            all.extend(args);
+            json_of(&with_sh(&w, &all))
+        };
+        let a = run(&[">echo hi"]);
+        let b = run(&["> echo hi"]);
+        let c = run(&["--scope", "commands:prompt", "echo hi"]);
+        assert_eq!(a, b, "the separating space is not part of the text");
+        assert_eq!(a, c, "--scope is the prefix, said directly ({flags:?})");
+        assert_eq!(c["scope"]["id"], "commands:prompt");
+        assert!(!a["items"].as_array().unwrap().is_empty(), "{a}");
+    }
+    // A folder is a scope too, and `list <domain> --in` is the same query.
+    let docs = w.p("home/docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    for name in ["notes.txt", "other.txt"] {
+        std::fs::write(docs.join(name), "").unwrap();
+    }
+    let docs = docs.to_str().unwrap();
+    let inside = json_of(&with_sh(
+        &w,
+        &["--json", "search", "--scope", docs, "notes"],
+    ));
+    let listed = json_of(&with_sh(
+        &w,
+        &["--json", "list", "files", "--in", docs, "notes"],
+    ));
+    assert_eq!(inside, listed);
+    let ids: Vec<_> = inside["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [format!("{docs}/notes.txt")],
+        "the words filter what is inside"
+    );
+    // A scope in one domain is not a place in another: said, not ignored.
+    let wrong = with_sh(&w, &["search", "--scope", docs, "--domain", "apps", "x"]);
+    assert!(!wrong.status.success());
+    assert!(
+        text(&wrong).contains("is in the files domain, not 'apps'"),
+        "{}",
+        text(&wrong)
+    );
+    // Explaining needs the ranks that only a ranked query has.
+    let bad = with_sh(&w, &["search", "--explain", "x"]);
+    assert!(!bad.status.success());
+    assert!(text(&bad).contains("needs order=ranked"), "{}", text(&bad));
+}
+
+#[test]
+fn item_prefixes_scopes_and_shutdown_are_commands() {
+    let w = World::new();
+    // One item by id, with its actions; a missing one is an error (and JSON null).
+    let item = json_of(&with_sh(&w, &["--json", "item", "commands:prompt"]));
+    assert_eq!(item["id"], "commands:prompt");
+    assert_eq!(item["label"], "Run a command");
+    // A command by its id has the actions `act` would offer.
+    let command = json_of(&with_sh(&w, &["--json", "item", "command:echo hi"]));
+    assert_eq!(command["id"], "command:echo hi");
+    assert!(
+        command["actions"].as_array().is_some_and(|a| !a.is_empty()),
+        "{command}"
+    );
+    let missing = with_sh(&w, &["item", "nothing:here"]);
+    assert!(!missing.status.success());
+    assert!(
+        text(&missing).contains("no item has the id 'nothing:here'"),
+        "{}",
+        text(&missing)
+    );
+
+    // The prefix table, as data.
+    let prefixes = json_of(&with_sh(&w, &["--json", "prefixes"]));
+    let commands = &prefixes.as_array().unwrap()[0];
+    assert_eq!(commands["name"], "commands");
+    assert_eq!(commands["text"], ">");
+    assert_eq!(commands["default_text"], ">");
+    assert_eq!(commands["scope"], "commands:prompt");
+    assert_eq!(commands["provider"], "commands");
+    assert_eq!(commands["source"], "default");
+    assert_eq!(commands["removed"], false);
+    // The scopes there are, found without parsing anything.
+    let scopes = json_of(&with_sh(&w, &["--json", "scopes"]));
+    let prompt = scopes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "commands:prompt")
+        .expect("the prompt is a scope");
+    assert_eq!(prompt["prefixes"], serde_json::json!([">"]));
+    assert!(text(&with_sh(&w, &["prefixes"])).contains("commands"));
+
+    // Lua rebinding is visible: the text in force, the default, and the source.
+    std::fs::create_dir_all(w.p("config/manifold")).unwrap();
+    std::fs::write(
+        w.p("config/manifold/init.lua"),
+        "manifold.settings{ prefixes = { commands = '!' } }",
+    )
+    .unwrap();
+    assert!(w.manifold(&["reload"]).status.success());
+    let rebound = json_of(&with_sh(&w, &["--json", "prefixes"]));
+    let c = &rebound.as_array().unwrap()[0];
+    assert_eq!(
+        (
+            c["text"].as_str(),
+            c["default_text"].as_str(),
+            c["source"].as_str()
+        ),
+        (Some("!"), Some(">"), Some("lua"))
+    );
+    std::fs::write(
+        w.p("config/manifold/init.lua"),
+        "manifold.settings{ prefixes = { commands = false } }",
+    )
+    .unwrap();
+    assert!(w.manifold(&["reload"]).status.success());
+    let removed = json_of(&with_sh(&w, &["--json", "prefixes"]));
+    let c = &removed.as_array().unwrap()[0];
+    assert_eq!(
+        (c["text"].is_null(), c["removed"].as_bool()),
+        (true, Some(true))
+    );
+    // The scope is still there to be named directly, with no prefix.
+    let scopes = json_of(&with_sh(&w, &["--json", "scopes"]));
+    let prompt = scopes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "commands:prompt")
+        .unwrap();
+    assert_eq!(prompt["prefixes"], serde_json::json!([]));
+
+    // shutdown stops the daemon, and with none running it is quiet success.
+    assert!(w.manifold(&["shutdown"]).status.success());
+    let socket = w.p("run/manifold/manifold.sock");
+    assert!(!socket.exists(), "the socket is gone after shutdown");
+    let again = w.manifold(&["shutdown"]);
+    assert!(again.status.success() && again.stdout.is_empty() && again.stderr.is_empty());
+    assert!(
+        !socket.exists(),
+        "shutdown with none running starts nothing"
+    );
+}

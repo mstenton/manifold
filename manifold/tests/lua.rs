@@ -460,7 +460,14 @@ fn doctor_says_where_the_config_came_from() {
 fn weights_add_points_to_a_domain_and_doctor_says_so_and_an_unknown_domain_is_named() {
     let w = World::new();
     w.init("manifold.settings{ weights = { files = 30 } }");
-    let found = w.json(&["search", "report", "--json", "--explain"]);
+    let found = w.json(&[
+        "search",
+        "report",
+        "--order",
+        "ranked",
+        "--json",
+        "--explain",
+    ]);
     let parts = found["items"][0]["rank"]["parts"].as_array().unwrap();
     let weight = parts
         .iter()

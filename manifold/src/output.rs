@@ -116,6 +116,69 @@ pub fn items(result: &QueryResult, json: bool, explain: bool) {
     }
 }
 
+/// One item by id: `--json` prints it (with its actions); otherwise its fields.
+pub fn item(id: &str, item: Option<&manifold_core::Item>, json: bool) {
+    match (item, json) {
+        (Some(item), true) => println!("{}", serde_json::to_string(item).expect("item serialises")),
+        (None, true) => println!("{}", serde_json::json!({"id": id, "item": null})),
+        (Some(item), false) => {
+            println!("{}  ({} {})", item.label, item.domain, item.kind);
+            println!("id: {}", item.id);
+            if let Some(detail) = &item.detail {
+                println!("detail: {detail}");
+            }
+            for a in &item.actions {
+                println!("action: {}  {}", a.id, a.label);
+            }
+        }
+        (None, false) => {}
+    }
+}
+
+/// The prefix table, as a table or as a JSON array.
+pub fn prefixes(prefixes: &[manifold_core::protocol::PrefixInfo], json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(prefixes).expect("prefixes serialise")
+        );
+        return;
+    }
+    if prefixes.is_empty() {
+        println!("no prefixes");
+    }
+    for p in prefixes {
+        let text = p.text.as_deref().unwrap_or("(removed)");
+        let label = p.scope_label.as_deref().unwrap_or("?");
+        println!(
+            "{text:<9} {:<10} {label} ({})  [{}, {}]",
+            p.name, p.scope, p.provider, p.source
+        );
+    }
+}
+
+/// The scopes a query can name, as a table or as a JSON array.
+pub fn scopes(scopes: &[manifold_core::protocol::ScopeInfo], json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(scopes).expect("scopes serialise")
+        );
+        return;
+    }
+    for s in scopes {
+        let prefixes = if s.prefixes.is_empty() {
+            "no prefix".to_string()
+        } else {
+            format!("prefix {}", s.prefixes.join(", "))
+        };
+        println!(
+            "{}  {}  ({} {}; {})",
+            s.label, s.id, s.domain, s.kind, prefixes
+        );
+    }
+}
+
 /// `Ok(Some(id))` means "browse that next". Plain output is silent unless
 /// there is something to browse; errors are printed by the caller.
 pub fn acted(
