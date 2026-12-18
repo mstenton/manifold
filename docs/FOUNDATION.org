@@ -22,9 +22,11 @@ show that a role is wrong; propose the change in its slice doc.  :hypothesis:
   and actions (an app can be launched, a folder can be entered, a track can
   be played). A domain holds no knowledge of where things come from or how
   actions are carried out: no desktop entries, Steam, MPD or xdg-open.
-- *Plugin*: a package of providers, adapters and integrators for one
-  source or system (desktop entries, the filesystem, Steam, MPD, xdg-open).
-  All platform and backend knowledge lives in plugins, never in a domain.
+- *Plugin*: packaging, not a role. One plugin per ecosystem you would add
+  or remove as a whole (the freedesktop desktop, the filesystem, Steam,
+  MPD), holding whatever providers, adapters and integrators that ecosystem
+  needs. All platform and backend knowledge lives in plugins, never in a
+  domain.
 - *Provider*: contributes items to a domain (desktop entries, a filesystem
   walk, a Lua script).
 - *Adapter*: contributes actions, offered because of what an item is, never
