@@ -104,6 +104,7 @@ impl Cancel {
 pub struct Sink<'a> {
     emit: &'a mut dyn FnMut(Vec<Candidate>),
     partial: bool,
+    failure: Option<String>,
 }
 
 impl<'a> Sink<'a> {
@@ -111,7 +112,19 @@ impl<'a> Sink<'a> {
         Sink {
             emit,
             partial: false,
+            failure: None,
         }
+    }
+
+    /// Say that the question could not be answered (a folder that cannot be
+    /// read), as opposed to answered with nothing. The query ends with an error
+    /// carrying `message`; results already sent stay. The first failure wins.
+    pub fn fail(&mut self, message: impl Into<String>) {
+        self.failure.get_or_insert_with(|| message.into());
+    }
+
+    pub(crate) fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
     }
 
     /// Offer items matched by their label alone. A provider with a lot to

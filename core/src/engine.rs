@@ -379,6 +379,7 @@ impl Engine {
             scope: scope.map(Into::into),
         };
         let mut partial = false;
+        let mut failure: Option<String> = None;
         let scoped = query.scope.is_some() || query.domain.is_some();
         let mut scorer = Scorer::new(&query.text);
         let list = std::sync::Mutex::new(Merged::new(emit));
@@ -409,6 +410,9 @@ impl Engine {
                 let mut sink = Sink::new(&mut take);
                 provider.query(&query, cancel, &mut sink);
                 partial |= sink.is_partial();
+                if let Some(message) = sink.take_failure() {
+                    failure.get_or_insert(message);
+                }
             }
             // A ranked search of text brings in what you use a lot, even if a
             // provider's shortlist cut it.
@@ -434,7 +438,7 @@ impl Engine {
             partial: partial || list.cut,
             parent,
             scope: scope_ref,
-            error: None,
+            error: failure,
         }
     }
 

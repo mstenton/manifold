@@ -749,3 +749,84 @@ fn rescue_stays_inside_the_domain_and_the_scope_the_query_targets() {
     );
     assert!(!outcome.partial, "ten matches fit; nothing was cut");
 }
+
+#[test]
+fn the_root_has_a_label_and_the_parent_of_a_top_folder_resolves() {
+    use manifold_core::Provider;
+    let h = Home::new();
+    let r = rig(h.settings());
+    let root = r.fs.resolve("/").expect("/ resolves");
+    assert_eq!((root.label.as_str(), root.id.as_str()), ("/", "/"));
+    assert_eq!(r.fs.parent("/tmp").as_deref(), Some("/"));
+    assert!(
+        r.fs.resolve(&r.fs.parent("/tmp").unwrap()).is_some(),
+        "following the parent works"
+    );
+    assert_eq!(r.fs.parent("/"), None);
+    // Through the engine too, as `item /` and a scoped query use it.
+    assert_eq!(r.engine.item("/").unwrap().unwrap().label, "/");
+    let (items, outcome) = r.query(Some("/"), "");
+    assert!(
+        outcome.error.is_none() && !items.is_empty(),
+        "{:?}",
+        outcome.error
+    );
+}
+
+#[test]
+fn an_unreadable_folder_is_an_error_that_names_it_and_doctor_counts_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.write("locked/secret.txt", "");
+    h.write("fine/ok.txt", "");
+    let locked = h.p("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&locked).is_ok() {
+        // Root can read a mode-000 folder; there is nothing to show.
+        eprintln!("skipped: this user can read a mode-000 folder");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let r = rig(h.settings());
+    r.ready();
+    let (items, outcome) = r.query(Some(locked.to_str().unwrap()), "");
+    let restore =
+        || std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let error = outcome.error.clone().unwrap_or_default();
+    let checks = manifold_core::Provider::diagnose(&*r.fs);
+    let readable = r.query(Some(h.p("fine").to_str().unwrap()), "");
+    restore();
+    assert!(items.is_empty());
+    assert!(
+        error.contains("cannot read")
+            && error.contains("locked")
+            && error.contains("permission denied"),
+        "{error}"
+    );
+    // A readable folder is still just a listing; a file is not a folder to list.
+    assert!(readable.1.error.is_none() && readable.0.len() == 1);
+    let index = checks.iter().find(|c| c.name == "file index").unwrap();
+    assert!(
+        index.detail.contains("1 folder(s) could not be read"),
+        "{}",
+        index.detail
+    );
+    assert_eq!(index.state, manifold_core::protocol::CheckState::Degraded);
+}
+
+#[test]
+fn deliberate_exclusions_are_not_errors_or_counted() {
+    let h = Home::new(); // has a broken link and a symlinked folder
+    let r = rig(h.settings());
+    r.ready();
+    let checks = manifold_core::Provider::diagnose(&*r.fs);
+    let index = checks.iter().find(|c| c.name == "file index").unwrap();
+    assert!(
+        !index.detail.contains("could not be read"),
+        "{}",
+        index.detail
+    );
+    let (items, outcome) = r.query(Some(h.home().to_str().unwrap()), "");
+    assert!(outcome.error.is_none() && !outcome.partial);
+    assert!(!items.iter().any(|i| i.label == "broken"));
+}

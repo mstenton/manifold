@@ -105,6 +105,20 @@ impl Filesystem {
         false
     }
 
+    /// Offer what is inside `dir`; say so if it cannot be read, and that the
+    /// list is partial if some entry could not.
+    fn list(&self, dir: &Path, text: &str, cancel: &Cancel, sink: &mut Sink) {
+        match listing::children(dir, text, self.home.as_deref(), cancel) {
+            Ok(found) => {
+                sink.offer(found.candidates);
+                if found.unreadable > 0 {
+                    sink.mark_partial();
+                }
+            }
+            Err(message) => sink.fail(message),
+        }
+    }
+
     fn search(&self, query: &Query, cancel: &Cancel, sink: &mut Sink) {
         let mut scorer = Scorer::new(&query.text);
         let deadline = Instant::now() + self.limits.query_budget;
@@ -222,21 +236,11 @@ impl Provider for Filesystem {
         if let Some(scope) = &query.scope {
             let dir = Path::new(scope);
             if dir.is_absolute() {
-                sink.offer(listing::children(
-                    dir,
-                    &query.text,
-                    self.home.as_deref(),
-                    cancel,
-                ));
+                self.list(dir, &query.text, cancel, sink);
             }
         } else if query.text.trim().is_empty() {
             for index in &self.roots {
-                sink.offer(listing::children(
-                    &index.root,
-                    "",
-                    self.home.as_deref(),
-                    cancel,
-                ));
+                self.list(&index.root, "", cancel, sink);
             }
         } else {
             self.search(query, cancel, sink);
@@ -318,6 +322,7 @@ impl Provider for Filesystem {
                     age,
                     truncated,
                     refreshing,
+                    unreadable,
                 } => {
                     let mut detail = format!(
                         "{shown}: {entries} entries, walked in {:.1}s, {}s ago{}",
@@ -325,11 +330,16 @@ impl Provider for Filesystem {
                         age.as_secs(),
                         if refreshing { ", refreshing" } else { "" }
                     );
+                    if unreadable > 0 {
+                        detail.push_str(&format!(", {unreadable} folder(s) could not be read"));
+                    }
                     if truncated {
                         detail.push_str(&format!(
                             ", stopped at the {}-entry limit",
                             self.limits.max_entries
                         ));
+                    }
+                    if truncated || unreadable > 0 {
                         Check {
                             name: "file index".into(),
                             state: CheckState::Degraded,

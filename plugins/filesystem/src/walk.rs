@@ -70,6 +70,8 @@ struct Build {
     finished: AtomicBool,
     /// Stopped at `max_entries`.
     truncated: AtomicBool,
+    /// Entries the walk could not read (a folder it was not allowed into).
+    unreadable: AtomicUsize,
     took: Mutex<Option<Duration>>,
     /// Hashes of every relative path, made on first use (see
     /// [`RootIndex::has`]); only for a finished, untruncated walk.
@@ -215,6 +217,7 @@ impl RootIndex {
                 age: done.elapsed(),
                 truncated: build.truncated.load(Ordering::SeqCst),
                 refreshing: building.is_some(),
+                unreadable: build.unreadable.load(Ordering::SeqCst),
             },
             (None, Some(build)) => Described::Walking {
                 entries: build.count.load(Ordering::SeqCst),
@@ -245,6 +248,7 @@ pub enum Described {
         age: Duration,
         truncated: bool,
         refreshing: bool,
+        unreadable: usize,
     },
 }
 
@@ -271,7 +275,20 @@ impl WalkJob {
                 if self.shared.shutdown.load(Ordering::Relaxed) {
                     return;
                 }
-                let Ok(entry) = entry else { continue };
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        // Skipped, but not silently: doctor says how many. The
+                        // second pass meets the shallow levels again, so an
+                        // error up there was already counted by the first.
+                        let seen_before = matches!(phase, Phase::Deep)
+                            && error.depth().is_some_and(|d| d <= SHALLOW_DEPTH);
+                        if !seen_before {
+                            self.build.unreadable.fetch_add(1, Ordering::SeqCst);
+                        }
+                        continue;
+                    }
+                };
                 // The second pass sees the shallow levels again; they were
                 // already added by the first.
                 let skip_to = match phase {

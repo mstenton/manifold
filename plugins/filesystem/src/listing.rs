@@ -9,7 +9,12 @@ use std::path::Path;
 /// Build the item for a path. `home` is only used to show `~` in `detail`.
 pub fn item_for(path: &Path, is_dir: bool, home: Option<&Path>) -> Option<Item> {
     let path_str = path.to_str()?;
-    let label = path.file_name()?.to_str()?;
+    // `/` has no file name; it is called what everyone calls it.
+    let label = match path.file_name() {
+        Some(name) => name.to_str()?,
+        None if path == Path::new("/") => "/",
+        None => return None,
+    };
     let parent = path.parent();
     let parent_str = parent.and_then(Path::to_str);
     let detail = parent.map(|p| display(p, home));
@@ -32,16 +37,29 @@ pub fn display(path: &Path, home: Option<&Path>) -> String {
 /// text, folders are group 1 and files group 2 (group 0 is left for what a
 /// user declared, which lists first), so inside an entered folder
 /// folders come first (the core ignores groups when nothing is scoped).
-pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) -> Vec<Candidate> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+///
+/// A folder that cannot be read is an error naming it, not an empty list. An
+/// entry in it that cannot be read is skipped and counted (`unreadable`); a
+/// broken link or a special file is skipped on purpose and not counted.
+pub fn children(
+    dir: &Path,
+    text: &str,
+    home: Option<&Path>,
+    cancel: &Cancel,
+) -> Result<Listing, String> {
+    let read = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {}", dir.display(), reason(&e)))?;
     let show_hidden = text.starts_with('.');
     let mut out = Vec::new();
-    for entry in read.flatten() {
+    let mut unreadable = 0;
+    for entry in read {
         if cancel.is_cancelled() {
-            return Vec::new();
+            return Ok(Listing::default());
         }
+        let Ok(entry) = entry else {
+            unreadable += 1;
+            continue;
+        };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if name.starts_with('.') && !show_hidden {
@@ -65,5 +83,25 @@ pub fn children(dir: &Path, text: &str, home: Option<&Path>, cancel: &Cancel) ->
             out.push(Candidate::new(item).group(group));
         }
     }
-    out
+    Ok(Listing {
+        candidates: out,
+        unreadable,
+    })
+}
+
+/// What was inside a folder.
+#[derive(Default)]
+pub struct Listing {
+    pub candidates: Vec<Candidate>,
+    /// Entries the folder listed but that could not be read.
+    pub unreadable: usize,
+}
+
+/// An I/O error without the operating system's code in brackets.
+fn reason(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission denied".into(),
+        std::io::ErrorKind::NotFound => "no such folder".into(),
+        _ => e.to_string(),
+    }
 }

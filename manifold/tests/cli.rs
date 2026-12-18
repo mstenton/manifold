@@ -684,3 +684,35 @@ fn item_prefixes_scopes_and_shutdown_are_commands() {
         "shutdown with none running starts nothing"
     );
 }
+
+#[test]
+fn the_root_is_an_item_and_an_unreadable_folder_is_an_error_not_an_empty_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let root = json_of(&with_sh(&w, &["--json", "item", "/"]));
+    assert_eq!(
+        (root["id"].as_str(), root["label"].as_str()),
+        (Some("/"), Some("/"))
+    );
+    // Browsing up from a top folder ends at a place that exists.
+    let up = json_of(&with_sh(&w, &["--json", "list", "files", "--in", "/tmp"]));
+    assert_eq!(up["parent"], "/");
+    assert!(with_sh(&w, &["item", "/"]).status.success());
+
+    let locked = w.p("home/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = std::fs::read_dir(&locked).is_ok();
+    let out = with_sh(&w, &["list", "files", "--in", locked.to_str().unwrap()]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if readable_anyway {
+        eprintln!("skipped: this user can read a mode-000 folder");
+        return;
+    }
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("cannot read") && text(&out).contains("permission denied"),
+        "{}",
+        text(&out)
+    );
+}
