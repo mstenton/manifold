@@ -8,7 +8,7 @@ code, and anything that changes a contract (wire protocol, a trait, the Lua
 surface, CLI subcommands) waits for Marcus's yes.
 
 Status: plan approved by Marcus with the answers below; M1 built (see its
-section at the end), M2 next. Sections
+section at the end), M2 built (see its section), M3 next. Sections
 below marked "(superseded)" were changed by the answers.
 
 * Goal
@@ -385,3 +385,59 @@ A code review found three things to fix in 0.2.0; Marcus asked for them with M1.
    degraded when the daemon says =0.0.0=. *The workspace version is still
    0.0.0 at the v0.1.0 tag, so 0.1.0 binaries report 0.0.0.* Bumping is
    Marcus's; the doctor line makes it visible.
+
+* Milestone 2: commands domain and shell plugin (built)
+** What was built
+- *Domain* (=domains/src/commands.rs=): types =command=, =invocation=, =prompt=;
+  properties and states; =command_item=, =line_of_id=, =command_line=;
+  =CommandsAdapter= offering =run= (default) and =terminal= on command items.
+- *Plugin* =plugins/shell= (=manifold-plugin-shell=): =Commands= provider
+  (registers prefix =commands= = =>= scoped to =commands:prompt=; answers only
+  to the prefix or to =list commands=, so a plain query never becomes a
+  command), =Shell= integrator (=sh -c <line>=, detached, own session, output
+  discarded, client context else daemon env and =$HOME=), =Store= (runs: running
+  first, last 50 ended kept, memory only, ids =run:<epoch>-<n>=), =doctor= lines
+  (=shell=, =commands=, and =commands in a terminal= when none).
+- *Terminal:* =freedesktop::terminal_wrapper(env, configured)= returns a
+  function; =assemble= passes it to =shell::register=. No plugin depends on
+  another (=layout.rs= passes).
+- *Wiring:* =assemble= registers the plugin and =CommandsAdapter=. A rebinding
+  from Lua now works (=prefixes = { commands = "!" }=); a typo says
+  "no prefix named 'comands' (known: commands)".
+- *Friend test:* checks =doctor= shows a shell, the prefix offers a command,
+  running it works, and a plain query is not a command; bare containers expect
+  "commands in a terminal" missing. Local run passed.
+- *Tests (14 new, 208 in all):* typed command first with =run= default; no
+  prefix means no command; run records exited/failed and the code; a shell
+  feature works; running first then ended; the typed line leads in the prompt;
+  client env and cwd reach the command (and the daemon's do not); terminal
+  action only with a terminal and runs in it; bad ids refused; =doctor=; store
+  limit and exit status; domain round trip; CLI end to end including the Lua
+  rebind and a failed reload keeping the old prefix.
+
+** Decisions and why
+- *Plain queries return nothing from commands,* even with =--domain commands= and
+  text and no prefix; only the prompt scope and an empty =list commands= list
+  runs. "No guessing."
+- *Typed text is kept exactly* (a leading space is part of the id), so the
+  history rule in M4 can see it.
+- *Invocation detail is computed when listed* ("running for 4 s"), so it is as
+  fresh as the list.
+- *Fire-and-forget keeps no output and the daemon never kills it.* Only
+  =show= (M3) will.
+
+** Found while building (not part of the plan)
+- Commit 37b1777 ("Set version 0.1.0", Marcus) left =manifold/Cargo.toml=
+  requiring =0.0.0= of every path dependency, and listed the =plugins/shell=
+  workspace member before that crate existed, so main did not build at that
+  commit. I removed the version requirements from the path dependencies
+  (the crates are unpublished, so they never needed them, and a version bump
+  no longer touches that file), and committed the crate with =Cargo.lock=.
+
+** Not done in M2 (as planned)
+=show=, =stop=, =rerun=, the output page and heartbeat use (M3); history,
+=commands.json=, the leading-space rule, =settings.shell= and =manifold.default=
+(M4); rofi's prompt label and wording (M5).
+
+** Proposed changes to FOUNDATION.org
+None.

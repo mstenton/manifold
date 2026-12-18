@@ -123,6 +123,19 @@ if [ "${FRIEND_BARE:-}" = 1 ]; then
     ok "manifold-rofi says rofi is not installed"
 fi
 
+# 4b. Commands: a prefix turns a search into a command, and running it works.
+echo "$doctor" | grep -qE "^ok +shell:" || fail "doctor does not show a working shell"
+manifold search ">" echo hi | grep -q "command:echo hi" || fail "the > prefix did not offer the typed command"
+[ -z "$(manifold search echo hi | grep 'command:')" ] || fail "a query without the prefix became a command"
+manifold act "command:touch $HOME/command-ran" || fail "act on a command failed"
+for _ in $(seq 40); do [ -e "$HOME/command-ran" ] && break; sleep 0.25; done
+[ -e "$HOME/command-ran" ] || fail "running a command did not run it"
+ok "the > prefix offers a command, and running it works"
+if [ "${FRIEND_BARE:-}" = 1 ]; then
+    manifold doctor | grep -qE "^missing +commands in a terminal:" || fail "doctor should say terminal runs are unavailable"
+    ok "doctor says running in a terminal is unavailable here"
+fi
+
 # 5. File search finds files under $HOME.
 found=
 for _ in $(seq 80); do
@@ -138,7 +151,7 @@ ok "file search found a file under \$HOME"
 [ ! -e "$HOME/.config/manifold" ] || fail "something wrote a config directory"
 [ ! -e "$HOME/.cache/manifold" ] || fail "something wrote a cache directory"
 extra=$(cd "$HOME" && find . -type f | sort | grep -v -e '^./launched$' -e '^./Documents/friend-needle-file.txt$' \
-    -e '^./.local/share/applications/friend-test.desktop$' -e '^./.local/state/manifold/usage.json$' || true)
+    -e '^./command-ran$' -e '^./.local/share/applications/friend-test.desktop$' -e '^./.local/state/manifold/usage.json$' || true)
 [ -z "$extra" ] || fail "unexpected files under \$HOME: $extra"
 ok "state is in ~/.local/state/manifold, the socket in the runtime directory, nothing else written"
 

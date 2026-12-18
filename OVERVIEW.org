@@ -7,7 +7,8 @@ makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
 Status: release 0.1.0 (slice 01); slice 02 (commands) is in progress and adds
-prefixes and the act context. Manifold finds apps and files, and lets you
+prefixes, the act context, and running commands (output, stop and history are
+not built yet). Manifold finds apps and files, and lets you
 launch, open and browse them from the command line or from rofi. =init.lua=
 adds settings, items and actions.
 
@@ -34,13 +35,18 @@ a clean machine gets a working Manifold from that one command.
 - =domains/= (=manifold-domains=): what kinds of things mean, with no OS code.
   Apps (the =app= type, its properties, =launch= and an app's extra actions).
   Files (=file= and =folder=, the =path= property, =open= and =enter=).
-  Commands (what an action runs: its own =argv= parameter, else the domain's).
+  Commands (the =command= and =invocation= types and the =run= and =terminal=
+  actions; also what an action runs: its own =argv= parameter, else the domain's).
 - =plugins/freedesktop/= (=manifold-plugin-freedesktop=): desktop entries as
   =app= items (with a watcher), the integrator that starts processes, and the
   one that opens files with =xdg-open= (or a configured opener).
 - =plugins/filesystem/= (=manifold-plugin-filesystem=): =file= and =folder=
   items, the shared in-memory walk for search, folder listings, and the
   =enter= integrator.
+- =plugins/shell/= (=manifold-plugin-shell=): the commands domain's provider
+  (prompt, typed commands, invocations) and the integrator that starts them
+  under =sh -c=. Kept apart from the desktop plugin: it would exist on a
+  machine with no desktop.
 - =lua/= (=manifold-lua=): runs =init.lua= and turns it into settings, items
   and action rules.
 - =manifold/= (the binary): the CLI, the rofi frontend, the daemon's start-up
@@ -102,8 +108,7 @@ the CLI and every frontend behave the same, and none parses prefixes.
   build of the engine (a failed reload keeps the old one). =doctor= lists every
   prefix in force.
 - The final =results= message of a scoped query carries =scope: {id, label}=.
-No prefix is registered yet in this build: the commands provider (slice 02) is
-the first.
+The commands provider registers the first one (=>=, see Commands).
 
 ** Context
 An =act= may carry a context: the client's own environment and working
@@ -176,6 +181,32 @@ written to disk) which every query from every client filters.
 *Opening.* =open= runs =settings.opener=, else =xdg-open=, with the path,
 detached like an app. With neither, files and folders have no =open= action and
 =doctor= says so; browsing and search still work.
+
+* Commands
+Type the prefix (=>= by default; =manifold search '> df -h'= or the same in
+rofi) and then a shell command line. Without the prefix a query never becomes a
+command.
+- *Items* (domain =commands=). A =command= is a whole command line, arguments
+  included (id =command:<line>=, so one line is one item). An =invocation= is
+  one run of a command (id =run:<start>-<n>=; properties =command=, =state=
+  =running|exited|failed|stopped=, =exit_code=, =pid=, =started=, =ended=). The
+  =prompt= (=commands:prompt=) is what the prefix scopes to.
+- *Actions on a command:* =run= (the default; fire and forget) and =terminal=
+  (run it in a terminal; offered only if one was found, and the terminal is the
+  same choice as for apps, handed in by the binary).
+- *Running.* =sh -c <line>=, detached in its own session, output discarded, in
+  the client's environment and directory (see Context), else the daemon's
+  environment and =$HOME=. A line over 4096 bytes, blank, or with a NUL is refused.
+- *Invocations are items no provider discovered.* The action that starts a run
+  records it in the shell plugin's store; its provider answers =resolve= and
+  lists them. Running ones come first, then ended, each newest first; the last 50
+  ended runs are kept, in memory only. =list commands= lists them; in the prompt,
+  the line you typed comes first, then matching runs. An invocation's parent is
+  the prompt. This is the pattern for any item an action brings into being: the
+  integrator that carries the action and the provider that answers share a
+  store inside one plugin, and the ordinary id rules apply.
+- *Not yet built (slice 02):* seeing a run's output, stopping and rerunning,
+  history, =settings.shell=.
 
 * Ranking
 The core, not a domain, ranks. A provider scores each match

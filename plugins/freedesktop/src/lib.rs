@@ -36,6 +36,18 @@ pub struct Settings {
     pub opener: Option<String>,
 }
 
+/// Wraps a command line in the chosen terminal emulator. The binary hands one
+/// to plugins that want to run things in a terminal, so none of them
+/// duplicates the choice of terminal or depends on this plugin.
+pub type TerminalWrap = Arc<dyn Fn(&[String]) -> Vec<String> + Send + Sync>;
+
+/// The terminal this plugin would use (same choice as for apps that need one),
+/// as a function, or `None` if there is no terminal.
+pub fn terminal_wrapper(env: &Env, configured: Option<&str>) -> Option<TerminalWrap> {
+    let terminal = terminal::choose(configured, env).terminal?;
+    Some(Arc::new(move |command: &[String]| terminal.wrap(command)))
+}
+
 /// Add this plugin's provider and integrator to `registry`.
 ///
 /// Fails only if the provider's ids clash with another provider's already in

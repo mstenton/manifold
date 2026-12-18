@@ -5,10 +5,12 @@ use crate::{identity, paths};
 use manifold_core::server::Reload;
 use manifold_core::{Registry, Usage, server};
 use manifold_domains::apps::AppsAdapter;
+use manifold_domains::commands::CommandsAdapter;
 use manifold_domains::files::FilesAdapter;
 use manifold_lua as lua;
 use manifold_plugin_filesystem as filesystem;
 use manifold_plugin_freedesktop as freedesktop;
+use manifold_plugin_shell as shell;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,12 +61,24 @@ fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String
     let settings = &config.settings;
     let registry = Registry::new().usage(Arc::clone(usage));
     let registry = lua::register_items(registry, config)?;
+    let env = freedesktop::Env::from_process();
+    // The terminal is chosen once, by the plugin that knows about desktops,
+    // and handed to the shell plugin as a function: plugins never depend on
+    // each other.
+    let terminal = freedesktop::terminal_wrapper(&env, settings.terminal.as_deref());
     let registry = freedesktop::register(
         registry,
-        freedesktop::Env::from_process(),
+        env,
         &freedesktop::Settings {
             terminal: settings.terminal.clone(),
             opener: settings.opener.clone(),
+        },
+    )?;
+    let registry = shell::register(
+        registry,
+        shell::Settings {
+            terminal,
+            shell: None,
         },
     )?;
     let mut files = filesystem::Settings::new(paths::home());
@@ -77,7 +91,8 @@ fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String
     // depends on this order: replacing and defaults are declared.
     let registry = registry
         .adapter(Arc::new(AppsAdapter))
-        .adapter(Arc::new(FilesAdapter));
+        .adapter(Arc::new(FilesAdapter))
+        .adapter(Arc::new(CommandsAdapter));
     // Prefixes are registered by providers; the script may rebind or remove
     // them once every provider is in (a clash or unknown name fails the build).
     let registry = registry.rebind_prefixes(settings.prefixes.clone())?;

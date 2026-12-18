@@ -9,11 +9,12 @@ publish.workspace = true
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 libc = "0.2.191"
-manifold-core = { version = "0.0.0", path = "../core" }
-manifold-domains = { version = "0.0.0", path = "../domains" }
-manifold-lua = { version = "0.0.0", path = "../lua" }
-manifold-plugin-filesystem = { version = "0.0.0", path = "../plugins/filesystem" }
-manifold-plugin-freedesktop = { version = "0.0.0", path = "../plugins/freedesktop" }
+manifold-core = { path = "../core" }
+manifold-domains = { path = "../domains" }
+manifold-lua = { path = "../lua" }
+manifold-plugin-filesystem = { path = "../plugins/filesystem" }
+manifold-plugin-freedesktop = { path = "../plugins/freedesktop" }
+manifold-plugin-shell = { path = "../plugins/shell" }
 serde_json = "1.0.157"
 
 [dev-dependencies]

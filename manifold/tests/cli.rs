@@ -94,3 +94,94 @@ fn doctor_says_what_the_rofi_frontend_needs() {
     let json = String::from_utf8(w.manifold(&["doctor", "--json"]).stdout).unwrap();
     assert!(json.contains("\"name\":\"rofi-blocks\""), "{json}");
 }
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Like `manifold`, but with a PATH that has a real `sh` (commands run under it).
+fn with_sh(w: &World, args: &[&str]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_manifold"));
+    c.args(args);
+    w.env(&mut c).env("PATH", "/usr/bin:/bin");
+    c.output().unwrap()
+}
+
+#[test]
+fn a_prefix_turns_a_search_into_a_command_that_runs_and_is_listed() {
+    let w = World::new();
+    let mark = w.p("home/mark");
+
+    // With the prefix, the typed line is the first result and can be run.
+    let found = with_sh(&w, &["search", ">", "echo", "hi"]);
+    let out = text(&found);
+    assert!(
+        out.contains("echo hi") && out.contains("command:echo hi"),
+        "{out}"
+    );
+    // Without it, nothing becomes a command.
+    let plain = text(&with_sh(&w, &["search", "echo", "hi"]));
+    assert!(!plain.contains("command:"), "{plain}");
+
+    let line = format!("touch {}", mark.display());
+    let id = format!("command:{line}");
+    let acted = with_sh(&w, &["act", &id]);
+    assert!(acted.status.success(), "{}", text(&acted));
+    for _ in 0..100 {
+        if mark.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(mark.exists(), "the command did not run");
+
+    // It is now an invocation, and the JSON search names the scope.
+    let mut listed = String::new();
+    for _ in 0..100 {
+        listed = text(&with_sh(&w, &["list", "commands"]));
+        if listed.contains(&line) && !listed.contains("running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(listed.contains(&line), "{listed}");
+    let json = text(&with_sh(&w, &["--json", "search", ">", "x"]));
+    assert!(json.contains(r#""label":"Run a command""#), "{json}");
+}
+
+#[test]
+fn init_lua_can_rebind_the_prefix_and_a_typo_names_what_is_known() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("config/manifold")).unwrap();
+    let config = w.p("config/manifold/init.lua");
+
+    std::fs::write(
+        &config,
+        r#"manifold.settings{ prefixes = { commands = "!" } }"#,
+    )
+    .unwrap();
+    let reloaded = with_sh(&w, &["reload"]);
+    assert!(reloaded.status.success(), "{}", text(&reloaded));
+    assert!(text(&with_sh(&w, &["search", "!echo", "hi"])).contains("command:echo hi"));
+    assert!(!text(&with_sh(&w, &["search", ">echo", "hi"])).contains("command:"));
+    assert!(text(&with_sh(&w, &["doctor"])).contains("! narrows a query to 'commands'"));
+
+    std::fs::write(
+        &config,
+        r#"manifold.settings{ prefixes = { comands = "!" } }"#,
+    )
+    .unwrap();
+    let bad = with_sh(&w, &["reload"]);
+    assert!(!bad.status.success());
+    let message = text(&bad);
+    assert!(
+        message.contains("no prefix named 'comands'") && message.contains("known: commands"),
+        "{message}"
+    );
+    // The old setup keeps running.
+    assert!(text(&with_sh(&w, &["search", "!echo", "hi"])).contains("command:echo hi"));
+}
