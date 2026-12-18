@@ -376,7 +376,16 @@ config =$XDG_CONFIG_HOME/manifold/init.lua=. Nothing is written elsewhere. If
 ** Shutting the daemon down
 A client's =shutdown= request (what a reinstall sends), SIGTERM and SIGINT are
 the same thing: the daemon stops serving, removes its socket, and stops the runs
-that hold a pipe to it (the ones that show output); plain runs keep going. The
+that hold a pipe to it (the ones that show output); plain runs keep going. First
+it refuses new actions ("the daemon is shutting down") and waits up to 5 s for
+the ones in flight, so a run still being started is registered and then stopped,
+not left behind. A run /holds its pipe/ until its output is read to the end, which
+can be after its shell has exited (a child it started still has the pipe): such a
+run shows as ended but is still owned, offers =stop= (property =holds_output=)
+and is stopped at shutdown. Both spawn paths require =setsid= to succeed; a
+failed =wait= or =kill= is reported, and =doctor= shows a degraded "shell runs"
+line. Nothing ever signals process group 0 or 1 (your own group, or everything
+you own). The
 signal handler only writes a byte to a pipe; a thread then asks the daemon, over
 its own socket, to shut down. A second signal while it is shutting down exits at
 once. Nothing the daemon starts inherits the handler.

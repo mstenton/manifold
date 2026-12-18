@@ -185,3 +185,6 @@ A commit per numbered step. I bump nothing and tag nothing.
   a different invocation./ (0.3.2 item 4 makes this true.)
 - Under "No frontend is privileged": /Every interaction shorthand has an explicit
   request with the same effect. Clients can submit literal text./ (0.3.3.)
+
+** Friend test (0.3.2, 2026-12-19)
+=scripts/friend-test= (podman): Arch Linux passed, Debian GNU/Linux 13 (trixie) passed; =friend-test local= passed before the step 5 commit. =cargo test= three times, fmt, clippy and rustdoc clean.

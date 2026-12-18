@@ -5,6 +5,31 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.3.2
+Nothing lies: a result, an error or an id now says what it is.
+
+** Changed
+- *File search says when it cut.* A finished search with more than 200 matches
+  used to say =partial= false; it now says true, in both orders. Which 200 survive
+  no longer depends on the order the disk was walked.
+- *A ranked search can include a file you use* even when the shortlist dropped it
+  (a stable search still reads no usage).
+- *One file is one result* when roots overlap or repeat (the better match wins).
+- *Browsing an unreadable folder is an error that names it* (it used to be an
+  empty list), and =/= is an item you can browse. =doctor= counts folders that
+  could not be read.
+- *Run ids change shape* (=run:<incarnation>-<n>=): an id from an earlier daemon
+  names nothing, so a saved =stop= or =rerun= can never reach another command.
+- *A run is owned until its output is closed.* If its shell exits while a child
+  still holds the output pipe, the run offers =stop= and shutdown stops it.
+- *Shutdown refuses new actions and waits (up to 5 s) for those in flight.*
+- Starting a command fails if it cannot get its own session; failed waits and
+  signals are reported in =doctor= ("shell runs").
+
+** Fixed
+- Stopping or cleaning up can never signal process group 0 or 1 (which would be
+  your own group, or every process you own).
+
 * 0.3.1
 Scope and ordering are capabilities a script can ask for directly, not
 conventions only a launcher uses.
