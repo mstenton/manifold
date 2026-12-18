@@ -56,7 +56,9 @@ impl Setup {
             ..Default::default()
         };
         Engine::new(
-            register(Registry::new(), self.env(), &settings).adapter(Arc::new(FilesAdapter)),
+            register(Registry::new(), self.env(), &settings)
+                .unwrap()
+                .adapter(Arc::new(FilesAdapter)),
         )
     }
 }

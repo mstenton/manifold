@@ -20,8 +20,11 @@ use manifold_core::Registry;
 use std::sync::Arc;
 
 /// Add this plugin's provider and integrator to `registry`.
-pub fn register(registry: Registry, settings: Settings) -> Registry {
-    registry
-        .provider(Arc::new(Filesystem::new(settings)))
-        .integrator(Arc::new(Navigate))
+///
+/// Fails only if the provider's ids clash with another provider's already in
+/// `registry` (see [`Registry::provider`]).
+pub fn register(registry: Registry, settings: Settings) -> Result<Registry, String> {
+    Ok(registry
+        .provider(Arc::new(Filesystem::new(settings)))?
+        .integrator(Arc::new(Navigate)))
 }

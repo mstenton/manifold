@@ -52,6 +52,11 @@ pub enum Request {
     Doctor {
         id: u64,
     },
+    /// Rebuild what the daemon is made of from the current configuration.
+    /// Answered with an `act_result`: `ok`, or `error` (the old setup stays).
+    Reload {
+        id: u64,
+    },
     Shutdown {
         id: u64,
     },

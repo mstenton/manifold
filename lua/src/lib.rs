@@ -1,0 +1,81 @@
+//! Manifold's Lua configuration.
+//!
+//! `init.lua` runs once, when the daemon starts or on `manifold reload`, and
+//! produces *data*: settings, items and action rules. No Lua runs while a
+//! query is being answered (see `docs/slices/01-apps-and-files.org` for why
+//! that is a known limit, not a rule). The script cannot start processes or
+//! touch files: its standard library is cut down (see `script.rs`), and the
+//! only commands that ever run are the ones an action rule describes, started
+//! by the same process integrator that launches apps.
+//!
+//! The script sees one global table, `manifold`:
+//!
+//! ```lua
+//! manifold.settings{ terminal = "kitty", opener = "gio open",
+//!                    file_roots = { "~", "/mnt/data" }, ignore = { "*.o" } }
+//!
+//! manifold.item{ id = "proj:manifold", label = "Manifold", domain = "files",
+//!                type = "folder", properties = { path = "~/Projects/manifold" } }
+//!
+//! manifold.action{ id = "edit", label = "Edit",
+//!                  applies_to = { domain = "files", type = "file" },
+//!                  run = { "kitty", "nvim", "{path}" } }
+//! ```
+//!
+//! This crate knows items, rules and settings as data. Which plugin a setting
+//! reaches is the binary's decision, so this crate depends on core and
+//! domains only.
+
+mod provider;
+mod rules;
+mod script;
+
+pub use provider::{LuaProvider, Source};
+pub use rules::{LuaActions, Rule};
+pub use script::{load, load_str};
+
+use manifold_core::{Item, Registry};
+use std::sync::Arc;
+
+/// What `manifold.settings{...}` can set. Each field is `None` or empty when
+/// the script did not mention it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// Terminal emulator for apps that need one.
+    pub terminal: Option<String>,
+    /// Command that opens files and folders (the path is appended).
+    pub opener: Option<String>,
+    /// Folders to search, `~` already expanded. `None`: the default (home).
+    pub file_roots: Option<Vec<String>>,
+    /// Extra ignore patterns for file search (gitignore syntax).
+    pub ignore: Vec<String>,
+}
+
+/// Everything `init.lua` produced.
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    pub settings: Settings,
+    pub items: Vec<Item>,
+    pub rules: Vec<Rule>,
+    /// Where it came from, for `doctor`.
+    pub source: Source,
+}
+
+/// Add the items the script declared. Fails if an item's id is already
+/// known to another provider, or is used twice: the core's rule, see
+/// [`Registry::provider`].
+pub fn register_items(registry: Registry, config: &Config) -> Result<Registry, String> {
+    registry.provider(Arc::new(LuaProvider::new(
+        config.items.clone(),
+        config.rules.len(),
+        config.source.clone(),
+    )))
+}
+
+/// Add the script's action rules. Register this *after* the built-in
+/// adapters: a rule with the same id as a built-in action on the same item
+/// (say `open`) then replaces it, in its place in the list; any other rule
+/// adds an action after the built-in ones, so it never becomes the default.
+pub fn register_actions(registry: Registry, config: &Config) -> Registry {
+    registry.adapter(Arc::new(LuaActions::new(config.rules.clone())))
+}

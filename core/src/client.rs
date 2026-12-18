@@ -137,6 +137,19 @@ impl Client {
         }
     }
 
+    /// Ask the daemon to rebuild itself from the current configuration.
+    /// `Ok(Err(message))` means the new configuration was refused and the
+    /// old one is still running.
+    pub fn reload(&mut self) -> io::Result<Result<(), String>> {
+        let id = self.id();
+        self.send(&Request::Reload { id })?;
+        match self.reply(id)? {
+            Response::ActResult { ok: true, .. } => Ok(Ok(())),
+            Response::ActResult { error, .. } => Ok(Err(error.unwrap_or_else(|| "failed".into()))),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
     pub fn shutdown(&mut self) -> io::Result<()> {
         let id = self.id();
         self.send(&Request::Shutdown { id })?;

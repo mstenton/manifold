@@ -37,12 +37,15 @@ pub struct Settings {
 }
 
 /// Add this plugin's provider and integrator to `registry`.
-pub fn register(registry: Registry, env: Env, settings: &Settings) -> Registry {
-    registry
-        .provider(Arc::new(DesktopEntries::new(env.clone())))
+///
+/// Fails only if the provider's ids clash with another provider's already in
+/// `registry` (see [`Registry::provider`]).
+pub fn register(registry: Registry, env: Env, settings: &Settings) -> Result<Registry, String> {
+    Ok(registry
+        .provider(Arc::new(DesktopEntries::new(env.clone())))?
         .integrator(Arc::new(Process::new(
             env.clone(),
             settings.terminal.as_deref(),
         )))
-        .integrator(Arc::new(Open::new(env, settings.opener.as_deref())))
+        .integrator(Arc::new(Open::new(env, settings.opener.as_deref()))))
 }

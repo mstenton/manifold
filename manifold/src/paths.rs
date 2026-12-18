@@ -20,6 +20,23 @@ pub fn socket_path() -> Result<PathBuf, String> {
     Ok(runtime_dir()?.join(SOCKET_NAME))
 }
 
+/// The user's home folder, if the environment names one.
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+}
+
+/// `$XDG_CONFIG_HOME/manifold/init.lua` (default `~/.config`).
+pub fn config_file() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home().map(|h| h.join(".config")))?;
+    Some(config.join("manifold/init.lua"))
+}
+
 /// `$XDG_STATE_HOME/manifold/usage.json` (default `~/.local/state`).
 pub fn usage_file() -> Option<PathBuf> {
     let var = |name: &str| {

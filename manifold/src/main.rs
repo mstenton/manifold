@@ -29,6 +29,8 @@ enum Command {
     Daemon,
     /// What is running.
     Status,
+    /// Re-read init.lua and rebuild without restarting the daemon.
+    Reload,
     /// What was found, what is missing, and what that costs.
     Doctor,
     /// Everything in one domain, best first (for example `manifold list apps`).
@@ -78,6 +80,17 @@ fn run(cli: Cli) -> Result<(), String> {
             let checks = connect::connect()?.doctor().map_err(|e| e.to_string())?;
             output::doctor(&checks, cli.json);
             Ok(())
+        }
+        Command::Reload => {
+            let result = connect::connect()?.reload().map_err(|e| e.to_string())?;
+            output::reloaded(&result, cli.json);
+            match result {
+                Ok(()) => Ok(()),
+                Err(_) if cli.json => Err(String::new()),
+                Err(e) => Err(format!(
+                    "reload failed, still running what was loaded before: {e}"
+                )),
+            }
         }
         Command::List { domain, scope } => {
             let result = connect::connect()?

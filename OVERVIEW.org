@@ -6,9 +6,9 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: slice 01, milestone 3. Apps and files can be listed, searched, opened
-and (for folders) browsed from the CLI. Lua config and the rofi frontend are
-not built yet; see the end.
+Status: slice 01, milestone 4. Apps and files can be listed, searched, opened
+and (for folders) browsed from the CLI, and =init.lua= can add settings, items
+and actions. The rofi frontend is not built yet; see the end.
 
 * The shape
 One binary, =manifold=, plays two parts:
@@ -40,24 +40,48 @@ every =--json= output are *unstable* until 1.0.
   items, a shared in-memory walk for search, folder listings, and the
   =enter= integrator. Not specific to Linux; it depends on core and domains
   only.
+- =lua/= (=manifold-lua=): runs =init.lua= and turns it into data: settings,
+  items and action rules. It provides the declared items (a provider) and
+  offers the rules' actions (an adapter). It depends on core and domains
+  only; which plugin a setting reaches is the binary's decision.
 - =manifold/= (the binary): the CLI, the daemon's start-up, and the
   auto-start and version handshake. It is the only place that decides what
   gets registered (=manifold/src/daemon.rs=).
 
 A test (=manifold/tests/layout.rs=) reads the real dependency graph and fails
 if a crate depends on something its role doesn't allow. It already knows the
-rules for crates that don't exist yet (Lua).
+rules for crates that don't exist yet.
 
 * An item and its actions
 An item is what a client sees: =id=, =domain=, =type=, =label=, optional
 =detail= and =icon=, free-form =properties=, and a list of =actions=
-(=id= and =label=). The core never reads =properties=.
+(=id=, =label= and, for an action that carries its command, =params=). The
+core never reads =properties=.
 
 Actions are not stored on items. When an item goes out to a client, the core
 asks every adapter "what can be done with this item?" (using only its type and
 properties), then drops any action that no integrator says it can carry out
 right now. So a missing backend removes an action quietly, and no provider is
 involved in that decision.
+
+Adapters are asked in registration order, which is the order the actions are
+listed in (the first is the default). An action with the same id as an earlier
+one *replaces* it in place, so a later adapter can change what =open= does
+without moving it. =params= (an action's own parameters) hold text or a list
+of text only.
+
+** Ids belong to one provider
+No two providers may know the same item id, and nothing is resolved by
+"whichever provider answers first".
+- When a provider is registered, the core checks the ids it claims up front
+  (=Provider::claimed_ids=: a script's fixed items) against everything an
+  earlier provider can resolve, in both directions, and against the provider's
+  own list. A clash refuses the registration, with a message naming both
+  providers: =id 'x' is claimed by both provider 'lua' and provider
+  'filesystem'=.
+- Providers whose ids are only known by looking (every path, every desktop
+  entry) can't be checked up front. If two of them ever recognise the same id,
+  the =act= (or scoped query) that asks about it fails with the same message.
 
 * Apps
 ** Finding them
@@ -81,7 +105,8 @@ becomes id =kde-x.desktop=).
   when the daemon starts.
 
 ** Launching
-The =launch= action runs the app's =argv= through the process integrator:
+The =launch= action runs the app's =argv= (or, for an action that carries its
+own =argv= parameter, that) through the process integrator:
 its own session (=setsid=), stdio on =/dev/null=, working directory =$HOME=,
 reaped by a small thread. Closing a frontend never kills a launched app. The
 app inherits the *daemon's* environment, which is the environment of whichever
@@ -89,7 +114,7 @@ client started the daemon.
 
 ** Terminal apps
 Apps with =Terminal=true= run inside a terminal chosen in this order: the
-configured terminal (no config exists yet), =$TERMINAL=, =xdg-terminal-exec=,
+configured terminal (=settings.terminal=), =$TERMINAL=, =xdg-terminal-exec=,
 then =x-terminal-emulator, kitty, alacritty, foot, wezterm, gnome-terminal,
 konsole, xfce4-terminal, xterm=. Each known terminal gets its own "run this"
 flag; an unknown one gets =-e=. The terminal is chosen when the daemon starts.
@@ -197,9 +222,77 @@ scoped query, the scope's =parent=.
 
 ** Other requests
 =act= (carry out an action on an item id; the first offered action if none is
-named), =status=, =doctor=, =shutdown=. Any request sent before =hello= is
+named), =status=, =doctor=, =reload= (see below), =shutdown=. Any request sent before =hello= is
 refused. The =act_result= may carry =browse=, an id to look inside next. A
 successful =act= that was done (not a browse) counts as a use.
+
+** Reloading
+The daemon holds one engine (the registered providers, adapters and
+integrators). =reload= asks the binary to build a complete new one from the
+current configuration, and swaps it in only if that worked. A query or action
+already running finishes on the engine it started with. If building fails
+(a Lua error, an id clash), nothing changes, the client gets the reason, and
+=doctor= shows a =reload= line until a later reload works. If the config is
+already broken when the daemon starts, it starts on the defaults and says the
+same. A reload rebuilds everything, so the file walk starts again and
+searches are partial for a few seconds.
+
+* Lua configuration
+=$XDG_CONFIG_HOME/manifold/init.lua= (default =~/.config=) is optional. It
+runs when the daemon starts and on =manifold reload=, and produces data; *no
+Lua runs while a query is being answered*. Plain Lua works (loops, functions,
+=os.getenv=), plus one table, =manifold=:
+
+#+begin_src lua
+manifold.settings{
+  terminal   = "kitty",              -- terminal for apps that need one
+  opener     = "gio open",           -- opens files/folders (path appended)
+  file_roots = { "~", "/mnt/data" }, -- folders to search (default: home)
+  ignore     = { "*.o", "build/" },  -- extra gitignore-style patterns
+}
+
+manifold.item{                       -- anything, in any domain
+  id = "proj:manifold", label = "Manifold", domain = "files", type = "folder",
+  detail = "my project",             -- optional; so is icon
+  properties = { path = "~/Projects/manifold" },
+}
+
+manifold.action{                     -- a rule: offered on every matching item
+  id = "edit", label = "Edit in neovim",
+  applies_to = { domain = "files", type = "file", has = { "path" } },
+  run = { "kitty", "nvim", "{path}" },
+}
+#+end_src
+
+- =settings=: =terminal= and =opener= go to the freedesktop plugin,
+  =file_roots= and =ignore= to the filesystem plugin. Later calls change only
+  the keys they name; =~= means the home folder.
+- =item=: an item like any other, with the same actions its type gets. A
+  =files= item must be a =file= or =folder= with an absolute =path= property
+  (=~/= works); an =apps= item must be an =app= with a non-empty =argv= list.
+  Its =id= must not be known to any other provider (use a prefix such as
+  =proj:=; file ids are paths). Declared items are listed first and matched
+  by label and detail, but never appear inside a folder listing. Entering a
+  declared folder browses its real path.
+- =action=: a rule. =applies_to.domain= is required; =type= and =has= (a list
+  of property names that must exist) narrow it. =run= is the command, one
+  string per argument, no shell. ={name}= in a word is replaced by that
+  item's =id=, =label=, =detail= or a string, number or boolean property; if
+  an item has no such value the action isn't offered on it. ={{= and =}}= are
+  literal braces. A rule is not run through a terminal: write the terminal
+  into =run= (as above). The command is worked out when the item is listed and
+  travels in the action's =argv= parameter; the process integrator runs it,
+  detached, like an app. A rule with the id of a built-in action (say =open=)
+  replaces it in place; any other rule goes after the built-in ones, so it
+  never becomes the default action.
+- Mistakes name the function and the field
+  (=manifold.settings: unknown field `terminl`=), with the line of =init.lua=
+  for Lua errors.
+- The script gets =coroutine=, =table=, =string=, =utf8=, =math= and a trimmed
+  =os= (=getenv=, =date=, =time=, =clock=). There is no =io=, =require=,
+  =debug=, =load=, =dofile=, or any way to run a program or change a file. It
+  may run for 2 seconds and use 64 MB. Lua 5.4 is built in, so the system's
+  Lua doesn't matter.
 
 * The command line
 All take =--json= (the same objects the daemon sends; unstable).
@@ -212,6 +305,9 @@ All take =--json= (the same objects the daemon sends; unstable).
   silent on success, except that entering a folder prints =browse: <path>=;
   failure prints a message and exits 1. =--json= gives =ok=, and =browse=
   when there is one.
+- =manifold reload=: re-read =init.lua= and rebuild; prints =reloaded=, or
+  the reason and exit 1 (the old setup keeps running). =--json= gives =ok=
+  and, on failure, =error=.
 - =manifold status=, =manifold doctor=.
 
 Plain list output is one line per item: label, id, the action ids on offer.
@@ -223,7 +319,8 @@ whatever each component reports through its =diagnose()=: what was looked for,
 what was found, and what its absence costs. Today: the socket, the usage
 file, whether any domain is loaded, how many apps from how many directories,
 the app watcher, the terminal, the file index (entries, how long the walk
-took, how old it is) and the file opener.
+took, how old it is), the file opener, and where the config came from (or that
+there is none, or that the last reload failed and why).
 
 * Where to change what
 - A new kind of thing: implement =Provider= (items) and =Adapter= (actions)
@@ -238,12 +335,21 @@ took, how old it is) and the file opener.
 - How files are listed, matched and limited: =plugins/filesystem/src/provider.rs=
   and =listing.rs=.
 - How a file is opened: =plugins/freedesktop/src/open.rs=.
+- What =init.lua= can say and how mistakes are reported: =lua/src/script.rs=;
+  how a rule becomes an action: =lua/src/rules.rs=; what command runs:
+  =domains/src/commands.rs=, and how: =plugins/freedesktop/src/process.rs=.
+- What reload rebuilds, and which setting reaches which plugin:
+  =manifold/src/daemon.rs= (=assemble=). How the swap happens:
+  =core/src/server.rs=.
+- The id rule: =Registry::provider= in =core/src/plugin.rs=.
 - How usage affects order: =core/src/usage.rs= and =core/src/engine.rs=.
 - The wire format: =core/src/protocol.rs= (and keep the "unstable" docs).
 - How the daemon is started or replaced: =manifold/src/connect.rs=.
 
 * Not built yet
-Lua config (so no config file: the terminal, the file roots, extra ignores
-and the opener can't be set yet), the rofi-blocks frontend, icon lookup,
-=reload=, MIME types, and any way to stop the daemon from the CLI. There is no
-log file. Apps and files are not merged into one ranked list.
+The rofi-blocks frontend, icon lookup, MIME types, and any way to stop the
+daemon from the CLI. There is no log file. Apps and files are not merged into
+one ranked list. Lua cannot answer queries or decide actions per keystroke (a
+calculator provider, say); that needs its own plan. Reload does not reuse a
+finished file walk, and the daemon does not watch =init.lua= (run
+=manifold reload=).

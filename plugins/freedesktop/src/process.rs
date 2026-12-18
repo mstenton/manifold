@@ -1,4 +1,5 @@
-//! Carrying out app actions: start a process, fully detached.
+//! Carrying out actions that run a command (an app, or a configured action):
+//! start a process, fully detached.
 //!
 //! The process gets its own session and no stdio, so closing the frontend (or
 //! the terminal the daemon was first started from) never kills it. It inherits
@@ -9,7 +10,7 @@ use crate::env::Env;
 use crate::terminal::{self, Terminal};
 use manifold_core::protocol::Check;
 use manifold_core::{Action, Integrator, Item, Outcome};
-use manifold_domains::apps;
+use manifold_domains::commands;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -38,14 +39,14 @@ impl Integrator for Process {
         "process"
     }
 
-    /// Only for actions the apps domain gives a command, and only if a
+    /// Only for actions that have a command (see `commands::command_for`), and only if a
     /// terminal exists when the app needs one.
     fn can_run(&self, item: &Item, action: &Action) -> bool {
-        apps::command_for(item, action).is_some_and(|c| !c.terminal || self.terminal.is_some())
+        commands::command_for(item, action).is_some_and(|c| !c.terminal || self.terminal.is_some())
     }
 
     fn run(&self, item: &Item, action: &Action) -> Result<Outcome, String> {
-        let command = apps::command_for(item, action)
+        let command = commands::command_for(item, action)
             .ok_or_else(|| format!("'{}' has no command to run", action.id))?;
         let argv = if command.terminal {
             let terminal = self

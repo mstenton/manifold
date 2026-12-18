@@ -72,6 +72,7 @@ fn rig(settings: Settings) -> Rig {
     let engine = Engine::new(
         Registry::new()
             .provider(fs.clone())
+            .unwrap()
             .adapter(Arc::new(FilesAdapter))
             .integrator(Arc::new(Navigate)),
     );
@@ -257,6 +258,7 @@ fn later_queries_and_other_clients_reuse_the_same_walk() {
     let other = Engine::new(
         Registry::new()
             .provider(r.fs.clone())
+            .unwrap()
             .adapter(Arc::new(FilesAdapter)),
     );
     let mut count = 0;

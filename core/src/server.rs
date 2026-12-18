@@ -3,8 +3,8 @@
 //! One thread reads each connection. Queries and actions run on their own
 //! threads so a slow one never blocks the next request from that client.
 //! Everything a client does is held in that connection's `ClientState`;
-//! the only things shared between clients are the read-only [`Engine`] and
-//! counters.
+//! the only things shared between clients are the [`Engine`] (read-only; a
+//! reload swaps in a whole new one) and counters.
 
 use crate::engine::Engine;
 use crate::plugin::{Cancel, Outcome, Registry};
@@ -14,7 +14,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 pub const SOCKET_NAME: &str = "manifold.sock";
@@ -50,8 +50,29 @@ pub fn bind(dir: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
+/// How the daemon rebuilds itself on `reload`: a function that builds a
+/// fresh [`Registry`] from the current configuration, or says why it can't.
+pub type Rebuild = Box<dyn Fn() -> Result<Registry, String> + Send + Sync>;
+
+/// What `serve` needs beyond the registry. The default can't reload.
+#[derive(Default)]
+pub struct Reload {
+    /// Builds the replacement registry. `None`: reloading is refused.
+    pub rebuild: Option<Rebuild>,
+    /// Why the registry given to `serve` is not what was asked for (for
+    /// example a broken config file that was replaced by defaults). Shown by
+    /// `doctor` until a reload succeeds.
+    pub problem: Option<String>,
+}
+
 struct Shared {
-    engine: Engine,
+    /// The current engine. Queries and actions clone the `Arc` and keep using
+    /// the engine they started with; a reload only changes what the *next*
+    /// request gets. The old one is dropped when its last user finishes.
+    engine: RwLock<Arc<Engine>>,
+    reload: Reload,
+    problem: Mutex<Option<String>>,
+    reloading: Mutex<()>,
     info: ServerInfo,
     socket_path: PathBuf,
     started: Instant,
@@ -61,13 +82,26 @@ struct Shared {
 
 /// Serve until a client sends `shutdown`. Removes the socket on the way out.
 pub fn serve(registry: Registry, info: ServerInfo, listener: UnixListener) -> io::Result<()> {
+    serve_with(registry, Reload::default(), info, listener)
+}
+
+/// Like [`serve`], with a way to rebuild the registry on `reload`.
+pub fn serve_with(
+    registry: Registry,
+    mut reload: Reload,
+    info: ServerInfo,
+    listener: UnixListener,
+) -> io::Result<()> {
     let socket_path = listener
         .local_addr()?
         .as_pathname()
         .map(Path::to_path_buf)
         .ok_or_else(|| io::Error::other("listener has no path"))?;
     let shared = Arc::new(Shared {
-        engine: Engine::new(registry),
+        engine: RwLock::new(Arc::new(Engine::new(registry))),
+        problem: Mutex::new(reload.problem.take()),
+        reload,
+        reloading: Mutex::new(()),
         info,
         socket_path: socket_path.clone(),
         started: Instant::now(),
@@ -85,6 +119,42 @@ pub fn serve(registry: Registry, info: ServerInfo, listener: UnixListener) -> io
     }
     let _ = std::fs::remove_file(&socket_path);
     Ok(())
+}
+
+impl Shared {
+    fn engine(&self) -> Arc<Engine> {
+        Arc::clone(&self.engine.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Build a new registry and, only if that worked, swap it in. A failed
+    /// reload changes nothing but the problem `doctor` reports.
+    fn reload(&self) -> Result<(), String> {
+        let _one_at_a_time = self.reloading.lock().unwrap_or_else(|e| e.into_inner());
+        let rebuilt = match &self.reload.rebuild {
+            Some(rebuild) => rebuild(),
+            None => Err("this daemon cannot reload".into()),
+        };
+        let mut problem = self.problem.lock().unwrap_or_else(|e| e.into_inner());
+        match rebuilt {
+            Ok(registry) => {
+                *self.engine.write().unwrap_or_else(|e| e.into_inner()) =
+                    Arc::new(Engine::new(registry));
+                *problem = None;
+                Ok(())
+            }
+            Err(e) => {
+                *problem = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 /// Shared handle for writing one reply line at a time to a client.
@@ -217,7 +287,7 @@ fn handle_request(
         Request::Act { id, item, action } => {
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
-                let result = shared.engine.act(&item, action.as_deref());
+                let result = shared.engine().act(&item, action.as_deref());
                 let (browse, error) = match result {
                     Ok(Outcome::Browse(target)) => (Some(target), None),
                     Ok(Outcome::Done) => (None, None),
@@ -239,7 +309,7 @@ fn handle_request(
                 version: shared.info.version.clone(),
                 uptime_s: shared.started.elapsed().as_secs(),
                 clients: shared.clients.load(Ordering::SeqCst),
-                components: shared.engine.components(),
+                components: shared.engine().components(),
             },
         }),
         Request::Doctor { id } => {
@@ -247,8 +317,29 @@ fn handle_request(
                 "socket",
                 shared.socket_path.display().to_string(),
             )];
-            checks.extend(shared.engine.doctor());
+            if let Some(problem) = shared.problem() {
+                checks.push(Check {
+                    name: "reload".into(),
+                    state: crate::protocol::CheckState::Degraded,
+                    detail: format!("{problem}; still running what was loaded before"),
+                    cost: Some("changes to the configuration have not taken effect".into()),
+                });
+            }
+            checks.extend(shared.engine().doctor());
             writer.send(&Response::Doctor { id, checks })
+        }
+        Request::Reload { id } => {
+            let (shared, writer) = (Arc::clone(shared), writer.clone());
+            std::thread::spawn(move || {
+                let error = shared.reload().err();
+                writer.send(&Response::ActResult {
+                    id,
+                    ok: error.is_none(),
+                    error,
+                    browse: None,
+                });
+            });
+            true
         }
         Request::Shutdown { id } => {
             writer.send(&Response::ActResult {
@@ -282,7 +373,7 @@ fn run_query(
     target: &QueryTarget,
     cancel: &Cancel,
 ) {
-    let outcome = shared.engine.query(
+    let outcome = shared.engine().query(
         target.text,
         target.domain,
         target.scope,

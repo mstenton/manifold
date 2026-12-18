@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// A thing Manifold knows about (an app, a file, a folder).
 ///
@@ -46,11 +47,26 @@ impl Item {
     }
 }
 
-/// Something that can be done with an item. No parameters in 0.x.
+/// Something that can be done with an item.
+///
+/// `params` carries what whoever offered the action already worked out for
+/// this item (for a configured action, the command to run). It is plain,
+/// documented data, not a general bag: see [`Param`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Param>,
+}
+
+/// A parameter value: text, or a list of text. Nothing else, on purpose; a
+/// richer shape needs a plan of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Param {
+    Text(String),
+    List(Vec<String>),
 }
 
 impl Action {
@@ -58,6 +74,21 @@ impl Action {
         Action {
             id: id.into(),
             label: label.into(),
+            params: BTreeMap::new(),
+        }
+    }
+
+    /// This action with one more parameter.
+    pub fn with_param(mut self, name: impl Into<String>, value: Param) -> Self {
+        self.params.insert(name.into(), value);
+        self
+    }
+
+    /// A list parameter, if there is one by that name.
+    pub fn list_param(&self, name: &str) -> Option<&[String]> {
+        match self.params.get(name)? {
+            Param::List(list) => Some(list),
+            Param::Text(_) => None,
         }
     }
 }

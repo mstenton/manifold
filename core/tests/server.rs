@@ -148,7 +148,7 @@ fn socket_is_private() {
 
 #[test]
 fn a_newer_query_cancels_the_older_one() {
-    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)));
+    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)).unwrap());
     let mut c = client(&socket);
     let slow = c.start_query("slow").unwrap();
     let fast = c.start_query("fast").unwrap();
@@ -204,7 +204,7 @@ fn old_generations_are_refused() {
 
 #[test]
 fn clients_do_not_affect_each_other() {
-    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)));
+    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)).unwrap());
     let mut a = client(&socket);
     let mut b = client(&socket);
     // Both use generation 1. B's query must not cancel A's.
@@ -232,7 +232,7 @@ fn clients_do_not_affect_each_other() {
 
 #[test]
 fn partial_flag_reaches_the_client() {
-    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)));
+    let (_dir, socket) = start(Registry::new().provider(Arc::new(Fake)).unwrap());
     let mut c = client(&socket);
     let r = c.query("partial").unwrap();
     assert!(r.partial);
@@ -251,6 +251,7 @@ fn actions_need_an_adapter_and_an_integrator_that_can_run_them() {
     let (_d, socket) = start(
         Registry::new()
             .provider(Arc::new(Fake))
+            .unwrap()
             .adapter(Arc::new(Greets))
             .integrator(Arc::new(GreeterHandle(Arc::clone(&working)))),
     );
@@ -267,6 +268,7 @@ fn actions_need_an_adapter_and_an_integrator_that_can_run_them() {
     let (_d, socket) = start(
         Registry::new()
             .provider(Arc::new(Fake))
+            .unwrap()
             .adapter(Arc::new(Greets))
             .integrator(Arc::new(GreeterHandle(broken))),
     );
@@ -324,6 +326,7 @@ fn results_are_ordered_by_score_then_by_how_much_you_use_them() {
     let (_d, socket) = start(
         Registry::new()
             .provider(Arc::new(Ranked))
+            .unwrap()
             .adapter(Arc::new(Greets))
             .integrator(Arc::new(GreeterHandle(greeter))),
     );
@@ -340,7 +343,7 @@ fn results_are_ordered_by_score_then_by_how_much_you_use_them() {
 
 #[test]
 fn a_domain_limited_query_only_asks_providers_that_serve_it() {
-    let (_d, socket) = start(Registry::new().provider(Arc::new(Ranked)));
+    let (_d, socket) = start(Registry::new().provider(Arc::new(Ranked)).unwrap());
     let mut c = client(&socket);
     assert_eq!(c.query_in(Some("alpha"), "x").unwrap().items.len(), 3);
     assert!(c.query_in(Some("beta"), "x").unwrap().items.is_empty());
@@ -451,7 +454,9 @@ fn a_scoped_query_lists_inside_an_item_and_reports_its_parent() {
     let (_d, socket) = start(
         Registry::new()
             .provider(Arc::new(Bystander(Arc::clone(&calls))))
+            .unwrap()
             .provider(Arc::new(Tree))
+            .unwrap()
             .adapter(Arc::new(Entering))
             .integrator(Arc::new(Navigator)),
     );
@@ -479,6 +484,7 @@ fn entering_a_folder_says_where_to_browse_and_does_not_count_as_use() {
     let (_d, socket) = start(
         Registry::new()
             .provider(Arc::new(Tree))
+            .unwrap()
             .adapter(Arc::new(Entering))
             .integrator(Arc::new(Navigator)),
     );

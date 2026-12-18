@@ -96,3 +96,17 @@ pub fn acted(
         println!("browse: {browse}");
     }
 }
+
+/// `--json` prints `{"ok": true}` or `{"ok": false, "error": ...}`; plain
+/// output says so on success and leaves the failure to the caller.
+pub fn reloaded(result: &Result<(), String>, json: bool) {
+    if json {
+        let value = match result {
+            Ok(()) => serde_json::json!({"ok": true}),
+            Err(e) => serde_json::json!({"ok": false, "error": e}),
+        };
+        println!("{value}");
+    } else if result.is_ok() {
+        println!("reloaded");
+    }
+}

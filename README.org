@@ -7,12 +7,13 @@ them. It is written in Rust. See [[file:OVERVIEW.org][OVERVIEW.org]] for how it 
 [[file:docs/FOUNDATION.org][docs/FOUNDATION.org]] for the ideas behind it.
 
 *Status:* early. Apps can be listed, searched and launched from the command
-line, and files can be listed, searched and opened. Lua config and the rofi
-frontend are not built yet. The wire protocol, JSON output
-and Lua surface are unstable until 1.0.
+line, and files can be listed, searched and opened. =init.lua= can add
+settings, items and actions. The rofi frontend is not built yet. The wire
+protocol, JSON output and Lua surface are unstable until 1.0.
 
 * Build
-You need a Rust toolchain (stable). Then:
+You need a Rust toolchain (stable) and a C compiler (the Lua interpreter is
+built in, so no system Lua is needed). Then:
 #+begin_src sh
 cargo build --release
 #+end_src
@@ -51,6 +52,28 @@ Apps that need a terminal use =$TERMINAL=, then =xdg-terminal-exec=, then the
 first of kitty, alacritty, foot, wezterm, gnome-terminal, konsole,
 xfce4-terminal, xterm that is installed. If none is, those apps can't be
 launched and =manifold doctor= says so.
+
+* Configure
+Everything works with no config. To change something, write
+=~/.config/manifold/init.lua= (or under =$XDG_CONFIG_HOME=) and run
+=manifold reload=; a broken file changes nothing and =manifold doctor= says
+what's wrong.
+
+#+begin_src lua
+manifold.settings{ terminal = "kitty", file_roots = { "~", "/mnt/data" } }
+
+-- pin a folder so it shows up in lists and searches
+manifold.item{ id = "proj:manifold", label = "Manifold", domain = "files",
+               type = "folder", properties = { path = "~/Projects/manifold" } }
+
+-- offer an extra action on every file
+manifold.action{ id = "edit", label = "Edit in neovim",
+                 applies_to = { domain = "files", type = "file" },
+                 run = { "kitty", "nvim", "{path}" } }
+#+end_src
+
+The whole surface (what each call takes, what the script may use) is in
+[[file:OVERVIEW.org][OVERVIEW.org]] under "Lua configuration".
 
 * Develop
 #+begin_src sh

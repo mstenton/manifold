@@ -103,6 +103,15 @@ pub trait Provider: Send + Sync {
     fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink);
     /// Find an item again by the id this provider gave it, so it can be acted on.
     fn resolve(&self, id: &str) -> Option<Item>;
+    /// Ids this provider can name up front (a script's fixed items, say). The
+    /// core checks them when the provider is registered: no id may be claimed
+    /// twice, by this provider or by another. A provider whose ids are only
+    /// known by looking (files, desktop entries) leaves this empty; those are
+    /// caught if two providers ever resolve the same id (see
+    /// [`id_clash`]).
+    fn claimed_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// The id of the thing containing `id`, if this provider knows it. Lets a
     /// client offer "back" without knowing what a parent is.
     fn parent(&self, _id: &str) -> Option<String> {
@@ -140,7 +149,7 @@ pub struct Registry {
     pub(crate) providers: Vec<Arc<dyn Provider>>,
     pub(crate) adapters: Vec<Arc<dyn Adapter>>,
     pub(crate) integrators: Vec<Arc<dyn Integrator>>,
-    pub(crate) usage: crate::usage::Usage,
+    pub(crate) usage: Arc<crate::usage::Usage>,
 }
 
 impl Registry {
@@ -148,9 +157,32 @@ impl Registry {
         Self::default()
     }
 
-    pub fn provider(mut self, p: Arc<dyn Provider>) -> Self {
+    /// Add a provider, unless an id it claims is already known to another
+    /// provider (or is claimed twice). Nothing is added on error; the message
+    /// names both providers.
+    ///
+    /// The rule is "no id may be known to two providers": a claim clashes
+    /// with whatever an earlier provider can [`resolve`](Provider::resolve),
+    /// and with an earlier provider's own claims resolving here.
+    pub fn provider(mut self, p: Arc<dyn Provider>) -> Result<Self, String> {
+        let mut seen = std::collections::HashSet::new();
+        for id in p.claimed_ids() {
+            if !seen.insert(id.clone()) {
+                return Err(id_clash(&id, p.name(), p.name()));
+            }
+            if let Some(other) = self.providers.iter().find(|q| q.resolve(&id).is_some()) {
+                return Err(id_clash(&id, other.name(), p.name()));
+            }
+        }
+        for q in &self.providers {
+            for id in q.claimed_ids() {
+                if p.resolve(&id).is_some() {
+                    return Err(id_clash(&id, q.name(), p.name()));
+                }
+            }
+        }
         self.providers.push(p);
-        self
+        Ok(self)
     }
 
     pub fn adapter(mut self, a: Arc<dyn Adapter>) -> Self {
@@ -164,8 +196,22 @@ impl Registry {
     }
 
     /// Where usage counts are kept. Without this they live in memory only.
-    pub fn usage(mut self, usage: crate::usage::Usage) -> Self {
-        self.usage = usage;
+    /// Pass an `Arc` to share one set of counts between registries, as a
+    /// reload does, so a count recorded mid-reload is not lost.
+    pub fn usage(mut self, usage: impl Into<Arc<crate::usage::Usage>>) -> Self {
+        self.usage = usage.into();
         self
+    }
+}
+
+/// The one message for "two providers know the same id", used when a
+/// provider is registered and when an id turns out to be ambiguous later.
+/// `first` and `second` are provider names (equal when one provider claims an
+/// id twice).
+pub fn id_clash(id: &str, first: &str, second: &str) -> String {
+    if first == second {
+        format!("id '{id}' is claimed twice by provider '{first}'")
+    } else {
+        format!("id '{id}' is claimed by both provider '{first}' and provider '{second}'")
     }
 }

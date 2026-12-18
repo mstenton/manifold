@@ -2,12 +2,15 @@
 //! is registered with the core.
 
 use crate::{identity, paths};
+use manifold_core::server::Reload;
 use manifold_core::{Registry, Usage, server};
 use manifold_domains::apps::AppsAdapter;
 use manifold_domains::files::FilesAdapter;
+use manifold_lua as lua;
 use manifold_plugin_filesystem as filesystem;
 use manifold_plugin_freedesktop as freedesktop;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,30 +25,60 @@ pub fn run() -> Result<(), String> {
         None => return Ok(()), // another daemon is running; nothing to do
     };
 
-    let registry = registry();
+    let usage = Arc::new(paths::usage_file().map_or_else(Usage::in_memory, Usage::persistent));
+    // A broken config must not stop the daemon: start on the defaults and
+    // let `doctor` say what is wrong until a reload succeeds.
+    let (registry, problem) = match build(&usage) {
+        Ok(registry) => (registry, None),
+        Err(problem) => (assemble(&usage, &lua::Config::default())?, Some(problem)),
+    };
+    let reload = Reload {
+        rebuild: Some(Box::new(move || build(&usage))),
+        problem,
+    };
     let listener = server::bind(&dir).map_err(|e| format!("cannot bind socket: {e}"))?;
-    let result = server::serve(registry, identity::server_info(), listener);
+    let result = server::serve_with(registry, reload, identity::server_info(), listener);
     drop(lock);
     result.map_err(|e| format!("server stopped: {e}"))
 }
 
+/// Read the configuration and build what the daemon is made of from it. Used
+/// at start-up and by every `reload`; an `Err` means "keep what is running".
+fn build(usage: &Arc<Usage>) -> Result<Registry, String> {
+    let config = match paths::config_file() {
+        Some(path) => lua::load(&path, paths::home().as_deref())?,
+        None => lua::Config::default(),
+    };
+    assemble(usage, &config)
+}
+
 /// What this daemon is made of. The one place that names plugins: the core
-/// knows none of them, and plugins know nothing of each other.
-fn registry() -> Registry {
-    let usage = paths::usage_file().map_or_else(Usage::in_memory, Usage::persistent);
-    let registry = Registry::new().usage(usage);
+/// knows none of them, and plugins know nothing of each other. Settings from
+/// the configuration are handed to the plugin each one belongs to here.
+fn assemble(usage: &Arc<Usage>, config: &lua::Config) -> Result<Registry, String> {
+    let settings = &config.settings;
+    let registry = Registry::new().usage(Arc::clone(usage));
+    let registry = lua::register_items(registry, config)?;
     let registry = freedesktop::register(
         registry,
         freedesktop::Env::from_process(),
-        &freedesktop::Settings::default(),
-    );
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|h| h.is_absolute());
-    let registry = filesystem::register(registry, filesystem::Settings::new(home));
-    registry
+        &freedesktop::Settings {
+            terminal: settings.terminal.clone(),
+            opener: settings.opener.clone(),
+        },
+    )?;
+    let mut files = filesystem::Settings::new(paths::home());
+    if let Some(roots) = &settings.file_roots {
+        files.roots = roots.iter().map(PathBuf::from).collect();
+    }
+    files.extra_ignore = settings.ignore.clone();
+    let registry = filesystem::register(registry, files)?;
+    // The script's rules come after the built-in adapters, so a rule with a
+    // built-in action's id replaces it and any other rule adds to the end.
+    let registry = registry
         .adapter(Arc::new(AppsAdapter))
-        .adapter(Arc::new(FilesAdapter))
+        .adapter(Arc::new(FilesAdapter));
+    Ok(lua::register_actions(registry, config))
 }
 
 fn lock(path: &std::path::Path) -> Result<Option<File>, String> {

@@ -62,7 +62,9 @@ impl World {
 
     fn engine(&self, env: Env) -> Engine {
         Engine::new(
-            register(Registry::new(), env, &Settings::default()).adapter(Arc::new(AppsAdapter)),
+            register(Registry::new(), env, &Settings::default())
+                .unwrap()
+                .adapter(Arc::new(AppsAdapter)),
         )
     }
 }
@@ -288,6 +290,7 @@ fn new_apps_appear_and_removed_apps_disappear_without_a_restart() {
     let engine = Engine::new(
         Registry::new()
             .provider(provider.clone())
+            .unwrap()
             .adapter(Arc::new(AppsAdapter)),
     );
     assert_eq!(ids(&list(&engine, "")), ["old.desktop"]);

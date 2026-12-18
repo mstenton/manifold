@@ -6,7 +6,7 @@ A journal, not rules. A later slice may overturn anything here; if it does,
 it says so. This slice is release 0.1.0: a launcher for apps and files,
 searched and opened from rofi through rofi-blocks, with Lua for config.
 
-Milestones done so far: 0, 1, 2 and 3 (the files domain; Lua is now 4). The rest of this document is added as each
+Milestones done so far: 0, 1, 2, 3 (the files domain) and 4 (Lua). The rest of this document is added as each
 milestone finishes.
 
 * Goal
@@ -390,6 +390,166 @@ run the real CLI over a private home with a fake =xdg-open=.
 - Reporting a missing search root when only some of several roots exist
   (=doctor= only says so when none exist).
 - Merging apps and files into one ranked list (milestone 5 decides).
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 4: Lua configuration
+** What was built
+See [[file:../../OVERVIEW.org][OVERVIEW.org]] ("Lua configuration") for the surface as it is now.
+- New crate =manifold-lua= (=lua/=): runs =init.lua= with mlua (Lua 5.4,
+  vendored, so it needs a C compiler to build and no system Lua), and turns
+  it into =Config=: settings, items and action rules. It supplies a provider
+  (the declared items) and an adapter (the rules' actions).
+- =manifold-domains=: a =commands= module. =command_for(item, action)= says
+  what to run: the action's own =argv= parameter if it has one, else the
+  domain's (an app's =launch=). The process integrator now asks it, so it runs
+  Lua actions and apps through one path.
+- Core: =Action.params= (=Param= is text or a list of text, nothing else);
+  =Provider::claimed_ids= and a fallible =Registry::provider= (the id rule,
+  below); =Engine::resolve= (ambiguity is an error); =server::serve_with=,
+  =Reload= and the =reload= request; a =reload= check in =doctor=; in-place
+  replacement of an action by a later adapter.
+- Binary: =daemon.rs= reads the config and builds everything in =assemble=;
+  =manifold reload=.
+- Tests: 133 in total (90 before), stable across three runs. New: 22 in the
+  Lua crate (sandbox, limits, every mistake message, placeholders), 10 in core
+  (the id rule both ways, reload swap, failed and clashing reloads,
+  start-up problem, in-place action replacement, params on the wire), 3 in
+  domains (commands) and 8 through the real binary (=manifold/tests/lua.rs=).
+
+** Decisions and why
+- *Two providers may never know the same id (Marcus's addition; this
+  overturns milestone 3's "first answer wins").* The check is in the core,
+  once, and Lua has no check of its own. A provider that can name ids up front
+  (=claimed_ids=) is checked when it is registered, against whatever every
+  earlier provider can =resolve=, in both directions, and against its own list;
+  the error names both providers. Providers that can only recognise an id by
+  looking (a path on disk, a desktop entry) can't list theirs, so for them
+  the same message comes at use: =Engine::resolve= asks every provider and
+  fails if two know the id, instead of taking the first. Both paths use one
+  function (=id_clash=) for the message.
+  Cost: =act= now asks every provider to resolve, not stopping at the first
+  (one cheap metadata call for the filesystem). Not covered: a desktop entry
+  installed *later* with the same id as a script item shows up as two items
+  in a listing; =act= on it says why it can't pick. A script item that
+  shares a path-shaped id with a real file is refused at load.
+- *=Registry::provider= returns a =Result=.* A plugin's =register= therefore
+  does too. The alternative, collecting errors and failing later, hides the
+  mistake from the code that made it.
+- *Declarative only, rules, plain params (all Marcus, approved before).* A
+  script's =run= is a list of words with ={name}= placeholders filled from the
+  item in the Lua adapter, so the action reaching the integrator already
+  carries its finished command. Nothing in the Lua crate starts a process.
+  A placeholder with no value on an item means "this rule doesn't apply to
+  it", which is how an =edit= rule quietly skips things without a =path=.
+- *No terminal flag on a rule.* The approved plan said params are text or
+  lists of text. A boolean would have been a third kind, for something the
+  script can already say (=run = {"kitty", "nvim", "{path}"}=).
+- *A rule with a built-in id replaces it in place; any other goes last.* The
+  first adapter used to win on a duplicate id, which would have meant either
+  the built-in =open= always beating the user's or the user's rule becoming
+  every item's default. Now a later adapter replaces an earlier action of the
+  same id where it stands (=Engine::decorate=), and the binary registers the
+  script's rules last. Found by a test: with the rules first, an =edit= rule
+  was the default action for every file.
+- *The script gets a cut-down Lua.* No =io=, =package=, =debug=, =load=,
+  =dofile=; =os= keeps =getenv=, =date=, =time=, =clock=. A hook stops it
+  after 2 s (a =while true= must not hang the daemon or a reload) and a memory
+  limit of 64 MB. The script is the user's own, so this isn't a security
+  boundary against them; it keeps configuration from doing things, so that a
+  rule is the only way Manifold ever runs a command.
+- *Unknown keys are errors.* Every =manifold.*= call deserialises into a
+  struct that denies unknown fields, so a typo (=terminl=) names itself
+  instead of silently doing nothing.
+- *A broken config never stops the daemon.* At start-up it falls back to the
+  defaults and =doctor= says why; a failed =reload= changes nothing. Both go
+  through the same =Reload.problem= line, until a reload works.
+- *Reload builds a whole new engine.* Not patching the old one: one
+  =assemble= function is both start-up and reload, so they can't drift. The
+  cost is that the file walk restarts (a few seconds of partial results). A
+  query already running keeps the engine it started with.
+- *Runtime directory stays =manifold= (Marcus).* v3 replaces v2, so the
+  shared directory name is fine, and the question from milestone 2 is closed.
+- *Usage counts are one shared object across reloads* (=Arc<Usage>=), so a
+  count recorded while a reload is happening isn't lost.
+- *Lua folder items are =files= items.* =domain = "files"=, =type = "folder"=,
+  a =path= property. They get =enter= and =open= from the files adapter like
+  any folder; =enter= returns the path, so browsing goes to the real folder.
+  Listing *inside* a declared folder by its script id (=--in proj:x=) shows
+  nothing, because the filesystem plugin lists by path; use the path.
+
+** What we learned
+- Registering the script's adapter first (so it could override) made its =edit=
+  action the default for files. The in-place replacement rule came from that.
+- mlua error text carries its own stack traceback; =clean= keeps the reason
+  and the lines from =init.lua=.
+- mlua's =serialize= feature turns a Lua table into a typed Rust struct (or
+  =serde_json::Value= for free-form =properties=) in one call, which is what
+  makes "unknown field" errors free.
+- Real home (private runtime and config, counts only): the daemon started and
+  answered =status= in 27 ms with a config loaded; =reload= took 14 ms (the
+  walk then starts over); a declared folder listed first with =enter, open=;
+  a broken script left the old setup running and said =manifold.item:
+  deserialize error: missing field `label'= with the script line.
+
+** Walkthrough: editing =init.lua= and running =manifold reload=
+1. =main.rs= sends ={"type":"reload","id":2}=.
+2. =handle_request= spawns a thread and calls =Shared::reload=, which takes a
+   lock so two reloads never overlap.
+3. It calls the closure the binary gave it, =daemon::build=. That finds
+   =init.lua=, and =lua::load= runs it in a sandbox. Each =manifold.item{...}=
+   call lands in a Rust closure that turns the Lua table into a struct,
+   checks it (a files item needs an absolute =path=) and pushes it.
+4. =assemble= registers things in order: the script's items (the id check
+   runs here), freedesktop with the script's =terminal= and =opener=, the
+   filesystem with its =file_roots= and =ignore= (a new walk starts), the
+   built-in adapters, then the script's rules.
+5. If any step failed, the lock is released with the old engine untouched and
+   the error is stored for =doctor=; the client gets ={"ok":false,"error":...}=.
+6. Otherwise the new engine is swapped in under a write lock held for one
+   assignment. A query that began a moment ago still holds the old one; when
+   it ends the old engine drops, which stops the old walk.
+7. =act proj:manifold open= next resolves the id (one provider knows it), the
+   files adapter offers =open=, and the =Open= integrator runs the
+   configured opener.
+
+*Where to change it.* The surface: =lua/src/script.rs=. Which setting goes
+where: =assemble= in =daemon.rs=. The id rule: =Registry::provider=.
+
+*Which test catches a mistake.* =reload_applies_changes_and_a_bad_edit_changes_nothing=
+(=manifold/tests/lua.rs=) runs this through the real CLI. The id rule:
+=two_providers_claiming_one_id_is_refused_naming_both= and the tests beside it in
+=core/tests/ids_and_reload.rs=, and =an_id_another_provider_already_uses_is_refused_naming_both=
+through the binary.
+
+** Reading the Rust (notes for Marcus)
+- =Rc<RefCell<Collected>>= (=script.rs=): the Lua functions are closures
+  that all push into one list. =Rc= is a shared pointer (single thread; Lua
+  isn't =Send= here) and =RefCell= checks at run time that only one closure
+  borrows it at a time. Contrast the =Arc<Mutex<..>>= in the server, which
+  is the same idea across threads.
+- =#[serde(deny_unknown_fields)]= on a struct makes deserialising fail on an
+  unexpected key. That one attribute is the typo check.
+- =Registry::provider(self, ..) -> Result<Self, String>=: it takes the
+  registry by value and gives it back inside =Ok=, so on =Err= the half-built
+  registry is simply gone. The =?= operator in =assemble= passes the error
+  up.
+- =RwLock<Arc<Engine>>=: the lock guards only *which* engine is current.
+  Readers clone the =Arc= (cheap) and drop the lock, so a long query never
+  blocks a reload.
+
+** Left out on purpose (ideas, not built)
+- Lua per query (a calculator, a provider that answers as you type): needs
+  its own plan, including keeping keystrokes fast.
+- Watching =init.lua= and reloading by itself; reusing a finished file walk
+  when the roots didn't change.
+- =require= or splitting the config across files.
+- A terminal flag on rules, callbacks, and any item or action property that
+  isn't text, a list of text, or (for item properties) plain JSON data.
+- Listing inside a declared folder by its script id.
+- A desktop entry installed later clashing with a script id is only noticed
+  when acted on.
 
 ** Proposed changes to FOUNDATION.org
 None.

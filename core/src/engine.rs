@@ -3,7 +3,7 @@
 //! or integrator.
 
 use crate::model::{Action, Item};
-use crate::plugin::{Cancel, Outcome, Query, Registry, Sink};
+use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
 use crate::protocol::{Check, Component};
 
 pub struct Engine {
@@ -25,7 +25,12 @@ impl Engine {
     }
 
     /// Fill in an item's actions: what adapters offer, minus anything no
-    /// integrator can carry out right now.
+    /// integrator can carry out right now. Adapters are asked in
+    /// registration order, which is the order actions are listed in (the
+    /// first is the default). An action with the same id as an earlier
+    /// one *replaces* it, in its place, so a later adapter (the user's
+    /// configuration) can change what `open` does without changing where
+    /// `open` is in the list.
     pub fn decorate(&self, item: &mut Item) {
         let mut actions: Vec<Action> = Vec::new();
         for adapter in &self.registry.adapters {
@@ -35,8 +40,12 @@ impl Engine {
                     .integrators
                     .iter()
                     .any(|i| i.can_run(item, &action));
-                if runnable && !actions.iter().any(|a| a.id == action.id) {
-                    actions.push(action);
+                if !runnable {
+                    continue;
+                }
+                match actions.iter_mut().find(|a| a.id == action.id) {
+                    Some(existing) => *existing = action,
+                    None => actions.push(action),
                 }
             }
         }
@@ -58,12 +67,7 @@ impl Engine {
         let mut domain = domain.map(String::from);
         let mut parent = None;
         if let Some(scope) = scope {
-            let Some(item) = self
-                .registry
-                .providers
-                .iter()
-                .find_map(|p| p.resolve(scope))
-            else {
+            let Ok(Some(item)) = self.resolve(scope) else {
                 return QueryOutcome::default();
             };
             domain = Some(item.domain);
@@ -104,14 +108,26 @@ impl Engine {
         QueryOutcome { partial, parent }
     }
 
+    /// Find the item with this id. Every provider is asked; if two know it
+    /// the answer is an error naming both, never "whichever came first".
+    fn resolve(&self, id: &str) -> Result<Option<Item>, String> {
+        let mut found: Option<(&str, Item)> = None;
+        for provider in &self.registry.providers {
+            if let Some(item) = provider.resolve(id) {
+                if let Some((first, _)) = &found {
+                    return Err(id_clash(id, first, provider.name()));
+                }
+                found = Some((provider.name(), item));
+            }
+        }
+        Ok(found.map(|(_, item)| item))
+    }
+
     /// Carry out `action` (default: the first offered) on the item with `id`.
     /// Only an action that was `Done` counts as use; browsing does not.
     pub fn act(&self, id: &str, action: Option<&str>) -> Result<Outcome, String> {
         let mut item = self
-            .registry
-            .providers
-            .iter()
-            .find_map(|p| p.resolve(id))
+            .resolve(id)?
             .ok_or_else(|| format!("no such item: {id}"))?;
         self.decorate(&mut item);
         let action = match action {
