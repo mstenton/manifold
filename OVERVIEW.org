@@ -6,11 +6,11 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: release 0.1.0 (slice 01); slice 02 (commands) is in progress and adds
-prefixes, the act context, running commands with their output, history and
-configurable defaults (the rofi polish and the release work are not done yet). Manifold finds apps and files, and lets you
-launch, open and browse them from the command line or from rofi. =init.lua=
-adds settings, items and actions.
+Status: the code is 0.2.0 (slice 02, commands) pending release; the last tagged
+release is 0.1.0. Manifold finds apps and files and runs shell commands, and
+lets you launch, open, browse and run them from the command line or from rofi.
+Type =>= and a command line to run it (see Commands). =init.lua= adds settings,
+items, actions, prefixes, the shell and default actions.
 
 * The shape
 One binary, =manifold=, plays two parts:
@@ -241,7 +241,8 @@ command.
   running runs, matching remembered commands, then matching ended runs (so an
   old output page can be found again). =manifold list commands=: running,
   remembered, ended.
-- *Not yet built (slice 02):* a way to forget a remembered command.
+- *Not built:* a way to forget a remembered command (delete or edit
+  =commands.json=, or start the line with a space).
 
 * Ranking
 The core, not a domain, ranks. A provider scores each match
@@ -258,7 +259,8 @@ not on the wire; the core would have to rank across domains).
 * The daemon and its clients
 ** Where things live
 Socket =$XDG_RUNTIME_DIR/manifold/manifold.sock= (mode 0600, in a 0700
-directory); lock =daemon.lock= beside it; usage in =$XDG_STATE_HOME/manifold/=;
+directory); lock =daemon.lock= beside it; usage counts (=usage.json=) and command
+history (=commands.json=) in =$XDG_STATE_HOME/manifold/=;
 config =$XDG_CONFIG_HOME/manifold/init.lua=. Nothing is written elsewhere. If
 =XDG_RUNTIME_DIR= is unset, clients say so and stop.
 
@@ -271,11 +273,15 @@ its own socket, to shut down. A second signal while it is shutting down exits at
 once. Nothing the daemon starts inherits the handler.
 
 ** Starting and replacing the daemon
-A client sends =hello= (version, protocol, the modification time of its own
+A client sends =hello= (version, protocol, a build id: a hash of its own
 executable); the daemon answers with the same plus its pid.
-- Same build: carry on. Different build: the client sends =shutdown=, waits for
-  the socket to go, and starts a new daemon (a reinstall is noticed even if the
-  version didn't change).
+- Same version, protocol and build: carry on. Anything else is a stale daemon:
+  a different build, or a handshake that fails in /any/ way (an error reply, a
+  hello in an older format, text that is not JSON, silence for three seconds).
+  The client sends =shutdown= and waits for the socket to go; if the daemon is
+  still there it sends SIGTERM, then SIGKILL, to the process on the other end of
+  the socket (found from the connection itself, =SO_PEERCRED=), and starts a new
+  daemon. The handshake is never what stops an upgrade.
 - Nothing listening: the client starts =manifold daemon= detached (own session,
   stdio to =/dev/null=) and waits up to three seconds.
 
@@ -398,7 +404,13 @@ ordinary client and has no idea what an app or a file is.
 - It shows everything first (an empty query, most used first). Typing sends a new
   query, which cancels the previous one; each batch re-sends the page, so rows
   appear while a slow search continues. Results for an old query are dropped.
-  Apps come first, then files. A partial result adds "still indexing files".
+  Apps come first, then files. A partial result adds "more results may still
+  be coming".
+- *The prompt* says where you are: "manifold" for a plain search; for a query
+  inside a scope (a prefix such as =>=, or an item you entered) the scope's label
+  from the daemon's final results message ("Run a command", a run's command
+  line). A folder you entered shows its full path. Deleting the prefix puts the
+  usual prompt back.
 - Rows show the label with the detail dimmed, markup-escaped. Each row's =data=
   is its index; rofi echoes it back, so nothing depends on label text.
 - Return runs the default action. Done: the process exits, which closes rofi.
@@ -460,6 +472,13 @@ rofi frontend).
 - The rofi frontend: =manifold/src/rofi.rs= and =scripts/manifold-rofi=. Doctor's
   frontend lines: =manifold/src/frontend.rs=.
 - How the daemon is started or replaced: =manifold/src/connect.rs=.
+
+* Releasing
+=scripts/github-release <tag> [--dry-run]= turns the tag's =CHANGELOG.org= section
+into Markdown and creates the GitHub release with =gh release create
+--verify-tag= (so the tag must already be pushed; it never pushes or tags).
+Without =gh= it prints the notes to paste by hand. =--dry-run= prints the command
+and the notes and does nothing else.
 
 * Not built
 Icons (item =icon= values are unused), previews, multi-select, MIME types, a key

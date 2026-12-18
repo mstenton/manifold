@@ -2,6 +2,8 @@
 //! auto-start, reuse, replacing a stale daemon after a reinstall, and the
 //! plain-language failure when there is nowhere to put the socket.
 
+mod common;
+
 use manifold_core::Client;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -59,13 +61,9 @@ impl Sandbox {
 }
 
 impl Drop for Sandbox {
-    /// Never leave a daemon behind.
+    /// Never leave a daemon (or anything it started) behind.
     fn drop(&mut self) {
-        if let Ok(mut c) = Client::connect(&self.socket())
-            && c.hello("cleanup", "test").is_ok()
-        {
-            let _ = c.shutdown();
-        }
+        common::reap(self.dir.path());
     }
 }
 
@@ -178,4 +176,120 @@ fn without_a_runtime_dir_the_error_says_what_to_do() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("XDG_RUNTIME_DIR"), "{err}");
+}
+
+// ---- a daemon from an older version that cannot be talked to
+
+/// Not a test: when `MANIFOLD_FAKE_DAEMON=<mode>:<socket>` is set, the test
+/// binary runs this as a stand-in for an old daemon (a separate process, so
+/// the client can kill it). Modes: `error` (answers the hello with the error
+/// an old daemon gave, exits when asked to shut down), `stubborn` (the same,
+/// but ignores shutdown and SIGTERM), `garbage` (answers with text that is
+/// not JSON), `oldhello` (a well-formed hello in the old format).
+#[test]
+fn fake_old_daemon() {
+    use std::io::{BufRead, BufReader, Write};
+    let Ok(spec) = std::env::var("MANIFOLD_FAKE_DAEMON") else {
+        return;
+    };
+    let (mode, socket) = spec.split_once(':').unwrap();
+    let (mode, socket) = (mode.to_string(), PathBuf::from(socket));
+    if mode == "stubborn" {
+        // SAFETY: ignoring a signal has no preconditions.
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    }
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    for stream in listener.incoming().flatten() {
+        let mode = mode.clone();
+        std::thread::spawn(move || {
+            let mut out = stream.try_clone().unwrap();
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                if line.contains("\"shutdown\"") {
+                    if mode == "stubborn" {
+                        continue;
+                    }
+                    let _ = writeln!(out, r#"{{"type":"ok","id":2}}"#);
+                    std::process::exit(0);
+                }
+                let reply = match mode.as_str() {
+                    "garbage" => "this is not json".to_string(),
+                    "oldhello" => {
+                        r#"{"type":"hello","version":"0.1.0","protocol":"1","exe_mtime":5}"#.into()
+                    }
+                    _ => r#"{"type":"error","message":"bad request: missing field `exe_mtime`"}"#
+                        .into(),
+                };
+                let _ = writeln!(out, "{reply}");
+            }
+        });
+    }
+}
+
+/// Start the stand-in old daemon on `sb`'s socket and wait until it listens.
+fn start_fake(sb: &Sandbox, mode: &str) -> std::process::Child {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "fake_old_daemon",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(
+            "MANIFOLD_FAKE_DAEMON",
+            format!("{mode}:{}", sb.socket().display()),
+        )
+        // Names the sandbox, so the guard in `Sandbox` finds and kills it.
+        .env("XDG_RUNTIME_DIR", sb.dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Client::connect(&sb.socket()).is_err() {
+        assert!(Instant::now() < deadline, "the fake daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+fn replaces_an_old_daemon(mode: &str) {
+    let sb = Sandbox::new();
+    let mut old = start_fake(&sb, mode);
+    let old_pid = old.id();
+    let new_pid = sb.pid(&exe());
+    assert_ne!(
+        old_pid, new_pid,
+        "{mode}: the old daemon must not be reused"
+    );
+    // The old process is gone (reaped by wait, so not merely a zombie).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while old.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{mode}: the old daemon is still running"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(alive(new_pid), "{mode}: the new daemon is running");
+}
+
+#[test]
+fn an_old_daemon_that_errors_on_the_hello_is_asked_to_leave_and_replaced() {
+    replaces_an_old_daemon("error");
+}
+
+#[test]
+fn an_old_daemon_whose_hello_is_not_json_is_replaced() {
+    replaces_an_old_daemon("garbage");
+}
+
+#[test]
+fn an_old_format_hello_is_replaced() {
+    replaces_an_old_daemon("oldhello");
+}
+
+#[test]
+fn an_old_daemon_that_ignores_shutdown_and_sigterm_is_killed_by_its_socket() {
+    replaces_an_old_daemon("stubborn");
 }

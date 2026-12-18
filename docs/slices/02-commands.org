@@ -8,7 +8,7 @@ code, and anything that changes a contract (wire protocol, a trait, the Lua
 surface, CLI subcommands) waits for Marcus's yes.
 
 Status: plan approved by Marcus with the answers below; M1 built (see its
-section at the end), M2, M3 and M4 built (see their sections), M5 next. Sections
+section at the end), M2 to M5 built (see their sections); ready for Marcus to edit the CHANGELOG, bump the version and tag. Sections
 below marked "(superseded)" were changed by the answers.
 
 * Goal
@@ -587,6 +587,74 @@ None.
 ** Not done in M4 (as planned)
 rofi's prompt label and wording, =scripts/github-release=, OVERVIEW and CHANGELOG
 finishing, and the container friend test (all M5).
+
+** Proposed changes to FOUNDATION.org
+None.
+
+* Milestone 5: rofi, the release script, the stale-daemon fix, test hygiene (built)
+** What was built
+- *rofi prompt.* The prompt is the scope's label from the final =results=
+  message ("Run a command" for =>=, a run's command line for its output page);
+  a plain search is "manifold" again once the prefix is deleted. A folder you
+  entered keeps its full path (a scope id starting with =/=): a label such as
+  "Projects" would lose information. The partial note now reads "more results
+  may still be coming" (it was files-specific). Unit tests and a real
+  =manifold rofi= test.
+- *=scripts/github-release <tag> [--dry-run]=.* The tag's CHANGELOG section as
+  Markdown, then =gh release create --verify-tag= (so the tag must already be on
+  GitHub; the script never pushes or tags). Without =gh= it prints the notes.
+  Tests run it with a PATH that cannot contain =gh=. (One test run before that
+  fix could reach the real =gh=; it stopped at "gh auth login" and created
+  nothing.)
+- *Stale daemons are replaced, whatever they say* (Marcus's report: a
+  pre-1aa511a daemon answered the new hello with "bad request: missing field
+  exe_mtime", the client reported "daemon handshake failed" and rofi died). Any
+  failure of the hello (an error reply, text that is not JSON, an old-format
+  hello, silence for 3 s) now means "stale": ask it to shut down, wait 1.5 s,
+  SIGTERM the pid on the other end of the socket (=SO_PEERCRED= on a new
+  connection), wait, SIGKILL, remove the dead socket, start a new daemon. Only
+  if even that fails does it error, naming the pid. Tests use a stand-in old
+  daemon in a separate process (the test binary re-run in a fake mode): one that
+  errors on the hello and leaves when asked, one with a non-JSON reply, one with
+  an old-format hello, and one that ignores both shutdown and SIGTERM (killed by
+  its socket). Three of the four fail against the previous =connect.rs=.
+- *Tests leave nothing running* (Marcus's rule, now in AGENT.org).
+  =manifold/tests/common= =reap=: shut the daemon down, then kill the process
+  group of every process whose environment names the test's private
+  =XDG_RUNTIME_DIR= (the daemon, the commands it ran, =manifold rofi=), called
+  from the =Drop= of every test world, so it runs on failure and panic. In-process
+  shell tests use a guard calling =Store::kill_all_for_tests= (SIGKILL to each
+  running group). =a_panicking_test_leaves_nothing_running= panics with a daemon
+  and two runs alive and checks nothing remains; it fails (leaving three
+  processes) with the guard removed, which I checked.
+- *AGENT.org:* run =scripts/friend-test local= before committing a milestone,
+  and the "Tests leave nothing running" section.
+- *Friend test:* new steps for history (kept in the state directory, space-led
+  line not written, bare =>= offers it) and SIGTERM shutdown.
+
+** Decisions and why
+- *A stale daemon is killed by SIGTERM then SIGKILL, not just reported.* It is
+  the user's own daemon on a socket in their own runtime directory, and an
+  upgrade that needs a manual =kill= is the failure being fixed. =SO_PEERCRED=
+  names the right process even if the pid file or lock is missing.
+- *The reaper matches on environment, not on command names.* Commands inherit
+  the client's environment, so the private runtime directory marks everything a
+  test started and nothing else. It never uses =pkill= (which could hit another
+  session's processes).
+
+** Container friend test (run by me, podman)
+Command: =scripts/friend-test arch debian= (images =archlinux:latest= and
+=debian:stable=, clean, no rofi / rofi-blocks / Hyprland / MPD).
+| Distro | Result |
+|--------+--------|
+| Arch Linux (container) | PASSED (2026-12-18, 0.2.0-dev) |
+| Debian stable (container) | PASSED (Debian 13 trixie, 2026-12-18, 0.2.0-dev) |
+The first container run failed on both distros at the new SIGTERM step only
+("the daemon did not exit on SIGTERM"), while the local run passed. My reading
+(it was not separately confirmed): the container has no init to reap orphans, so
+the daemon exited but stayed a zombie, and =kill -0= succeeds on a zombie. The
+script now treats a zombie as exited; both containers then passed. The daemon
+was not changed. Locally, before the commit: =scripts/friend-test local= PASSED.
 
 ** Proposed changes to FOUNDATION.org
 None.

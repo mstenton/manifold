@@ -1,5 +1,7 @@
 //! Command-line behaviour that isn't about one domain.
 
+mod common;
+
 use manifold_core::Client;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -43,11 +45,8 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        if let Ok(mut c) = Client::connect(&self.p("run/manifold/manifold.sock"))
-            && c.hello("test", "test").is_ok()
-        {
-            let _ = c.shutdown();
-        }
+        // Shut the daemon down, then kill whatever the test left running.
+        common::reap(&self.p("run"));
     }
 }
 
@@ -465,4 +464,42 @@ fn init_lua_can_choose_the_shell_and_doctor_says_when_it_is_missing() {
         "{}",
         text(&failed)
     );
+}
+
+/// A failing test must not leave a daemon or a command behind: the guard in
+/// `World` kills them when the test unwinds.
+#[test]
+fn a_panicking_test_leaves_nothing_running() {
+    let runtime = std::sync::Mutex::new(None);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let w = World::new();
+        *runtime.lock().unwrap() = Some(w.p("run"));
+        with_sh(&w, &["act", "command:sleep 40", "show"]);
+        with_sh(&w, &["act", "command:sleep 41"]);
+        // Precondition: the daemon and both runs exist.
+        assert!(common::leftovers(&w.p("run")).len() >= 3);
+        panic!("a test that fails with processes running");
+    }));
+    assert!(outcome.is_err());
+    let runtime = runtime.lock().unwrap().take().unwrap();
+    assert_eq!(
+        common::leftovers(&runtime),
+        Vec::<i32>::new(),
+        "a panicking test left processes running"
+    );
+}
+
+/// The same for a test that is stopped half way through, with a plain run
+/// that has set up its own process group (as every run does).
+#[test]
+fn the_guard_also_kills_a_run_whose_daemon_is_already_gone() {
+    let w = World::new();
+    let daemon = daemon_pid(&w);
+    with_sh(&w, &["act", "command:sleep 42"]);
+    unsafe { libc::kill(daemon, libc::SIGTERM) };
+    wait_until("the daemon to exit", || !alive(daemon.into()));
+    // The plain run is an orphan now; only the guard can find it.
+    assert!(!common::leftovers(&w.p("run")).is_empty());
+    common::reap(&w.p("run"));
+    assert!(common::leftovers(&w.p("run")).is_empty());
 }

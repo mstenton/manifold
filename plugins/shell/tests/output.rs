@@ -13,6 +13,13 @@ struct World {
     store: Arc<Store>,
 }
 
+/// Whatever a test starts, it does not outlive it: not even when it panics.
+impl Drop for World {
+    fn drop(&mut self) {
+        self.store.kill_all_for_tests();
+    }
+}
+
 impl World {
     fn new() -> Self {
         let store = Arc::new(Store::default());

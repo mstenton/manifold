@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Create the GitHub release for a tag from its CHANGELOG.org section.
+#
+#   scripts/github-release v0.2.0 --dry-run   # print the notes and the command
+#   scripts/github-release v0.2.0             # create the release with gh
+#
+# The tag must already exist and be pushed (this script never pushes, tags or
+# edits anything; `gh release create --verify-tag` refuses a tag that is not
+# on GitHub). The release notes are the tag's section of CHANGELOG.org turned
+# into Markdown: =code= becomes `code`, "** Added" becomes "### Added",
+# [[url][text]] becomes a link. A tag with a "-" in it (v0.3.0-rc1) is marked a
+# pre-release. CHANGELOG=path reads another file (for tests).
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+changelog=${CHANGELOG:-$repo/CHANGELOG.org}
+tag=${1:-}
+dry=no
+[ "${2:-}" = "--dry-run" ] && dry=yes
+if [ -z "$tag" ] || { [ $# -gt 1 ] && [ "$dry" = no ]; } || [ $# -gt 2 ]; then
+    echo "usage: scripts/github-release <tag> [--dry-run]" >&2
+    exit 2
+fi
+case $tag in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo "the tag should look like v0.2.0, not '$tag'" >&2; exit 2 ;;
+esac
+version=${tag#v}
+
+# The section: from "* <version>" up to the next top-level heading.
+section=$(awk -v want="$version" '
+    /^\* / { if (on) exit; if ($2 == want) { on = 1; next } }
+    on { print }
+' "$changelog")
+if [ -z "$(printf '%s' "$section" | tr -d '[:space:]')" ]; then
+    echo "$changelog has no entry for $version (a line '* $version' with text under it)" >&2
+    exit 1
+fi
+
+notes=$(printf '%s\n' "$section" | sed -E \
+    -e '/^#\+/d' \
+    -e 's/^\*\* (.*)$/### \1/' \
+    -e 's/\[\[([^]]+)\]\[([^]]+)\]\]/[\2](\1)/g' \
+    -e 's/=([^=[:space:]][^=]*)=/`\1`/g' \
+    -e 's/~([^~[:space:]][^~]*)~/`\1`/g' \
+    -e 's/(^|[[:space:]])\*([^*[:space:]][^*]*)\*/\1**\2**/g' \
+    | cat -s)
+# Drop leading and trailing blank lines.
+notes=$(printf '%s\n' "$notes" | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')
+
+flags=()
+case $tag in *-*) flags+=(--prerelease) ;; esac
+
+if [ "$dry" = yes ]; then
+    echo "gh release create $tag --title $tag --verify-tag ${flags[*]:-} --notes-file -"
+    echo "---"
+    printf '%s\n' "$notes"
+    exit 0
+fi
+
+if ! command -v gh >/dev/null 2>&1; then
+    echo "gh (the GitHub CLI) is not installed, so the release was not created." >&2
+    echo "Create it by hand from the notes below (Releases > Draft a new release, tag $tag):" >&2
+    echo "---" >&2
+    printf '%s\n' "$notes" >&2
+    exit 1
+fi
+printf '%s\n' "$notes" | gh release create "$tag" --title "$tag" --verify-tag "${flags[@]}" --notes-file -

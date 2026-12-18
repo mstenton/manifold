@@ -1,7 +1,8 @@
 //! `manifold rofi` through the real binary: a private home and daemon, with
 //! this test playing rofi (events in on stdin, pages out on stdout).
 
-use manifold_core::Client;
+mod common;
+
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -83,11 +84,8 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        if let Ok(mut c) = Client::connect(&self.p("run/manifold/manifold.sock"))
-            && c.hello("test", "test").is_ok()
-        {
-            let _ = c.shutdown();
-        }
+        // Shut the daemon down, then kill whatever the test left running.
+        common::reap(&self.p("run"));
     }
 }
 
@@ -222,4 +220,20 @@ fn a_failing_action_is_a_message_not_a_crash() {
     assert!(shown["message"].as_str().unwrap().contains("zeta.txt"));
     assert!(rofi.child.try_wait().unwrap().is_none(), "still running");
     let _ = rofi.child.kill();
+}
+
+#[test]
+fn a_prefix_puts_the_scope_in_the_prompt_and_deleting_it_takes_it_out() {
+    let w = World::new();
+    let mut rofi = w.rofi();
+    rofi.page_where("the top of home", |p| texts(p).len() >= 2);
+
+    rofi.send("input change", ">echo hi", "");
+    let page = rofi.page_where("the command prompt", |p| p["prompt"] == "Run a command");
+    assert!(texts(&page)[0].starts_with("echo hi"), "{:?}", texts(&page));
+
+    rofi.send("input change", "zeta", "");
+    rofi.page_where("the usual prompt and the file", |p| {
+        p["prompt"] == "manifold" && texts(p).iter().any(|t| t.starts_with("zeta.txt"))
+    });
 }

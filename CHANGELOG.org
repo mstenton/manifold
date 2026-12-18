@@ -5,6 +5,62 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.2.0
+Run shell commands from the launcher.
+
+** Added
+- Commands. Type =>= followed by a command line (=>df -h=) in rofi, or search
+  with =manifold search '>df -h'=, and the line is the first result. Return runs
+  it (=run=: started and forgotten). Alt+Return offers =show= (run it and read
+  its output on a page, with the status and exit code) and, when a terminal is
+  found, =terminal=. A query without the prefix never becomes a command.
+- Every run is listed (=manifold list commands=) with its state, and can be
+  stopped (=stop=: SIGTERM to its process group, then SIGKILL after three
+  seconds) or rerun. Output is kept only for =show= runs, in memory (the last
+  256 KiB), and goes away with the daemon.
+- History. Commands you run are remembered (500, in
+  =$XDG_STATE_HOME/manifold/commands.json=) and offered again when you type
+  =>=, the ones you run most first. A line that starts with a space is run but
+  never remembered (as a shell does with ~HISTCONTROL~ set to ~ignorespace~): type ~>  secret~ (two spaces).
+- Prefixes: a short text that sets where a query looks. =>= is the commands
+  prefix; ~manifold.settings{ prefixes = { commands = "!" } }~ rebinds it and
+  =false= removes it. The prompt in rofi names the scope you are in.
+- Lua: =manifold.default{ domain, type, action }= chooses which action Return
+  runs for a kind of item, and ~manifold.settings{ shell = { "zsh", "-c" } }~
+  chooses what commands run under (default =sh -c=). =manifold doctor= lists
+  every default you set and says if the shell is missing.
+- Launched apps and commands get the environment and working directory of the
+  program that asked (rofi's session environment; your shell for the CLI), not
+  the daemon's.
+- =SIGTERM= and =SIGINT= shut the daemon down cleanly, the same as a
+  reinstall does: =show= runs are stopped, plain runs keep going, the socket is
+  removed.
+- =scripts/github-release <tag> [--dry-run]= creates a GitHub release from a
+  CHANGELOG section.
+
+** Changed
+- A reinstall replaces the running daemon even when the version is the same: the
+  client and daemon compare a hash of the program, not only the version. A
+  daemon that cannot be talked to (one from an older release, say) is replaced
+  rather than reported as an error: it is asked to exit, then stopped.
+- A request that gets no reply fails after ten seconds of silence with a message
+  naming the daemon, instead of waiting forever. Long searches are not affected:
+  the limit is on silence, not on total time.
+- A query with an unknown or invalid scope is an error that names the scope,
+  not an empty result.
+- =usage.json= and =commands.json= are written one writer at a time, atomically
+  (a temporary file, then a rename), so concurrent actions cannot lose counts or
+  corrupt the file.
+- rofi's partial-results note now reads "more results may still be coming".
+- Development builds say =0.2.0-dev= and =manifold doctor= says it is not a
+  release.
+
+** Removed
+- Nothing.
+
+** Fixed
+- The 0.1.0 release reported version 0.0.0 to =doctor=.
+
 * 0.1.0
 The first release.
 

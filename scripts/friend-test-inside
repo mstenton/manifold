@@ -139,6 +139,19 @@ if [ "${FRIEND_BARE:-}" = 1 ]; then
     ok "doctor says running in a terminal is unavailable here"
 fi
 
+# 4c. History: a run is remembered under the state directory and offered again;
+# a line that starts with a space runs but is never written down.
+manifold act "command: touch $HOME/secret-ran" || fail "act on a space-led command failed"
+for _ in $(seq 40); do [ -e "$HOME/secret-ran" ] && break; sleep 0.25; done
+[ -e "$HOME/secret-ran" ] || fail "a command starting with a space did not run"
+history_file=$HOME/.local/state/manifold/commands.json
+[ -f "$history_file" ] || fail "no command history in \$XDG_STATE_HOME/manifold"
+grep -q "command-ran" "$history_file" || fail "a run was not remembered"
+grep -q "secret-ran" "$history_file" && fail "a command starting with a space was written to the history"
+manifold search ">" | grep -q "command-ran" || fail "the bare > prompt did not offer a remembered command"
+command rm -f "$HOME/secret-ran"
+ok "history is kept in the state directory; a space-led command runs but is not remembered"
+
 # 5. File search finds files under $HOME.
 found=
 for _ in $(seq 80); do
@@ -166,5 +179,19 @@ piped=$( { manifold list files | head -1; } 2>&1 || true )
 echo "$piped" | grep -q "panicked" && fail "a closed pipe made manifold panic: $piped"
 manifold status >/dev/null || fail "the daemon did not survive a closed pipe"
 ok "a closed pipe is quiet and the daemon survives"
+
+# 8. SIGTERM is a requested shutdown: the daemon exits, removes its socket, and
+# the next command starts a fresh one.
+pid=$(manifold status --json | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')
+[ -n "$pid" ] || fail "could not find the daemon's pid"
+kill -TERM "$pid"
+# (In a container nothing reaps orphans, so an exited daemon can stay a zombie:
+# that counts as exited.)
+running() { [ -r "/proc/$1/stat" ] && ! grep -q ') Z ' "/proc/$1/stat"; }
+for _ in $(seq 40); do running "$pid" || break; sleep 0.25; done
+running "$pid" && fail "the daemon did not exit on SIGTERM"
+[ ! -e "$XDG_RUNTIME_DIR/manifold/manifold.sock" ] || fail "the daemon left its socket behind"
+manifold status >/dev/null || fail "no fresh daemon after SIGTERM"
+ok "SIGTERM shuts the daemon down cleanly and the next command starts a new one"
 
 echo "FRIEND TEST PASSED on: $distro"

@@ -9,7 +9,27 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn engine(history: &Path, usage: Arc<Usage>) -> (Engine, Arc<Store>) {
+/// The engine and a guard that kills runs still going when the test ends,
+/// by panic too.
+struct Rig {
+    engine: Engine,
+    store: Arc<Store>,
+}
+
+impl std::ops::Deref for Rig {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.store.kill_all_for_tests();
+    }
+}
+
+fn engine(history: &Path, usage: Arc<Usage>) -> (Rig, Arc<Store>) {
     let store = Arc::new(Store::persistent(history.to_path_buf()));
     let registry = register(
         Registry::new().usage(usage),
@@ -20,7 +40,11 @@ fn engine(history: &Path, usage: Arc<Usage>) -> (Engine, Arc<Store>) {
     )
     .unwrap()
     .adapter(Arc::new(CommandsAdapter) as Arc<dyn Adapter>);
-    (Engine::new(registry), store)
+    let rig = Rig {
+        engine: Engine::new(registry),
+        store: Arc::clone(&store),
+    };
+    (rig, store)
 }
 
 fn prompt(engine: &Engine, text: &str) -> Vec<Item> {
@@ -138,7 +162,6 @@ fn the_bare_prompt_lists_what_runs_then_what_you_ran_and_hides_ended_runs_until_
     });
     let kinds: Vec<_> = listed.iter().map(|i| i.kind.as_str()).collect();
     assert_eq!(kinds, ["invocation", "command", "command", "invocation"]);
-    store.kill_all_for_tests();
 }
 
 #[test]

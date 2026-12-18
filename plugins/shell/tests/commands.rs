@@ -4,23 +4,47 @@
 use manifold_core::engine::Engine;
 use manifold_core::{Adapter, Cancel, Context, Item, Registry};
 use manifold_domains::commands::{self as cmd, CommandsAdapter};
-use manifold_plugin_shell::{Settings, TerminalWrap, register};
+use manifold_plugin_shell::{Settings, Store, TerminalWrap, register};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn engine(terminal: Option<TerminalWrap>) -> Engine {
+/// The engine, plus a guard that kills every run still going when the test
+/// ends, however it ends (a panic included).
+struct Rig {
+    engine: Engine,
+    store: Arc<Store>,
+}
+
+impl std::ops::Deref for Rig {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.store.kill_all_for_tests();
+    }
+}
+
+fn engine(terminal: Option<TerminalWrap>) -> Rig {
+    let store = Arc::new(Store::default());
     let registry = register(
         Registry::new(),
         Settings {
             terminal,
             shell: None,
-            store: None,
+            store: Some(Arc::clone(&store)),
         },
     )
     .unwrap()
     .adapter(Arc::new(CommandsAdapter) as Arc<dyn Adapter>);
-    Engine::new(registry)
+    Rig {
+        engine: Engine::new(registry),
+        store,
+    }
 }
 
 /// A stand-in terminal: runs what it is given, and leaves a note first.

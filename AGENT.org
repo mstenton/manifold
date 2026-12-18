@@ -115,6 +115,21 @@ next agent more than a few minutes.
   anything worth keeping goes in the slice doc or rustdoc instead. Never put
   secrets in them.
 
+* Tests leave nothing running
+A test that starts a daemon or a command must clean up every process it
+started when it ends, *including when it fails or panics*, so a failed run
+cannot leave processes behind.
+- Do it in a guard that acts on drop (=Drop= runs while a panic unwinds), not
+  in code at the end of the test.
+- Tests that run the binary use a private =XDG_RUNTIME_DIR=, and
+  =manifold/tests/common= (=reap=) shuts the daemon down and kills the process
+  group of every process whose environment names that directory. Use it from the
+  =Drop= of your test's world. Tests that drive the engine in process use a guard
+  that calls =Store::kill_all_for_tests=.
+- Never clean up with =pkill= or by command name; stop only what the test started.
+- =a_panicking_test_leaves_nothing_running= (=manifold/tests/cli.rs=) checks
+  this; keep it passing.
+
 * Teaching while you work
 - Explain consequential choices while they can still change.
 - In walkthroughs, follow one real input to its effect (a keypress in rofi
@@ -125,6 +140,9 @@ next agent more than a few minutes.
 * Before you finish any piece
 - Run =cargo fmt --check=, =cargo clippy --all-targets -- -D warnings= and
   =cargo test=.
+- Run =scripts/friend-test local= *before* committing a milestone, never after:
+  it checks things the unit tests cannot (what is written under =$HOME=, a
+  clean environment), and a commit that fails it is a broken commit.
 - Read the whole diff.
 - Update =.agent/handoff.org= and append to =.agent/log.org=.
 - Report what changed, what you checked, what you didn't, and anything left

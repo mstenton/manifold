@@ -1,7 +1,8 @@
 //! The files slice through the real binary: a private home folder, a real
 //! daemon, the real CLI, and a fake `xdg-open` that records what it is given.
 
-use manifold_core::Client;
+mod common;
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -105,12 +106,8 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        let socket = self.p("run/manifold/manifold.sock");
-        if let Ok(mut c) = Client::connect(&socket)
-            && c.hello("test", "test").is_ok()
-        {
-            let _ = c.shutdown();
-        }
+        // Shut the daemon down, then kill whatever the test left running.
+        common::reap(&self.p("run"));
     }
 }
 

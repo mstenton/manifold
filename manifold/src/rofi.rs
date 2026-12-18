@@ -101,6 +101,9 @@ pub struct Frontend {
     rows: Vec<Row>,
     active: Option<usize>,
     message: Option<String>,
+    /// What the last finished query was scoped to (a prefix or a folder), as
+    /// the daemon named it: the prompt says it, so you can tell where you are.
+    scope_label: Option<String>,
     /// The item and action an `act` in flight is for.
     acting: Option<(u64, Box<Item>)>,
 }
@@ -126,6 +129,7 @@ impl Frontend {
             rows: Vec::new(),
             active: None,
             message: None,
+            scope_label: None,
             acting: None,
         }
     }
@@ -219,6 +223,7 @@ impl Frontend {
         self.text.clear();
         self.message = None;
         self.parent = None;
+        self.scope_label = None;
         self.items.clear();
         let q = self.query();
         vec![Out::Page(self.page(Some(""))), q]
@@ -268,7 +273,7 @@ impl Frontend {
                 partial,
                 done,
                 parent,
-                ..
+                scope,
             } if generation == self.generation => {
                 if self.waiting && (!items.is_empty() || done) {
                     self.items.clear();
@@ -279,6 +284,7 @@ impl Frontend {
                     self.finished = true;
                     self.partial = partial;
                     self.parent = parent;
+                    self.scope_label = scope.map(|s| s.label);
                 }
                 if matches!(self.view, View::Actions { .. }) {
                     return Vec::new();
@@ -328,8 +334,14 @@ impl Frontend {
         self.rows.clear();
         let mut note = self.message.clone();
         let prompt = match &self.view {
-            View::Search => PROMPT.to_string(),
-            View::Inside(scope) => scope.clone(),
+            View::Search => self
+                .scope_label
+                .clone()
+                .unwrap_or_else(|| PROMPT.to_string()),
+            // A folder reads best as its full path; anything else (a run's
+            // output, say) by the name the daemon gave it, not its id.
+            View::Inside(scope) if scope.starts_with('/') => scope.clone(),
+            View::Inside(scope) => self.scope_label.clone().unwrap_or_else(|| scope.clone()),
             View::Actions { item, .. } => item.label.clone(),
         };
         match &self.view {
@@ -354,7 +366,7 @@ impl Frontend {
                     self.rows.push(Row::Up(up));
                 }
                 if note.is_none() && self.partial {
-                    note = Some("still indexing files; results may be incomplete".into());
+                    note = Some("more results may still be coming".into());
                 }
             }
         }
@@ -666,8 +678,44 @@ mod tests {
             page(&outs)["message"]
                 .as_str()
                 .unwrap()
-                .contains("indexing")
+                .contains("more results")
         );
+    }
+
+    fn scoped(generation: u64, label: Option<&str>) -> Response {
+        Response::Results {
+            generation,
+            items: vec![],
+            partial: false,
+            done: true,
+            parent: None,
+            scope: label.map(|l| manifold_core::protocol::ScopeRef {
+                id: "commands:prompt".into(),
+                label: l.into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_prompt_names_the_scope_the_daemon_says_the_query_is_in() {
+        let mut f = Frontend::new();
+        f.start();
+        // Typing a prefix: the final results say where the query ran.
+        f.event(Event::Input(">ec".into()));
+        let outs = f.daemon(scoped(2, Some("Run a command")));
+        assert_eq!(page(&outs)["prompt"], "Run a command");
+        // Deleting the prefix: a query with no scope puts the usual prompt back.
+        f.event(Event::Input("ec".into()));
+        let outs = f.daemon(scoped(3, None));
+        assert_eq!(page(&outs)["prompt"], PROMPT);
+        // The label is used while browsing inside a scope too, not the raw id.
+        let mut f = shown();
+        f.view = View::Inside("run:1".into());
+        let outs = f.reset_text();
+        assert_eq!(page(&outs)["prompt"], "run:1", "until the daemon says");
+        let g = f.generation;
+        let outs = f.daemon(scoped(g, Some("echo hi")));
+        assert_eq!(page(&outs)["prompt"], "echo hi");
     }
 
     #[test]

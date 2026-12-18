@@ -1,6 +1,8 @@
 //! The whole apps slice through the real binary: a fake desktop environment
 //! (private XDG directories), a real daemon, the real CLI.
 
+mod common;
+
 use manifold_core::Client;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -74,6 +76,8 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.stop_daemon();
+        // And kill whatever the test left running.
+        common::reap(&self.p("run"));
     }
 }
 
