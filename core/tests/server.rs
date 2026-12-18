@@ -739,7 +739,7 @@ fn a_rebound_or_removed_prefix_says_so_in_the_table() {
             rebound[0].default_text.as_str(),
             rebound[0].source.as_str()
         ),
-        (Some("!"), ">", "lua")
+        (Some("!"), ">", "configured")
     );
     let removed =
         manifold_core::engine::Engine::new(registry(vec![("run".into(), None)])).prefix_table();
@@ -749,7 +749,7 @@ fn a_rebound_or_removed_prefix_says_so_in_the_table() {
             removed[0].removed,
             removed[0].source.as_str()
         ),
-        (None, true, "lua")
+        (None, true, "configured")
     );
 }
 

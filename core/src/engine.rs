@@ -167,6 +167,40 @@ impl Engine {
                 }
             }
         }
+        // A replacement replaces something that stays: it cannot replace
+        // itself, two actions cannot replace each other, and an action that is
+        // replaced cannot itself replace another. Each is a named error rather
+        // than an outcome that depends on the order adapters were added in.
+        for (adapter, action) in &offered {
+            let Some(target) = &action.replaces else {
+                continue;
+            };
+            if *target == action.id
+                && offered.iter().filter(|(_, a)| a.id == action.id).count() == 1
+            {
+                return Err(format!(
+                    "item {}: action '{}' (adapter '{adapter}') replaces itself",
+                    item.id, action.id
+                ));
+            }
+            for (other_adapter, other) in &offered {
+                if other.id != *target || std::ptr::eq(other, action) {
+                    continue;
+                }
+                if other.replaces.as_deref() == Some(action.id.as_str()) {
+                    return Err(format!(
+                        "item {}: actions '{}' (adapter '{adapter}') and '{}' (adapter '{other_adapter}') replace each other",
+                        item.id, action.id, other.id
+                    ));
+                }
+                if let Some(next) = &other.replaces {
+                    return Err(format!(
+                        "item {}: action '{}' (adapter '{adapter}') replaces '{}' (adapter '{other_adapter}'), which itself replaces '{next}'; a replacement cannot be replaced",
+                        item.id, action.id, other.id
+                    ));
+                }
+            }
+        }
         // Who replaces whom: `gone[j] = Some(i)` means i replaces j.
         let mut gone: Vec<Option<usize>> = vec![None; offered.len()];
         let mut has_targets = vec![false; offered.len()];
@@ -547,7 +581,7 @@ impl Engine {
                     source: if b.text == b.default_text {
                         "default"
                     } else {
-                        "lua"
+                        "configured"
                     }
                     .into(),
                     removed,
@@ -695,7 +729,7 @@ impl Engine {
                 .iter()
                 .map(|(domain, points)| format!("{domain} {points:+}"))
                 .collect();
-            format!("domain weights (set in init.lua): {}", set.join(", "))
+            format!("domain weights (set by configuration): {}", set.join(", "))
         };
         Check::ok(
             "ranking",

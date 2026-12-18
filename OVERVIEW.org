@@ -116,7 +116,7 @@ the CLI and every frontend behave the same, and none parses prefixes.
   the same =scope= object (a test compares them). =manifold prefixes= (the
   =prefixes= request) is the table as data: =name=, =text= (null if removed),
   =default_text=, =scope=, =scope_label=, =provider=, =source= (=default= or
-  =lua=) and =removed=. =manifold scopes= (the =scopes= request) lists the places
+  =configured=: core says only that configuration changed it, never how) and =removed=. =manifold scopes= (the =scopes= request) lists the places
   a client can scope to without browsing: each provider's standing scopes
   (=Provider::scopes=: the commands prompt, a file root) and whatever a prefix
   points at, each with the prefix texts that name it. A folder you reach by

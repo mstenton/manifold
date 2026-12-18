@@ -650,7 +650,7 @@ fn item_prefixes_scopes_and_shutdown_are_commands() {
             c["default_text"].as_str(),
             c["source"].as_str()
         ),
-        (Some("!"), Some(">"), Some("lua"))
+        (Some("!"), Some(">"), Some("configured"))
     );
     std::fs::write(
         w.p("config/manifold/init.lua"),

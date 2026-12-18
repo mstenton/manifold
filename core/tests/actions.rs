@@ -201,6 +201,64 @@ fn two_actions_replacing_one_are_an_error() {
     );
 }
 
+#[test]
+fn an_action_replacing_only_itself_is_a_named_error() {
+    let (engine, _) = build(vec![Offers("script", vec![a("open").replacing("open")])]);
+    let e = offered(&engine).unwrap_err();
+    assert!(
+        e.contains("'open'") && e.contains("'script'") && e.contains("replaces itself"),
+        "{e}"
+    );
+}
+
+#[test]
+fn two_actions_replacing_each_other_are_a_named_error_in_either_order() {
+    both_orders(
+        || {
+            (
+                Offers("s1", vec![a("p").replacing("q")]),
+                Offers("s2", vec![a("q").replacing("p")]),
+            )
+        },
+        |result, _| {
+            let e = result.unwrap_err();
+            assert!(
+                e.contains("'p'")
+                    && e.contains("'q'")
+                    && e.contains("'s1'")
+                    && e.contains("'s2'")
+                    && e.contains("replace each other"),
+                "{e}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_chain_of_replacements_is_a_named_error_and_drops_nothing_silently() {
+    both_orders(
+        || {
+            (
+                Offers("domain", vec![a("open").as_default()]),
+                Offers(
+                    "script",
+                    vec![a("mine").replacing("open"), a("yours").replacing("mine")],
+                ),
+            )
+        },
+        |result, _| {
+            let e = result.unwrap_err();
+            assert!(
+                e.contains("'yours'")
+                    && e.contains("'mine'")
+                    && e.contains("'open'")
+                    && e.contains("cannot be replaced"),
+                "{e}"
+            );
+        },
+    );
+}
+
 /// The bug found in milestone 4: an adapter registered first (the user's)
 /// became the default for every item.
 #[test]

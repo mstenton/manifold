@@ -487,7 +487,7 @@ impl Rank {
         parts.push(Part {
             what: "domain weight",
             points: self.weight,
-            note: "set in init.lua (0 by default)".into(),
+            note: "set by configuration (0 by default)".into(),
         });
         parts
     }

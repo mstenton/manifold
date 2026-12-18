@@ -164,7 +164,7 @@ pub enum Response {
 /// One prefix as the daemon holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrefixInfo {
-    /// Stable name, what `init.lua` refers to to rebind or remove it.
+    /// Stable name, what configuration refers to to rebind or remove it.
     pub name: String,
     /// The text in force; `null` when configuration removed the prefix.
     pub text: Option<String>,
@@ -177,7 +177,7 @@ pub struct PrefixInfo {
     pub scope_label: Option<String>,
     /// The plugin that registered the prefix.
     pub provider: String,
-    /// `default` or `lua` (rebound or removed by configuration).
+    /// `default` or `configured` (rebound or removed by configuration).
     pub source: String,
     pub removed: bool,
 }

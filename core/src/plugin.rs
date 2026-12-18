@@ -1,4 +1,4 @@
-//! The contracts that domains, plugins and Lua reach the core through.
+//! The contracts that domains, plugins and configuration reach the core through.
 //!
 //! Three roles, all optional, all registered by the binary:
 //! - a [`Provider`] contributes items,
