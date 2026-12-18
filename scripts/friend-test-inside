@@ -154,7 +154,7 @@ ok "file search found a file under \$HOME"
 [ ! -e "$HOME/.config/manifold" ] || fail "something wrote a config directory"
 [ ! -e "$HOME/.cache/manifold" ] || fail "something wrote a cache directory"
 extra=$(cd "$HOME" && find . -type f | sort | grep -v -e '^./launched$' -e '^./Documents/friend-needle-file.txt$' \
-    -e '^./command-ran$' -e '^./.local/share/applications/friend-test.desktop$' -e '^./.local/state/manifold/usage.json$' || true)
+    -e '^./command-ran$' -e '^./.local/share/applications/friend-test.desktop$' -e '^./.local/state/manifold/usage.json$' -e '^./.local/state/manifold/commands.json$' || true)
 [ -z "$extra" ] || fail "unexpected files under \$HOME: $extra"
 ok "state is in ~/.local/state/manifold, the socket in the runtime directory, nothing else written"
 
