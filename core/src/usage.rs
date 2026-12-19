@@ -46,6 +46,9 @@ pub struct Usage {
     writer: Mutex<()>,
     /// Ids that must never be counted or saved (see [`Usage::ignoring`]).
     ignored: Option<fn(&str) -> bool>,
+    /// Where "now" comes from; `None` is the system clock (see
+    /// [`Usage::with_clock`]).
+    clock: Option<fn() -> u64>,
 }
 
 /// Seconds since the Unix epoch.
@@ -91,7 +94,19 @@ impl Usage {
             problem: Mutex::new(problem),
             writer: Mutex::new(()),
             ignored: None,
+            clock: None,
         }
+    }
+
+    /// Read "now" from `clock` instead of the system clock, so a test can
+    /// freeze the decay of use and compare complete rankings across versions.
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    fn current(&self) -> u64 {
+        self.clock.map_or_else(now, |clock| clock())
     }
 
     /// Never count or save ids for which `ignored` is true, and drop any such
@@ -118,7 +133,7 @@ impl Usage {
 
     /// How much this id is used now: its decayed count (0 if never used).
     pub fn frecency(&self, id: &str) -> f64 {
-        self.frecency_at(id, now())
+        self.frecency_at(id, self.current())
     }
 
     /// [`frecency`](Self::frecency) as of `now` (Unix seconds).
@@ -128,7 +143,7 @@ impl Usage {
 
     /// The ids with the most use now, best first, at most `limit` (ties by id).
     pub fn most_used(&self, limit: usize) -> Vec<String> {
-        let now = now();
+        let now = self.current();
         let mut all: Vec<(f64, String)> = lock(&self.entries)
             .iter()
             .map(|(id, e)| (e.at(now), id.clone()))
@@ -147,7 +162,7 @@ impl Usage {
     /// Note one use now and save. A failed save is remembered for `doctor`;
     /// it never fails the action that was just carried out.
     pub fn record(&self, id: &str) {
-        self.record_at(id, now());
+        self.record_at(id, self.current());
     }
 
     /// [`record`](Self::record) at a given time (Unix seconds).

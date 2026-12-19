@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Repeatable search timings for Manifold (0.3.4 added it; 0.4 reruns it).
+
+  scripts/bench LABEL                  # measure this checkout, store as LABEL
+  scripts/bench LABEL --keep           # leave the two trees for the next run
+  scripts/bench --table A B C          # one table, a column per stored label
+
+It builds two synthetic trees of 488,000 entries each under DIR (default
+~/.cache/manifold-bench, on disk: tmpfs would measure memory, not a disk):
+
+  shallow  488 projects, 999 files directly in each
+  deep     488 projects, each five nested folders, 994 files at the bottom
+
+File names cycle ten stems and ten extensions, so every query below matches
+the same share of files at every run (one name in ten is "config*"). It then
+starts a release daemon in a private HOME, config, state and runtime directory
+(nothing of yours is read or written), with the tree as the only file root, and
+reports medians of five warm runs of:
+
+  - the time for one ranked query over the socket (send to done), per
+    keystroke: c, co, conf, config, cfg, zzzz; and browsing a folder of 20,000
+    files (what listing does), unfiltered and filtered
+  - after daemon start: the time to the first useful batch (the first answer
+    to "config" that has items) and to a complete index (doctor no longer
+    says the file index is walking)
+  - the daemon's peak RSS (VmHWM) after the queries
+
+Each of the five runs is a fresh daemon on a warm page cache. The trees are
+deleted afterwards unless --keep. Free space is checked first.
+Results are stored in DIR/results/LABEL.json, with the filesystem type.
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+QUERIES = ["c", "co", "conf", "config", "cfg", "zzzz"]
+STEMS = ["config", "console", "code", "core", "color", "copy", "readme", "notes", "data", "main"]
+EXTS = ["txt", "png", "tar.gz", "rs", "pdf", "mp3", "jpg", "html", "zip", "json"]
+PROJECTS = int(os.environ.get("BENCH_PROJECTS", "488"))  # smaller only to test the script
+BROWSE_FILES = 20_000
+NEED_BYTES = 4 << 30
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def name(i):
+    return f"{STEMS[i % 10]}-{i:04d}.{EXTS[(i // 10) % 10]}"
+
+
+def make_files(directory, count):
+    os.makedirs(directory, exist_ok=True)
+    flags = os.O_CREAT | os.O_WRONLY
+    for i in range(count):
+        os.close(os.open(os.path.join(directory, name(i)), flags, 0o644))
+
+
+def build_tree(base, kind):
+    tree = os.path.join(base, kind)
+    marker = tree + ".done"
+    if os.path.exists(marker):
+        return tree
+    shutil.rmtree(tree, ignore_errors=True)
+    for p in range(PROJECTS):
+        project = os.path.join(tree, f"project-{p:03d}")
+        if kind == "shallow":
+            make_files(project, 999)
+        else:
+            make_files(os.path.join(project, "d1", "d2", "d3", "d4", "d5"), 994)
+    open(marker, "w").write(f"{PROJECTS * 1000}\n")
+    return tree
+
+
+def fs_type(path):
+    out = subprocess.run(["stat", "-f", "-c", "%T", path], capture_output=True, text=True)
+    return out.stdout.strip() or "unknown"
+
+
+class Daemon:
+    """A daemon in private directories; stopped through its socket."""
+
+    def __init__(self, binary, work, root):
+        self.work = work
+        for d in ("home", "config/manifold", "state", "data", "run", "share"):
+            os.makedirs(os.path.join(work, d), exist_ok=True)
+        os.chmod(os.path.join(work, "run"), 0o700)
+        with open(os.path.join(work, "config/manifold/init.lua"), "w") as f:
+            f.write(f'manifold.settings{{ file_roots = {{ "{root}" }} }}\n')
+        env = dict(os.environ)
+        env.update(
+            HOME=os.path.join(work, "home"),
+            XDG_CONFIG_HOME=os.path.join(work, "config"),
+            XDG_STATE_HOME=os.path.join(work, "state"),
+            XDG_DATA_HOME=os.path.join(work, "data"),
+            XDG_DATA_DIRS=os.path.join(work, "share"),
+            XDG_RUNTIME_DIR=os.path.join(work, "run"),
+        )
+        env.pop("XDG_CACHE_HOME", None)
+        self.sock_path = os.path.join(work, "run/manifold/manifold.sock")
+        self.started = time.perf_counter()
+        self.proc = subprocess.Popen(
+            [binary, "daemon"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.sock = None
+        self.buf = b""
+        self.gen = 0
+
+    def connect(self, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(self.sock_path)
+                self.sock = s
+                self.send({"type": "hello", "version": "bench", "protocol": "bench", "build": "bench"})
+                self.read()
+                return
+            except OSError:
+                s.close()
+                time.sleep(0.002)
+        raise SystemExit("daemon did not start")
+
+    def send(self, message):
+        self.sock.sendall(json.dumps(message).encode() + b"\n")
+
+    def read(self):
+        while b"\n" not in self.buf:
+            chunk = self.sock.recv(1 << 20)
+            if not chunk:
+                raise SystemExit("daemon closed the connection")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return json.loads(line)
+
+    def query(self, text, scope=None):
+        """Run one ranked query to its done message: (seconds, items, partial)."""
+        self.gen += 1
+        message = {"type": "query", "gen": self.gen, "text": text, "order": "ranked"}
+        if scope:
+            message["scope"] = scope
+        start = time.perf_counter()
+        self.send(message)
+        items = 0
+        self.first_items_at = None
+        while True:
+            reply = self.read()
+            if reply.get("type") == "error":
+                raise SystemExit(f"query error: {reply}")
+            if reply.get("gen") != self.gen:
+                continue
+            if reply.get("items"):
+                items = len(reply["items"])
+                if self.first_items_at is None:
+                    self.first_items_at = time.perf_counter()
+            if reply.get("done"):
+                return time.perf_counter() - start, items, reply.get("partial", False)
+
+    def indexing(self):
+        """True while any file index is still being walked (asked of doctor)."""
+        self.send({"type": "doctor", "id": 1})
+        while True:
+            reply = self.read()
+            if reply.get("type") == "doctor":
+                return any(
+                    c["name"] == "file index" and "walking," in c.get("detail", "")
+                    for c in reply["checks"]
+                )
+
+    def rss_peak_kib(self):
+        for line in open(f"/proc/{self.proc.pid}/status"):
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1])
+        return 0
+
+    def stop(self):
+        try:
+            if self.sock is None:
+                self.connect(5)
+            self.send({"type": "shutdown", "id": 1})
+        except (SystemExit, OSError):
+            pass
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()  # our own child, by its pid (never a group)
+            self.proc.wait()
+        if self.sock:
+            self.sock.close()
+
+
+def one_run(binary, tree, browse_dir):
+    work = tempfile.mkdtemp(prefix="manifold-bench-run-")
+    daemon = Daemon(binary, work, tree)
+    try:
+        daemon.connect()
+        first = None
+        while first is None:
+            _, items, _ = daemon.query("config")
+            if items:
+                first = daemon.first_items_at - daemon.started
+        while daemon.indexing():
+            time.sleep(0.001)
+        complete = time.perf_counter() - daemon.started
+        result = {"first_batch_ms": first * 1000, "complete_ms": complete * 1000}
+        for q in QUERIES:  # a warm-up pass, then the measured one
+            daemon.query(q)
+        for q in QUERIES:
+            result[f"query {q}"] = daemon.query(q)[0] * 1000
+        daemon.query("", browse_dir)
+        result["browse 20k"] = daemon.query("", browse_dir)[0] * 1000
+        daemon.query("code-1", browse_dir)
+        result["browse 20k, filtered"] = daemon.query("code-1", browse_dir)[0] * 1000
+        result["peak RSS KiB"] = daemon.rss_peak_kib()
+        return result
+    finally:
+        daemon.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def measure(args):
+    base = os.path.expanduser(args.dir)
+    os.makedirs(os.path.join(base, "results"), exist_ok=True)
+    trees = os.path.join(base, "trees")
+    os.makedirs(trees, exist_ok=True)
+    free = shutil.disk_usage(trees).free
+    pending = [k for k in ("shallow", "deep") if not os.path.exists(os.path.join(trees, k + ".done"))]
+    if pending and free < NEED_BYTES:
+        raise SystemExit(f"{trees}: {free >> 20} MiB free, need {NEED_BYTES >> 20} MiB (use --dir)")
+    if not args.no_build:
+        subprocess.run(["cargo", "build", "--release", "-p", "manifold"], cwd=REPO, check=True)
+    binary = args.bin or os.path.join(REPO, "target/release/manifold")
+    describe = subprocess.run(
+        ["git", "describe", "--always", "--dirty"], cwd=REPO, capture_output=True, text=True
+    ).stdout.strip()
+    out = {"label": args.label, "git": describe, "fs": fs_type(trees), "runs": args.runs, "entries": PROJECTS * 1000}
+    try:
+        browse_dir = os.path.join(trees, "browse")
+        if not os.path.exists(browse_dir + ".done"):
+            make_files(browse_dir, BROWSE_FILES)
+            open(browse_dir + ".done", "w").write("ok\n")
+        for kind in ("shallow", "deep"):
+            tree = build_tree(trees, kind)
+            runs = [one_run(binary, tree, browse_dir) for _ in range(args.runs)]
+            out[kind] = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
+            print(f"{kind}: done", file=sys.stderr)
+    finally:
+        if not args.keep:
+            shutil.rmtree(trees, ignore_errors=True)
+    path = os.path.join(base, "results", args.label + ".json")
+    json.dump(out, open(path, "w"), indent=1)
+    print_table(base, [args.label])
+
+
+def print_table(base, labels):
+    results = [json.load(open(os.path.join(base, "results", l + ".json"))) for l in labels]
+    print(f"filesystem: {results[0]['fs']}; medians of {results[0]['runs']} warm runs; ms (RSS in KiB)")
+    for kind in ("shallow", "deep"):
+        print(f"\n*** {kind} ({results[0]['entries']:,} entries)")
+        print("| " + " | ".join(["measure"] + labels) + " |")
+        print("|" + "+".join(["-" * 24] + ["-" * 10] * len(labels)) + "|")
+        for key in results[0][kind]:
+            cells = [
+                f"{r[kind][key]:.0f}" if key.startswith("peak") else f"{r[kind][key]:.1f}"
+                for r in results
+            ]
+            print("| " + " | ".join([key.ljust(22)] + [c.rjust(8) for c in cells]) + " |")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("label", nargs="*", help="a name for this run (or, with --table, the labels)")
+    ap.add_argument("--dir", default="~/.cache/manifold-bench")
+    ap.add_argument("--keep", action="store_true", help="keep the trees for the next run")
+    ap.add_argument("--table", action="store_true", help="print stored results, one column per label")
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--bin", help="a manifold binary (default: build target/release/manifold)")
+    ap.add_argument("--no-build", action="store_true")
+    args = ap.parse_args()
+    if args.table:
+        print_table(os.path.expanduser(args.dir), args.label)
+        return
+    if len(args.label) != 1:
+        ap.error("give exactly one LABEL")
+    args.label = args.label[0]
+    measure(args)
+
+
+if __name__ == "__main__":
+    main()
