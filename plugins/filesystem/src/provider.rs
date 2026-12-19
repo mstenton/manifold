@@ -123,10 +123,40 @@ impl Filesystem {
         let mut scorer = Scorer::new(&query.text);
         let deadline = Instant::now() + self.limits.query_budget;
         let mut partial = false;
+        let views: Vec<_> = self.roots.iter().map(RootIndex::view).collect();
+        let rel_of = |&(_, _, r, c, i): &Hit| -> &str {
+            &views[r as usize].chunks[c as usize][i as usize].rel
+        };
+        // Best class first, then closest, then shorter paths, then the path
+        // itself: a total order, so which hits survive the cut never depends
+        // on the order the walk found them in. Paths compare as `PathBuf`s do
+        // (by component), without building them.
+        let order = |a: &Hit, b: &Hit| {
+            let (ra, rb) = (rel_of(a), rel_of(b));
+            (a.0, a.1, ra.len())
+                .cmp(&(b.0, b.1, rb.len()))
+                .then_with(|| {
+                    cmp_paths(
+                        &self.roots[a.2 as usize].root,
+                        ra,
+                        &self.roots[b.2 as usize].root,
+                        rb,
+                    )
+                })
+        };
+        let keep = self.limits.max_results;
         // (class, closeness, root, chunk, index): small, so a broad query
         // stays cheap. The core rates what is kept again, adding use.
+        //
+        // Roots that do not overlap keep only the best `keep` hits as they
+        // arrive (a bounded heap, worst on top). When they overlap, one file
+        // can be a hit under two roots and the better of the two must win
+        // whichever the heap has already dropped, so every hit is collected
+        // (as before) and the cut is made once they are merged.
+        let mut best: std::collections::BinaryHeap<Kept<'_, _>> =
+            std::collections::BinaryHeap::new();
         let mut hits: Vec<Hit> = Vec::new();
-        let views: Vec<_> = self.roots.iter().map(RootIndex::view).collect();
+        let mut matched = 0usize;
 
         'scan: for (r, view) in views.iter().enumerate() {
             partial |= !view.complete;
@@ -147,55 +177,56 @@ impl Filesystem {
                     let name = name_of(&entry.rel);
                     if let Some(rating) = scorer.rate(name, [], Some(&entry.rel)) {
                         let rank = Rank::new(0, rating, depth_of(&entry.rel), 0, 0);
-                        hits.push((
+                        let hit: Hit = (
                             rating.class,
                             std::cmp::Reverse(rank.score),
                             r as u16,
                             c as u32,
                             i as u32,
-                        ));
+                        );
+                        matched += 1;
+                        if self.overlapping {
+                            hits.push(hit);
+                        } else if best.len() < keep {
+                            best.push(Kept(hit, &order));
+                        } else if let Some(mut worst) = best.peek_mut() {
+                            let hit = Kept(hit, &order);
+                            if hit < *worst {
+                                *worst = hit;
+                            }
+                        }
                     }
                 }
             }
         }
-        let path_of = |&(_, _, r, c, i): &Hit| {
-            self.roots[r as usize]
-                .root
-                .join(&*views[r as usize].chunks[c as usize][i as usize].rel)
-        };
-        // The same file under two roots is one result: keep the better match.
         if self.overlapping {
-            let mut best: std::collections::HashMap<PathBuf, Hit> =
+            // The same file under two roots is one result: keep the better match.
+            let path_of = |hit: &Hit| self.roots[hit.2 as usize].root.join(rel_of(hit));
+            let mut best_of: std::collections::HashMap<PathBuf, Hit> =
                 std::collections::HashMap::new();
             for hit in hits.drain(..) {
                 let path = path_of(&hit);
-                match best.get(&path) {
+                match best_of.get(&path) {
                     Some(have) if (have.0, have.1) <= (hit.0, hit.1) => {}
                     _ => {
-                        best.insert(path, hit);
+                        best_of.insert(path, hit);
                     }
                 }
             }
-            hits.extend(best.into_values());
-        }
-        // Best class first, then closest, then shorter paths, then the path
-        // itself: a total order, so which hits survive the cut never depends
-        // on the order the walk found them in.
-        let len =
-            |&(_, _, r, c, i): &Hit| views[r as usize].chunks[c as usize][i as usize].rel.len();
-        let order = |a: &Hit, b: &Hit| {
-            (a.0, a.1, len(a))
-                .cmp(&(b.0, b.1, len(b)))
-                .then_with(|| path_of(a).cmp(&path_of(b)))
-        };
-        let keep = self.limits.max_results.min(hits.len());
-        if keep < hits.len() {
+            hits.extend(best_of.into_values());
+            let keep = keep.min(hits.len());
+            if keep < hits.len() {
+                // More matched than are returned: say so, whatever the order.
+                partial = true;
+                hits.select_nth_unstable_by(keep, &order);
+                hits.truncate(keep);
+            }
+            hits.sort_by(&order);
+        } else {
             // More matched than are returned: say so, whatever the order.
-            partial = true;
-            hits.select_nth_unstable_by(keep, order);
-            hits.truncate(keep);
+            partial |= matched > keep;
+            hits = best.into_sorted_vec().into_iter().map(|k| k.0).collect();
         }
-        hits.sort_by(order);
 
         let offered: Vec<Candidate> = hits
             .into_iter()
@@ -216,6 +247,34 @@ impl Filesystem {
             sink.mark_partial();
         }
     }
+}
+
+/// A hit in the bounded heap, ordered by the search's total order.
+struct Kept<'a, F>(Hit, &'a F);
+
+impl<F: Fn(&Hit, &Hit) -> std::cmp::Ordering> PartialEq for Kept<'_, F> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl<F: Fn(&Hit, &Hit) -> std::cmp::Ordering> Eq for Kept<'_, F> {}
+impl<F: Fn(&Hit, &Hit) -> std::cmp::Ordering> PartialOrd for Kept<'_, F> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl<F: Fn(&Hit, &Hit) -> std::cmp::Ordering> Ord for Kept<'_, F> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.1)(&self.0, &other.0)
+    }
+}
+
+/// How `root.join(a)` and `other.join(b)` compare as paths, without joining.
+fn cmp_paths(root_a: &Path, a: &str, root_b: &Path, b: &str) -> std::cmp::Ordering {
+    root_a
+        .components()
+        .chain(Path::new(a).components())
+        .cmp(root_b.components().chain(Path::new(b).components()))
 }
 
 /// The last segment of a path relative to its root: the name people use.
@@ -366,5 +425,46 @@ impl Provider for Filesystem {
             });
         }
         checks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cut breaks ties by `PathBuf` order (by component, so `a/b` sorts
+    /// before `a-b`); comparing without joining must agree with it exactly.
+    #[test]
+    fn comparing_paths_without_joining_is_comparing_the_joined_paths() {
+        let parts = ["a", "a-b", "a.b", "A", "b", "é", "a b", "", "ab", "-"];
+        let mut rels = Vec::new();
+        for x in parts {
+            for y in parts {
+                for z in ["", "c", "c-d"] {
+                    let rel = [x, y, z]
+                        .iter()
+                        .filter(|p| !p.is_empty())
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !rel.is_empty() {
+                        rels.push(rel);
+                    }
+                }
+            }
+        }
+        let roots = ["/", "/r", "/r/a", "/r-a", "/r/a-b"];
+        for (ra, rb) in roots.iter().flat_map(|a| roots.iter().map(move |b| (a, b))) {
+            for a in &rels {
+                for b in rels.iter().step_by(7) {
+                    let want = Path::new(ra).join(a).cmp(&Path::new(rb).join(b));
+                    assert_eq!(
+                        cmp_paths(Path::new(ra), a, Path::new(rb), b),
+                        want,
+                        "{ra}+{a} vs {rb}+{b}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -563,34 +563,34 @@ KiB). One column is added after every step. Every query time is a multiple of
 10 ms in the baseline: the engine's 10 ms sender poll (step 6) is in each one.
 
 Shallow (488,000 entries):
-| measure              |  v0.3.3 |   step1 |
-|----------------------+---------+---------|
-| first batch          |    18.8 |    18.6 |
-| complete index       |   369.8 |   339.7 |
-| query c              |   151.1 |   141.5 |
-| query co             |   151.2 |   111.1 |
-| query conf           |   131.2 |    31.0 |
-| query config         |   131.1 |    20.8 |
-| query cfg            |   131.1 |    30.9 |
-| query zzzz           |   130.8 |    10.2 |
-| browse 20k           |    72.3 |    62.7 |
-| browse 20k, filtered |    54.3 |    43.5 |
-| peak RSS             |   81232 |   81632 |
+| measure              |  v0.3.3 |   step1 |   step2 |
+|----------------------+---------+---------+---------|
+| first batch          |    18.8 |    18.6 |    18.4 |
+| complete index       |   369.8 |   339.7 |   344.5 |
+| query c              |   151.1 |   141.5 |   100.9 |
+| query co             |   151.2 |   111.1 |    70.7 |
+| query conf           |   131.2 |    31.0 |    21.0 |
+| query config         |   131.1 |    20.8 |    20.8 |
+| query cfg            |   131.1 |    30.9 |    20.9 |
+| query zzzz           |   130.8 |    10.2 |    10.3 |
+| browse 20k           |    72.3 |    62.7 |    63.6 |
+| browse 20k, filtered |    54.3 |    43.5 |    43.7 |
+| peak RSS             |   81232 |   81632 |   77860 |
 
 Deep (488,000 entries):
-| measure              |  v0.3.3 |   step1 |
-|----------------------+---------+---------|
-| first batch          |    39.2 |    38.8 |
-| complete index       |   284.7 |   267.0 |
-| query c              |   191.4 |   171.2 |
-| query co             |   181.4 |   131.1 |
-| query conf           |   171.3 |    41.0 |
-| query config         |   171.4 |    31.0 |
-| query cfg            |   171.3 |    41.0 |
-| query zzzz           |   171.2 |    20.3 |
-| browse 20k           |    78.5 |    66.8 |
-| browse 20k, filtered |    54.9 |    54.4 |
-| peak RSS             |   81432 |   81484 |
+| measure              |  v0.3.3 |   step1 |   step2 |
+|----------------------+---------+---------+---------|
+| first batch          |    39.2 |    38.8 |    39.2 |
+| complete index       |   284.7 |   267.0 |   267.2 |
+| query c              |   191.4 |   171.2 |   131.1 |
+| query co             |   181.4 |   131.1 |    91.2 |
+| query conf           |   171.3 |    41.0 |    31.1 |
+| query config         |   171.4 |    31.0 |    31.0 |
+| query cfg            |   171.3 |    41.0 |    31.0 |
+| query zzzz           |   171.2 |    20.3 |    20.3 |
+| browse 20k           |    78.5 |    66.8 |    64.4 |
+| browse 20k, filtered |    54.9 |    54.4 |    54.3 |
+| peak RSS             |   81432 |   81484 |   86976 |
 
 Step 0 also added =plugins/filesystem/tests/golden.rs= with
 =tests/golden/v0.3.3.txt= (464 queries, 12,081 lines, captured on the v0.3.3
@@ -630,3 +630,21 @@ lowercases to ASCII, dots and slashes, plus a few multi-word and path words)
 against 14,464 strings (four seeds extended by up to three characters): skip implies the scorer
 returns none, and the survivors are rated identically, in order), and the golden
 test unchanged.
+
+** Step 2 result (bounded selection)
+Helps where many entries match: =c= 141 to 101 ms, =co= 111 to 71 ms on shallow
+(171 to 131 and 131 to 91 on deep); queries with few matches do not change.
+Peak RSS differences between columns (77-87 MB) are within the run-to-run noise
+of a daemon that also holds 488,000 index entries; I do not claim a memory gain
+from this table. The heap keeps =max_results= hits instead of every hit (the
+transient 7.45 MiB payload the review measured for a 488,000-hit query).
+When roots overlap, every hit is still collected and merged before the cut:
+one file can be a hit under two roots, and the better of the two must win even
+if a heap had already dropped it. That is the 0.3.3 code, kept for the one case
+that needs it. Paths compare by component without building a =PathBuf=
+(=cmp_paths=, tested against =PathBuf::cmp= over 50,000 pairs and several roots).
+Equivalence: =plugins/filesystem/tests/selection.rs= (an exhaustive model written
+the 0.3.3 way, against the provider through the engine in stable order, on five
+root configurations including nested and repeated roots, nine texts, seven cut
+sizes: the set of kept ids and the partial flag), checked to fail when the heap
+comparison or the path comparison is mutated; the golden test unchanged.
