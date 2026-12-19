@@ -1,0 +1,323 @@
+#+title: Slice 05: live items (0.4.0)
+#+date: [2026-12-19 Sat]
+
+Today Manifold answers a question once. 0.4 lets a client keep a question open
+and be told when the answer changes: when the list changes (a run leaves the
+running list, a file appears in a browsed folder) and when an item's value
+changes while its id stays (CPU use, a run's state). The first consumers have
+no search box: the CLI, and a Stream Deck plugin that another agent builds
+later from =manifold watch --json= and =manifold act= alone. Nothing here exists
+only for rofi.
+
+Status: *plan, not built; waiting for Marcus's yes.* Main is on =0.4.0-dev=
+(885de79, which also adds the "Domain groups" idea to FOUNDATION.org). Nothing
+below is implemented yet.
+
+* The review section, checked against v0.3.4
+"The snapshot model assumes a finite list" (=docs/reviews/0.3-consolidation.org=),
+point by point. I read the code; I have run nothing yet. Line numbers are v0.3.4.
+1. *The core caches decoration by id: confirmed.* =Merged.decorated= is a set of
+   ids (=engine.rs:111=); =merge= decorates an item only when its id is new
+   (=engine.rs:146=). An item whose value (and so whose actions) changed would
+   keep the actions of its first sight. Today this is harmless only because no
+   item changes within one query. A run that ended would still offer =stop=.
+2. *Redraw compares only (id, rank): confirmed.* =Merged.sent= is
+   =Vec<(String, Rank)>= and =send_now= returns early when it is equal
+   (=engine.rs:108,186=). A changed label, detail, property or action is invisible.
+3. *Merge appends instead of updating: confirmed.* =self.ranked.extend(batch)=
+   (=engine.rs:139=); two offers of one id make two rows. The shipped providers
+   never do this (the file provider deduplicates overlapping roots itself, and
+   =rescue= skips ids already present), so no current answer changes.
+4. *The test passes with the comparison removed: confirmed.* The test at
+   =core/tests/merging.rs:129= (=a_provider_that_adds_nothing_new_sends_nothing_more=)
+   offers an empty batch; =Sink::offer= drops empty batches before the engine
+   sees them, so it never reaches =merge=. Tests to add: a nonempty batch that
+   falls wholly below the cut, a changed same-id value, an item that goes away.
+5. *One generation per connection: confirmed.* =ClientState= holds =latest_gen=
+   and one =current: Option<Cancel>=; a newer query cancels the older
+   (=server.rs:324,440-452=). Independent watches cannot use it.
+6. *The provider loop blocks: confirmed.* =for provider in &self.registry.providers=
+   asks one after another (=engine.rs:511=). It matters here because the shell
+   provider's output page waits for the run to end. A watch must not sit behind
+   that, so a watch is evaluated on a thread of its own (see "Machinery").
+7. *One parent for "back": confirmed* (=engine.rs:490=, first provider wins).
+   Relationships are out of scope; nothing in this slice touches it.
+
+Two things the review did not say that this slice depends on:
+- A run's =detail= is "running for N s", computed when the item is built. A
+  watcher would hold a number that is stale at once. See question 1.
+- Every provider's =query= and =resolve= already return a fresh answer each
+  time they are asked, so "watching" can be built as asking again; no provider
+  has to be rewritten to be watchable. Only the ones that can say something
+  useful about /when/ to ask again need a new method.
+
+*Invariants checked* (FOUNDATION.org): none blocks this. The core gets only
+generic words (watch, live, sample, bell), no domain name. The metrics
+vocabulary is in =domains=, the Linux interfaces in =plugins/linux=. Watching is
+a CLI command with =--json= and a wire request, so no frontend is privileged.
+A removed id is never reused for another item (run ids carry a random
+incarnation), so an expired id cannot silently designate something else.
+
+* 1. Change is explicit in the core
+*Decision: the core compares the item itself.* No revision field. A provider's
+item is data (label, detail, icon, properties); the core keeps the last one it
+sent for each id and compares the new one with =PartialEq=, actions included
+(they are the core's own, added after the provider spoke). Reasons:
+- It cannot be forgotten. A revision is a promise each provider must keep; the
+  cost of a missed bump is a client showing a stale value forever.
+- A provider keeps control of noise the only honest way: by what it puts in the
+  item. Metrics round to 0.1; a run's text does not contain a clock (question 1).
+- It costs one equality test per id per snapshot, against a snapshot clone the
+  engine already makes. =scripts/bench= will show it.
+
+What changes in =engine.rs= (no wire change; rofi and the CLI behave the same):
+- =merge= replaces by id. A later offer of an id replaces the earlier row in
+  place (and is rated again, so a changed label can change its rank). No
+  duplicate rows.
+- Decoration is redone exactly when the item differs from the one decorated;
+  a same-valued re-offer keeps its actions and costs nothing.
+- =Merged.sent= keeps the last snapshot sent, and a snapshot is "changed" if any
+  id, rank, item or action differs, or an id left.
+- A new =Engine::read(target, cancel) -> Reading= asks once and returns the
+  final list or the items for a list of ids (=resolve= + decorate; ids nobody
+  knows are listed as missing). It is what a watch calls; =query_text= is
+  reused for query targets.
+
+Tests: a nonempty batch wholly below the cut sends nothing (and the old test
+stays); a same-id offer with a new label replaces the row, sends a new snapshot
+and redecorates (an invocation that ended loses =stop=); two offers of one id
+make one row; an item that no longer comes back is reported missing by
+=read=. The 0.3.4 golden test must pass unchanged: no shipped answer changes.
+If a change here altered one, I would name it and update the file in its own
+commit.
+
+* 2. Subscriptions: the machinery
+*A watch is a long-lived question the daemon re-asks when the answer may have
+changed, and reports as differences.* Two targets, one machinery:
+- =items=: a list of ids. Each evaluation resolves them (=Engine::read=).
+- =query=: text, domain, scope, order, literal (the same fields as =query=).
+  Each evaluation is a whole =query_text= run, final snapshot only.
+
+*Several watches per connection, not one connection per watch.* A client numbers
+its watches (=watch=, like =gen= but independent of it) and one connection
+carries many. Why:
+- One connection is one hello, one write deadline, one place a dead client is
+  noticed; closing it ends every watch of that client, so "nothing left
+  behind" has one cleanup path, not fifteen.
+- Fifteen connections is fifteen reader threads, fifteen handshakes and fifteen
+  places for a consumer to reconnect. A Stream Deck plugin wants one.
+- Messages for different watches interleave on one line stream; each carries
+  its =watch=, so a consumer demultiplexes with one field.
+- Queries are untouched: =gen= and "a newer query cancels the older" stay as
+  they are, and a query never cancels a watch.
+Limits (error, not silence): 64 watches per connection, 256 in the daemon,
+interval at least 100 ms.
+
+*Who says "something may have changed": the provider declares, the core obeys.*
+New in =Provider= (all with defaults, so no existing provider changes):
+#+begin_src rust
+pub enum Live {
+    /// Its answer never changes by itself. Asked once (and again after a reload).
+    Static,
+    /// Changes with time. The core asks again, no more often than `every`.
+    Sampled { every: Duration },
+    /// The provider tells the core (rings the Bell) when something may have changed.
+    Pushed,
+}
+pub enum Watching<'a> { Item(&'a str), Query(&'a Query) }
+
+fn live(&self, what: Watching) -> Live { Live::Static }
+fn sample(&self) {}               // Sampled: take one fresh reading (see below)
+fn attach(&self, bell: Bell) {}   // Pushed: keep this and ring() it
+#+end_src
+The core does not know whether a source is sampled or pushes; it only reads
+the declaration. =live= takes what is watched because the answer differs: a
+folder browse is =Sampled= (it is re-read), a text search over the whole file
+index is =Static= (the index is not a thing to re-ask every second), one run is
+=Pushed=. A watch's liveness is the union over the providers its target touches.
+
+*Rates.* The subscriber says =interval_ms= (default 1000, minimum 100) and gets
+it back in the =watching= reply.
+- A watch is evaluated at most once per interval, and only when something may
+  have changed (a source it uses sampled or rang since its last evaluation).
+  Several rings in an interval make one evaluation. An evaluation that changes
+  nothing sends nothing.
+- =sample()= is called by the core once per period for each source that has
+  a subscriber, *shared by every watch on it*, never once per watch. The period
+  is the fastest subscriber's interval (not below the source's =every=). The
+  reading is the source's own state, so 15 watches on CPU use share one
+  counter window instead of fifteen racing ones.
+- No watcher on a source, no =sample()= and no timer: the sampler thread for it
+  does not exist. Idle watches (all =Static=, or waiting for a ring) cost no
+  wakeups.
+- Threads: one per watch (so a blocking evaluation stalls only itself and
+  checks its =Cancel=), one per sampled source while it has subscribers.
+  =Bell::ring= is an atomic set plus a notify, callable from any thread.
+
+*Reload.* The server hands every provider of the new engine a =Bell= each time
+an engine is installed (start and reload), marks all watches dirty, and each
+re-evaluates against the engine then current. A provider that is gone, or an item
+it no longer offers, becomes =removed=; no watch is dropped by a reload.
+
+*What a watcher sees.* One message type for changes, =update=:
+- =changed=: items that are new or whose value changed (with =rank= when the
+  watch is a =ranked= query, as for =results=).
+- =removed=: ids that were in the list and no longer are.
+- =order=: for a query watch, the ids in list order, whenever membership or
+  order changed (the client never sorts).
+- =seq=: 1 for the first message, which is the whole baseline; then 2, 3, ...
+- =partial=: as for =results= (a cut query).
+An id asked for by =items= that nobody knows is =removed= in the baseline
+(the answer to "is it there?" is no) and stays watched; it is evaluated again
+after a reload or whatever rings, so a sensor that appears is a =changed=.
+A failure (a scope that no provider knows) is an =error= naming the =watch=,
+and ends that watch.
+
+*Daemon restart.* The connection closes (EOF). =manifold watch= reconnects with
+backoff (0.5 s doubling to 5 s, forever; the first call of =connect= starts a
+daemon as always), resubscribes with the same arguments, and says so: a stderr
+line in plain mode, and ={"event":"reconnected"}= on stdout in =--json= mode
+(after ={"event":"disconnected"}=). The baseline after reconnecting is a new
+=seq=1. The CLI remembers the ids it had shown and prints =removed= for any that
+are gone, so a consumer's picture is correct without the daemon's help.
+There is no wire heartbeat for watches: a daemon that dies closes the socket,
+which a client sees at once; a daemon that hangs is not detected (the 10 s
+=SILENCE= limit is switched off for a watching client). Said in PROTOCOL.org.
+
+*Protocol 0-unstable.5.* New: requests =watch=, =unwatch=; responses =watching=,
+=update=; =error= gains an optional =watch=; =status= gains =watches=.
+=docs/PROTOCOL.org= gets a tested example of each (=core/tests/protocol_spec.rs=
+already requires one for every message kind), plus a worked conversation:
+two watches on one connection, a removal, an unwatch.
+
+* 3. CLI
+- =manifold watch <id>...= and =manifold watch --query <words>...= with
+  =--domain --scope --literal --order= as =search=. =manifold watch --domain
+  metrics= (no words) is the query with empty text, like =list=.
+- =--interval 1s= (=500ms=, =2s=, =1m=; a ten-line parser, no new dependency).
+- Plain output, one line per change: =changed metric:cpu.use  CPU use  12.5 percent=
+  (label, then =value unit= when the item has them), =removed <id>=. A person can
+  read it; it is not the interface.
+- =--json=: NDJSON, one line per change, each naming its id:
+  ={"event":"changed","watch":1,"id":"metric:cpu.use","item":{...},"rank":{...}}=,
+  ={"event":"removed","id":"..."}=, and for query watches ={"event":"order","ids":[...]}=.
+  Plus the =disconnected= / =reconnected= events above.
+- Ends cleanly on Ctrl-C (SIGINT/SIGTERM: sends =unwatch=, exits 0) and when
+  stdout is closed (=| head -1=). The loop is a =poll(2)= over the socket, stdout
+  and a signal pipe, so a quiet watch whose reader left also ends, not only at
+  the next write. Nothing is left in the daemon: =status.watches= is 0 afterwards
+  (the test reads it).
+- =act= is unchanged and is how a consumer acts on an id from a watch.
+
+* 4. The metrics domain and plugins/linux
+*=domains/src/metrics.rs=: meaning only.* Domain =metrics=, type =metric=,
+properties:
+| property   | meaning                                             | example     |
+|------------+-----------------------------------------------------+-------------|
+| =value=    | the number; *absent* means no reading yet           | 12.5        |
+| =unit=     | what =value= is counted in                          | =percent=   |
+| =quantity= | the kind of thing measured                          | =utilisation= |
+Units this release: =percent=, =bytes=, =celsius=. Quantities: =utilisation=,
+=memory=, =temperature=. No label shorter than the name, no icon, no "%" sign,
+no colour: drawing a value is the consumer's job. =detail= is empty.
+
+*=plugins/linux=: the kernel's own interfaces* (=/proc/stat=, =/proc/meminfo=,
+=/sys/class/hwmon=; plain =std=, no new dependency, a root path parameter so
+tests use a fixture tree). Four items:
+| id                        | label              | unit    | quantity    |
+|---------------------------+--------------------+---------+-------------|
+| =metric:cpu.use=          | CPU use            | percent | utilisation |
+| =metric:memory.used=      | Memory used        | bytes   | memory      |
+| =metric:memory.total=     | Memory total       | bytes   | memory      |
+| =metric:cpu.temperature=  | CPU temperature    | celsius | temperature |
+- Memory used is =MemTotal - MemAvailable=, in bytes. Temperature is the hottest
+  =temp*_input= of the first hwmon chip whose name is a known CPU sensor
+  (=coretemp=, =k10temp=, =zenpower=, =cpu_thermal=); no such chip: the item does
+  not exist (not in searches, =resolve= says none, a watch says =removed=), and
+  =doctor= says so in a line that is not an error. In the friend-test
+  containers this is the normal case.
+- CPU use is the share of non-idle time between two readings of =/proc/stat=
+  (total over all cores), to 0.1. *The first value:* a reading needs two samples.
+  While watched, the first =update= goes out at once with the item present and
+  *no =value=*, the source is sampled at once and again 250 ms later, and the
+  next =update= carries the value. The item never shows a made-up first number.
+  Percent is rounded to 0.1 and temperature to 0.1 °C, so noise below that is
+  not a change; memory is exact and changes whenever it changes.
+- Liveness: CPU use =Sampled{250 ms}= (=sample()= reads the counters); memory and
+  temperature =Sampled{250 ms}= too, reading on demand.
+- Searchable like any item: the provider offers all four for any text and the
+  core rates them. No actions this release (none are invented).
+- =doctor= gets a =linux= check listing which of the four exist.
+
+* 5. A run's state is live
+=plugins/shell=: the =Store= keeps the =Bell= it was last handed (the store
+outlives a reload; a new provider hands it the new bell) and rings it in
+=start=, =finish= and =finish_unknown=. =Commands::live= says =Pushed= for a run
+id and for the =commands= domain listing and the prompt (so "a run finished and
+left the running list" is a watched query), =Static= otherwise. Nothing in the
+core is specific to runs.
+Test (real process, through the daemon): watch a run id; =update seq 1=
+(=running=, with =stop=), then =update seq 2= (=failed=, =exit_code= 3, no =stop=)
+without waiting a tick; a watched =list commands= sees it move.
+=plugins/filesystem= gets the same treatment, so that "a file appears" works:
+a folder browse and a file id are =Sampled{1 s}= (re-read on demand, no shared
+state); a text search over the index is =Static=.
+
+* Steps (one commit each; friend-test local before each)
+0. *Baseline.* =scripts/bench v0.3.4-base= on this tree (the machine drifts
+   between days). Table to the doc at the end.
+1. *Change is explicit* (section 1).
+2. *Metrics, once* (sections 4 minus liveness): =domains/src/metrics.rs=,
+   =plugins/linux= with =query=, =resolve=, =doctor=, registered in the daemon;
+   fixture-tree tests; =manifold list metrics= works; friend test unaffected.
+3. *Live contract and hub* (section 2, in process): =Live=, =Watching=, =Bell=,
+   =Engine::read=, =core/src/watch.rs= (the hub and the diff), no sockets. Tests
+   with fake providers of each kind: coalescing (a ring burst is one evaluation),
+   never faster than the interval, sampling only while subscribed (counted
+   =sample()= calls fall to zero after the last unwatch), one =sample()= per
+   period for many watches, removed, reload, a blocking evaluation stalling only
+   its own watch, and nothing left (all threads end on drop).
+4. *Live sources* (sections 4 liveness, 5): linux sampling and the first-value
+   behaviour, shell =Pushed=, filesystem =Sampled=, tested in process through
+   the hub.
+5. *Wire* (protocol .5): requests, replies, server per-connection watch table,
+   limits, =status.watches=, =Client= methods, PROTOCOL.org examples, the spec
+   test; a daemon-level test: two watches on one connection, a closed
+   connection ends them.
+6. *CLI* =manifold watch= (section 3): output, =--interval=, reconnect (test:
+   shut the daemon down under a running watch), Ctrl-C and closed stdout leave
+   =status.watches= at 0, a test the process leaves nothing running.
+7. *Done:* =scripts/bench= rerun (no regression against step 0) and a new line,
+   *the daemon's CPU cost serving 15 watches at 1 s* (4 metric items, a running
+   run, a browsed folder of 1000 files, repeated to 15; CPU seconds from
+   =/proc/<pid>/stat= over 30 s, per watch and per update). OVERVIEW rewritten
+   for live items, CHANGELOG 0.4.0 draft, slice doc summary, both containers,
+   fmt/clippy/rustdoc, =cargo test= three times.
+
+* Not in this release
+Domain groups, relationships, processes, services, power, devices, thresholds
+or alerts, history or graphs, live redraw in rofi, the Stream Deck plugin. Also:
+no file-system notification (folders are re-read at the interval; =notify= is in
+the tree for desktop entries and could replace that later without a contract
+change), and no Lua way to declare liveness yet (a Lua provider is =Static=).
+
+* Questions (my defaults apply if you just say yes)
+1. *A running run's =detail=* is "running for 12 s", written when the item is
+   built, so a watcher would show a frozen number. *Default: it becomes
+   "running"* (=started= is already a property, so a consumer shows elapsed
+   itself); rofi loses the seconds. Alternative: keep the text and make a running
+   run =Sampled{1 s}=, so a watcher gets a =changed= per second at the default
+   interval (and =--interval 10s= cuts that).
+2. *CPU use with nobody watching* (=list metrics=, =search cpu=) has no window,
+   so it has no =value=. *Default: left like that*; use =watch=. Alternative: a
+   query for the =metrics= domain, or =resolve=, waits 150 ms for a window (a
+   plain search never waits, to keep rofi typing fast).
+3. *Vocabulary:* units =percent=, =bytes=, =celsius=; quantities =utilisation=,
+   =memory=, =temperature=; ids =metric:cpu.use=, =metric:memory.used=,
+   =metric:memory.total=, =metric:cpu.temperature=. Default: as written. Change
+   now rather than later: these become what the Stream Deck plugin hardcodes.
+4. *Limits:* 64 watches per connection, 256 per daemon, interval 100 ms to
+   (no upper bound). Default: as written.
+
+* Proposed changes
+None to FOUNDATION.org beyond the idea you dictated (already added).
