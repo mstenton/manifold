@@ -365,3 +365,218 @@ slow-reader disconnects; the run-id and partial changes of 0.3.2 are already in
 
 ** Friend test (0.3.3, 2026-12-19)
 =scripts/friend-test= (podman): Arch Linux passed, Debian GNU/Linux 13 (trixie) passed; =friend-test local= passed before each step's commit. =cargo test= three times, fmt, clippy and rustdoc clean. Built: signal.rs (step 1), replacement errors and "configured" (2), PATH rule (3), =literal= and protocol .4 (4), limits and write deadline (5), docs/PROTOCOL.org with tested examples (6). One test race (a child's pid written before it ignored SIGTERM) was found under load and fixed.
+
+* 0.3.4: speed (plan, waiting for Marcus's yes)
+Main is =0.3.4-dev= (=9714e2a=). The rule: *faster, never different.* Every step
+returns the same items, in the same order, with the same ranks and partial flags
+as v0.3.3, and a test proves it. A step that does not measurably help is dropped
+and the table says so.
+
+** Findings checked against the v0.3.3 code
+Confirmed (code read, not only the review):
+- *Misses are converted before they are rejected.* =rank.rs:321-372=:
+  =Scorer::field= fills the =orig= and =low= char buffers for the whole field and
+  only then tests =is_subsequence=. Every non-matching path pays for that.
+- *Provider collects every hit, then partitions.* =provider.rs:98-138= pushes a
+  =Hit= for every match (488,000 for "c"), then =select_nth_unstable_by= and a sort.
+- *Sorted three times (partly stale).* The provider sorts its survivors
+  (=provider.rs:137=) and =Merged::merge= sorts the combined list (=engine.rs:89=).
+  The *engine's rated batch is already not sorted* (0.3.2 did that; the doc
+  comment on =Engine::rank= says so), so that third sort is gone. In =rank.rs=:
+  depth is stored twice (=Rank.depth=, =Ranked.depth=), =order= counts
+  characters of the name inside every comparison (=rank.rs:534=), and
+  =order_stable= clones the domain =String= of both sides per comparison
+  (=rank.rs:562=).
+- *The walk reads the shallow levels twice.* =walk.rs:231,287=: phase two walks
+  from the root again and skips depth <= 4. One thread per root, serial.
+- *Publication is spread over atomics, locks and two optional builds.*
+  =walk.rs:65-78,155,179,254=: =chunks= and =took= are mutexes, =count=, =finished=,
+  =truncated=, =unreadable= are atomics, and =State= holds =current= and =building=.
+  =view= panics ("a walk is always running or done") if neither exists;
+  =describe= accepts neither.
+- *The entry limit is checked only after a full chunk.* =walk.rs:251-258=: the
+  final short chunk (=walk.rs:262=) is flushed with no check. Seven entries, limit
+  five, chunk four: the first chunk of four passes the check, the last three are
+  flushed, 7 > 5, and =truncated= stays false. A chunk that lands exactly on the
+  limit is marked truncated even when nothing was left out.
+- *Browsing stats every child.* =listing.rs:50-60= calls =fs::metadata= per entry;
+  =walk.rs= (=entry_for=) already uses the directory entry's kind and stats only
+  symlinks.
+- *Heartbeat worker waits before it looks.* =server.rs:626-634=: =wait_timeout(done,
+  HEARTBEAT)= runs before =*done= is read. If the query finishes and calls
+  =notify_all= before the worker first waits, the notification is lost and the
+  worker sleeps 2 s. The enclosing =thread::scope= joins it, so =run_query= does
+  not return for 2 s (the done message is already sent, so a socket timer misses
+  this).
+- *Engine sender polls every 10 ms.* =engine.rs:443-448=: sleeps 10 ms, then
+  checks. The scope joins it, so every query returns up to 10 ms after its last
+  provider, and a due snapshot goes out up to 10 ms late.
+
+Not confirmed / changed by what I read:
+- "Rate without sorting" in the engine is already true (above). Only the provider
+  sort and the merge remain.
+- Narrowing, MIME, persistent cache and the rest of the "Not in this patch" list
+  are untouched.
+
+** What I will build
+*** 0. Measure first (no behaviour change)
+- =scripts/bench= (bash + python3, no new crate): builds the two trees under a
+  directory I pass (default =$TMPDIR=; it checks free space first), runs a
+  release daemon in a private HOME/XDG/runtime dir with that tree as the only file
+  root, and prints a table of medians of five warm runs.
+  - Shallow: 488 projects x 1,000 files directly under =project-NNN/=.
+    Deep: 488 projects, each five nested directories, 994 files at the bottom.
+    Both 488,000 entries; file names cycle the ten extensions of the review and
+    one in ten contains "config", so the six queries match what the review
+    measured.
+  - Per keystroke, ranked, over the socket (send to =done=): c, co, conf, config,
+    cfg, zzzz. Time to the first useful batch (first message with items for
+    "config") and to a complete index (first =done= with =partial= false) after
+    the daemon starts. Peak RSS (=VmHWM=) of the daemon after the queries.
+  - One extra line, not in your list: browsing a folder of 20,000 files (what
+    step 5 changes), so step 5 can be measured at all.
+  - Output is an org table, one column per run label (=scripts/bench v0.3.3=).
+- *Golden snapshot test, captured on the v0.3.3 code before anything changes.*
+  A fixture with ties, overlapping roots, Unicode and capital letters, dotfiles,
+  nested ignore files, symlinks and special files, and a list of about 60
+  queries (ranked and stable, scoped and unscoped, with and without usage). The
+  test writes every final snapshot (ids, =Debug= of each rank, partial, done) and
+  compares to a checked-in file generated by v0.3.3. Every later step must pass
+  it unchanged. This is the proof that the output is the same as before, taken
+  from the old code rather than from a model of it. Where a step needs more than
+  that, it has its own oracle test (below).
+- The baseline table goes in this doc.
+
+*** 1. Reject misses before scoring
+=Scorer::could_match_path(rel)=, used by the file provider only, before
+=rate=. It is true unless the query is a single ASCII word, the path is ASCII,
+and the word's bytes do not occur in order (ASCII case-insensitive; exact when
+the word has a capital, matching =Word.sensitive=). Any non-ASCII byte in the
+path returns true at once (fall back); any other field is not touched. It is
+exact, not approximate: the scorer's first step is =is_subsequence= on the same
+characters, and the name is the last segment of the path, so a path that fails
+cannot match through its name either. =nucleo-matcher= stays 0.3.1; no
+dependency. Tests: for a generated corpus (ASCII, mixed case, Unicode including
+characters that lowercase to ASCII, dots, slashes, empty parts) and every
+word of every length-1..4 over a small alphabet, =could_match_path= false implies
+=rate= is =None=, and filtered ordered ids and ranks equal the unfiltered scorer's
+exactly, smart case included. Plus the golden test.
+
+*** 2. Bounded selection in the file provider
+Replace "collect every hit, partition, sort" with a =BinaryHeap= that keeps the
+best =max_results= by the same total key (class, score, path length, path), and
+count matches so =partial= is set exactly when matches > 200 (as now). The
+overlap dedupe (same file under two roots keeps the better hit) happens before
+a hit enters the heap, with a map of only the paths currently kept or seen
+better; I will check it against an exhaustive version rather than assume it. The
+output of the heap is still sorted here; step 3 removes that. Oracle test:
+the old exhaustive code (kept in the test) against the new, on tied scores,
+equal lengths, overlapping and repeated roots, 199/200/201 matches, and
+reversed root order.
+
+*** 3. Sort once
+- Provider: offer the kept hits unsorted. =Merged::merge= already orders the
+  whole list with a total order (it ends in the id), so the offer order cannot
+  show. Test: shuffled offers give identical snapshots.
+- =rank.rs=: =order_stable= compares =&str= domains, no clone; =Ranked.depth=
+  goes (use =rank.depth=); the name length is computed once in =Ranked::new= (only
+  used when a query matched); =Ranked= keeps one lowercase name. =Rank= keeps its
+  fields. No new ranking model, =MODEL= unchanged. Test: the existing ordering
+  tests, the golden test, and a randomised comparison of the new =order= against
+  a copy of the old comparator over thousands of generated pairs.
+- This step may measure as a wash; if so I say so and drop the parts that do
+  not help.
+
+*** 4. Parallel walk (two commits)
+*4a. Simplify publication, fix the limit.* =Build= becomes one =Mutex<Progress>=
+(chunks, count, remaining capacity, and once finished: took and truncated
+together, recorded in the same locked step that publishes the last chunk), plus
+the atomic =unreadable= counter. =State= becomes one visible build plus an optional
+refresh: the first build is visible from the start (partial until finished); a
+refresh walk replaces it when it finishes. =view=, =describe=, =is_ready= and =has=
+then have no "neither" case. Publishing a chunk under the lock takes only as many
+entries as remain; if any entry did not fit, =truncated= is set and the walker
+is told to stop. Tests: seven entries, limit five, chunk four (five kept,
+truncated); exactly five (not truncated); two threads flushing at once never
+exceed the limit; cancel (drop) in the middle of a walk stops it and leaves a
+consistent build. The existing walk tests must pass.
+*4b. Parallel walker.* =ignore::WalkBuilder::build_parallel=, four workers in
+total, divided over the roots (=max(1, 4 / roots)= each, since roots walk at the
+same time). Shallow first still: pass one, parallel, depth <= 4, records the
+directories met at depth 4 that the walk would enter (a real directory, not a
+link, not ignored). Pass two walks only from those (one =WalkBuilder= with
+several roots), so no directory is read twice. If there are none, pass two does
+not run. Same filter, same hidden/git settings, same =entry_for=. Chunks are
+published as workers fill them, so arrival order is no longer fixed: that is
+already harmless because the cut breaks ties by path (0.3.2), and I will prove it
+by running the golden test with workers forced to 1 and to 8. Visibility test:
+the set of indexed paths equals the v0.3.3 serial walk's (kept in the test as
+the oracle) on both synthetic trees and on a fixture with nested ignore files at
+depths 1 to 7, a =.gitignore= negation, symlinks (to files, folders and nowhere),
+sockets and pipes, unreadable folders, a non-UTF-8 name, and a directory at
+exactly depth 4. =unreadable= counts must match. Risk I will test first: a
+pass-two walk begins mid-tree, so ignore files in the directories above it must
+still apply (=add_parents=). If the oracle shows any difference I use one parallel
+full traversal and give up shallow-first partial lists instead of shipping a
+difference; I will tell you.
+
+*** 5. No stat per entry
+=listing::children= uses =DirEntry::file_type= (no syscall on Linux filesystems
+that fill =d_type=), and =fs::metadata= only for symlinks, as =walk::entry_for=
+does. Same exclusions (broken links, sockets, pipes, devices). Shared with the
+walk so the two cannot disagree. Test: the same listing as the =metadata=-based
+oracle over a folder with every kind of entry, hidden and not, with and without
+text. No MIME, no size or mtime.
+
+*** 6. Two timing gaps
+- Heartbeat: the worker checks =*done= and =cancel= before it waits, and the wait
+  is a loop on the predicate (spurious wakeups). I pull the worker body into a
+  function that takes the interval, so a test starts it after =finished= is
+  already set and measures when it returns (old: the full interval; new: now).
+- Engine sender: a =Condvar= on the merged list's lock. It is notified when a
+  batch is merged and when providers finish, and waits until the next snapshot
+  deadline (first at 60 ms, then every 100 ms), or with no deadline until it is
+  notified. A cancelled query needs no wake: the providers return, =finished=
+  is set, notify. Test: the worker is given a recording hook for the instant it
+  exits; a fast provider must see it exit within a few ms of finishing, over many
+  runs (median, plus a hard bound far above scheduling noise), and a slow provider's
+  first snapshot still goes out at 60 ms, not 70.
+Test with a delayed worker start, timed at the worker's exit, not at the last
+socket byte.
+
+** Left out (as you wrote)
+Narrowing previous results, MIME, any cache or metadata index, a walker crate
+change, ranking changes, template parsing, CLI normalisation, the privacy
+predicate. =ignore= stays 0.4.35, =nucleo-matcher= 0.3.1.
+
+** Order of work (a commit per step, =friend-test local= before each, table column after each)
+0. =scripts/bench=, golden test (captured on v0.3.3), baseline column.
+1. ASCII pre-check. 2. Bounded selection. 3. Sort once. 4a. Publication and limit.
+4b. Parallel walk. 5. No stat per entry. 6. Timing gaps.
+Last: OVERVIEW (walk, cut), CHANGELOG 0.3.4 draft, fmt, clippy, rustdoc, tests x3,
+both containers. I bump and tag nothing.
+
+** Baseline and per-step table
+(Filled in at step 0 and extended after every step. Medians of five warm runs,
+ms; RSS in KiB.)
+
+** Wire and compatibility
+No protocol change, no change in any reply. Behaviour that can differ, all
+named: (a) the entry limit now cuts exactly at the limit and no earlier or later
+(0.3.3 could keep up to a chunk too many, or mark a root truncated that lost
+nothing); (b) while a walk is in progress, a partial list's contents depend on
+worker timing (it did on walk speed before; the final list does not).
+
+** Questions (my default if you say nothing)
+1. "Walk once" with "shallow first" and "skip the deep pass": I read it as
+   *each directory is read once* (pass one to depth 4, pass two only below the
+   depth-4 directories, none if there are none), not one traversal. Default: that.
+   A single traversal would be about 1.8x faster on the shallow tree (63 vs 116 ms
+   in the review) but would lose shallow-first partial lists.
+2. Limit exactness (a above) is a deliberate change of behaviour at the edge of
+   the 1,000,000-entry limit, as you asked ("fix the limit"). Default: yes.
+3. Workers: four in total, =max(1, 4 / roots)= per root. Default: that.
+4. Step 4 is two commits (4a, 4b). Default: yes.
+5. =scripts/bench= builds about two million files in the directory you pass; the
+   default is =$TMPDIR= (tmpfs if that is where it is). Default: ask nothing,
+   refuse when free space is short.
