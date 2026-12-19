@@ -23,6 +23,9 @@ pub struct Client {
     /// Bytes of a message that has begun to arrive (kept across a timeout so
     /// the next read carries on from the same place).
     pending: Vec<u8>,
+    /// Watch messages that arrived while a request waited for its own reply;
+    /// `recv` hands them out first, so a call never swallows one.
+    backlog: std::collections::VecDeque<Response>,
     writer: UnixStream,
     next_id: u64,
     next_gen: u64,
@@ -48,6 +51,15 @@ pub struct QueryResult {
     pub scope: Option<ScopeRef>,
 }
 
+/// What a watch watches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Watch {
+    /// These items, by id.
+    Items(Vec<String>),
+    /// The answer to a query.
+    Query(crate::protocol::WatchQuery),
+}
+
 /// The socket, so a caller can ask the kernel who is on the other end.
 impl std::os::fd::AsRawFd for Client {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
@@ -62,6 +74,7 @@ impl Client {
         Ok(Client {
             reader: BufReader::new(writer.try_clone()?),
             pending: Vec::new(),
+            backlog: Default::default(),
             writer,
             next_id: 1,
             next_gen: 1,
@@ -81,7 +94,26 @@ impl Client {
     /// saying so if the daemon is silent for [`SILENCE`] (or what
     /// [`set_silence`](Self::set_silence) chose).
     pub fn recv(&mut self) -> io::Result<Response> {
+        match self.backlog.pop_front() {
+            Some(kept) => Ok(kept),
+            None => read_message(&mut self.reader, &mut self.pending),
+        }
+    }
+
+    /// The next message from the socket itself, for calls that wait for their
+    /// own reply and put what is not theirs aside.
+    fn recv_wire(&mut self) -> io::Result<Response> {
         read_message(&mut self.reader, &mut self.pending)
+    }
+
+    /// Keep a message that is a watch's (not any call's reply) for `recv`.
+    fn keep(&mut self, response: Response) {
+        if matches!(
+            response,
+            Response::Update { .. } | Response::Alive | Response::Error { watch: Some(_), .. }
+        ) {
+            self.backlog.push_back(response);
+        }
     }
 
     /// Change how long silence is tolerated by [`recv`](Self::recv) and every
@@ -112,7 +144,7 @@ impl Client {
     /// Wait for the reply carrying `id`, skipping query results.
     fn reply(&mut self, id: u64) -> io::Result<Response> {
         loop {
-            let response = self.recv()?;
+            let response = self.recv_wire()?;
             match &response {
                 Response::Status { id: got, .. }
                 | Response::Item { id: got, .. }
@@ -134,10 +166,12 @@ impl Client {
                 Response::Error {
                     id: None,
                     generation: None,
+                    watch: None,
                     message,
                 } => return Err(io::Error::other(message.clone())),
                 _ => {}
             }
+            self.keep(response);
         }
     }
 
@@ -179,6 +213,53 @@ impl Client {
         self.send(&Request::Scopes { id })?;
         match self.reply(id)? {
             Response::Scopes { scopes, .. } => Ok(scopes),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// Open a watch numbered `watch` (yours; unique on this connection) on `what`.
+    /// Returns the interval in milliseconds the daemon runs it at. Its
+    /// `update`s then arrive through [`recv`](Self::recv), mixed with whatever
+    /// else the connection carries; each says which watch it is for.
+    pub fn watch(&mut self, watch: u64, what: Watch, interval_ms: Option<u64>) -> io::Result<u64> {
+        let id = self.id();
+        let (items, query) = match what {
+            Watch::Items(ids) => (Some(ids), None),
+            Watch::Query(q) => (None, Some(q)),
+        };
+        self.send(&Request::Watch {
+            id,
+            watch,
+            items,
+            query,
+            interval_ms,
+        })?;
+        loop {
+            match self.recv_wire()? {
+                Response::Watching {
+                    id: got,
+                    interval_ms,
+                    ..
+                } if got == id => return Ok(interval_ms),
+                Response::Error {
+                    id: Some(got),
+                    message,
+                    ..
+                } if got == id => return Err(io::Error::other(message)),
+                other => self.keep(other),
+            }
+        }
+    }
+
+    /// End a watch. An unknown number is an error.
+    pub fn unwatch(&mut self, watch: u64) -> io::Result<()> {
+        let id = self.id();
+        self.send(&Request::Unwatch { id, watch })?;
+        match self.reply(id)? {
+            Response::ActResult { ok: true, .. } => Ok(()),
+            Response::ActResult { error, .. } => Err(io::Error::other(
+                error.unwrap_or_else(|| "no such watch".into()),
+            )),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
     }
@@ -337,7 +418,7 @@ impl Client {
         let mut items = Vec::new();
         let mut ranks = Vec::new();
         loop {
-            match self.recv()? {
+            match self.recv_wire()? {
                 Response::Results {
                     generation: g,
                     items: snapshot,
@@ -374,7 +455,7 @@ impl Client {
                     message,
                     ..
                 } if g == generation => return Err(io::Error::other(message)),
-                _ => {}
+                other => self.keep(other),
             }
         }
     }

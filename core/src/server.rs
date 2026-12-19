@@ -6,11 +6,13 @@
 //! the only things shared between clients are the [`Engine`] (read-only; a
 //! reload swaps in a whole new one) and counters.
 
-use crate::engine::Engine;
+use crate::engine::{Engine, Target};
 use crate::plugin::{Cancel, Outcome, Registry};
 use crate::protocol::{
-    Check, Frame, Hello, MAX_REQUEST, PROTOCOL, Request, Response, StatusInfo, WireRank, read_frame,
+    ALIVE, Changed, Check, Frame, Hello, MAX_REQUEST, PROTOCOL, Request, Response, StatusInfo,
+    WireRank, read_frame,
 };
+use crate::watch::{Event, Hub, MIN_INTERVAL, WatchHandle};
 use std::io::{self, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -72,7 +74,9 @@ struct Shared {
     /// The current engine. Queries and actions clone the `Arc` and keep using
     /// the engine they started with; a reload only changes what the *next*
     /// request gets. The old one is dropped when its last user finishes.
-    engine: RwLock<Arc<Engine>>,
+    engine: Arc<RwLock<Arc<Engine>>>,
+    /// Runs every connection's watches.
+    hub: Hub,
     reload: Reload,
     problem: Mutex<Option<String>>,
     reloading: Mutex<()>,
@@ -199,8 +203,15 @@ pub fn serve_options(
         .as_pathname()
         .map(Path::to_path_buf)
         .ok_or_else(|| io::Error::other("listener has no path"))?;
+    let engine = Arc::new(RwLock::new(Arc::new(Engine::new(registry))));
+    let hub = Hub::new({
+        let engine = Arc::clone(&engine);
+        move || Arc::clone(&engine.read().unwrap_or_else(|e| e.into_inner()))
+    });
+    hub.attach(&engine.read().unwrap_or_else(|e| e.into_inner()));
     let shared = Arc::new(Shared {
-        engine: RwLock::new(Arc::new(Engine::new(registry))),
+        engine,
+        hub,
         problem: Mutex::new(reload.problem.take()),
         reload,
         reloading: Mutex::new(()),
@@ -244,8 +255,12 @@ impl Shared {
         let mut problem = self.problem.lock().unwrap_or_else(|e| e.into_inner());
         match rebuilt {
             Ok(registry) => {
-                *self.engine.write().unwrap_or_else(|e| e.into_inner()) =
-                    Arc::new(Engine::new(registry));
+                let engine = Arc::new(Engine::new(registry));
+                // The new providers get their bells before anything can ask them,
+                // and every watch looks again.
+                self.hub.attach(&engine);
+                *self.engine.write().unwrap_or_else(|e| e.into_inner()) = engine;
+                self.hub.reloaded();
                 *problem = None;
                 Ok(())
             }
@@ -277,6 +292,8 @@ struct Writer(Arc<WriterInner>);
 struct WriterInner {
     stream: Mutex<UnixStream>,
     broken: AtomicBool,
+    /// When a line last went out whole.
+    last_sent: Mutex<Instant>,
 }
 
 impl Writer {
@@ -285,6 +302,7 @@ impl Writer {
         Ok(Writer(Arc::new(WriterInner {
             stream: Mutex::new(stream),
             broken: AtomicBool::new(false),
+            last_sent: Mutex::new(Instant::now()),
         })))
     }
 
@@ -299,6 +317,15 @@ impl Writer {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 
+    /// How long nothing has been sent.
+    fn idle(&self) -> Duration {
+        self.0
+            .last_sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+    }
+
     /// Whether the line went out whole.
     fn send(&self, response: &Response) -> bool {
         let mut line = serde_json::to_vec(response).expect("responses always serialise");
@@ -310,6 +337,7 @@ impl Writer {
             return false;
         }
         if stream.write_all(&line).is_ok() {
+            *self.0.last_sent.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
             return true;
         }
         self.0.broken.store(true, Ordering::SeqCst);
@@ -323,6 +351,54 @@ struct ClientState {
     greeted: bool,
     latest_gen: u64,
     current: Option<Cancel>,
+    /// The watches this client has open, by its own number for them. Dropping
+    /// one ends it, so a connection that closes ends them all.
+    watches: std::collections::HashMap<u64, WatchHandle>,
+    /// Says `alive` while there are watches and nothing else is being sent.
+    beat: Option<Beat>,
+}
+
+/// The most watches one connection may have.
+pub const MAX_WATCHES_PER_CONNECTION: usize = 64;
+
+/// The thread that sends `alive` on a connection with watches, whenever
+/// nothing has gone out for [`ALIVE`] seconds. It ends when dropped.
+struct Beat(Arc<(Mutex<bool>, Condvar)>);
+
+impl Beat {
+    fn start(writer: &Writer) -> Beat {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let (thread_stop, writer) = (Arc::clone(&stop), writer.clone());
+        std::thread::spawn(move || {
+            let every = Duration::from_secs(ALIVE);
+            let (flag, wake) = &*thread_stop;
+            let mut stopped = flag.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if *stopped || writer.broken() {
+                    return;
+                }
+                let wait = every.saturating_sub(writer.idle());
+                if wait.is_zero() {
+                    if !writer.send(&Response::Alive) {
+                        return;
+                    }
+                    continue;
+                }
+                stopped = wake
+                    .wait_timeout(stopped, wait)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        });
+        Beat(stop)
+    }
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.0.1.notify_all();
+    }
 }
 
 struct ClientCount<'a>(&'a AtomicUsize);
@@ -352,6 +428,8 @@ fn handle(shared: Arc<Shared>, stream: UnixStream) {
         greeted: false,
         latest_gen: 0,
         current: None,
+        watches: Default::default(),
+        beat: None,
     };
 
     let mut reader = BufReader::new(stream);
@@ -397,6 +475,7 @@ fn error(id: Option<u64>, generation: Option<u64>, message: String) -> Response 
     Response::Error {
         id,
         generation,
+        watch: None,
         message,
     }
 }
@@ -506,6 +585,7 @@ fn handle_request(
                 version: shared.info.version.clone(),
                 uptime_s: shared.started.elapsed().as_secs(),
                 clients: shared.clients.load(Ordering::SeqCst),
+                watches: shared.hub.watches(),
                 components: shared.engine().components(),
             },
         }),
@@ -523,6 +603,10 @@ fn handle_request(
                     cost: Some("changes to the configuration have not taken effect".into()),
                 });
             }
+            checks.push(Check::ok(
+                "watches",
+                format!("{} open", shared.hub.watches()),
+            ));
             checks.extend(shared.engine().doctor());
             writer.send(&Response::Doctor { id, checks })
         }
@@ -551,6 +635,108 @@ fn handle_request(
             id,
             scopes: shared.engine().scope_table(),
         }),
+        Request::Watch {
+            id,
+            watch,
+            items,
+            query,
+            interval_ms,
+        } => {
+            let refuse = |message: String| {
+                writer.send(&Response::Error {
+                    id: Some(id),
+                    generation: None,
+                    watch: Some(watch),
+                    message,
+                })
+            };
+            // A watch that ended by itself no longer holds its number.
+            state.watches.retain(|_, h| !h.finished());
+            if state.watches.contains_key(&watch) {
+                return refuse(format!("watch {watch} is already open on this connection"));
+            }
+            if state.watches.len() >= MAX_WATCHES_PER_CONNECTION {
+                return refuse(format!(
+                    "too many watches on this connection (the limit is {MAX_WATCHES_PER_CONNECTION})"
+                ));
+            }
+            let target = match (items, query) {
+                (Some(ids), None) => Target::Items(ids),
+                (None, Some(q)) => Target::Query(crate::engine::WatchQuery {
+                    text: q.text,
+                    domain: q.domain,
+                    scope: q.scope,
+                    order: q.order,
+                    literal: q.literal,
+                }),
+                _ => return refuse("a watch needs exactly one of items and query".into()),
+            };
+            let interval = Duration::from_millis(interval_ms.unwrap_or(1000)).max(MIN_INTERVAL);
+            // `watching` goes out before the first update: the sender waits here.
+            let gate = Arc::new(Mutex::new(()));
+            let held = gate.lock().unwrap_or_else(|e| e.into_inner());
+            let sender = {
+                let (gate, writer) = (Arc::clone(&gate), writer.clone());
+                move |event: Event| {
+                    let _ordered = gate.lock().unwrap_or_else(|e| e.into_inner());
+                    match event {
+                        Event::Update(u) => writer.send(&Response::Update {
+                            watch,
+                            seq: u.seq,
+                            changed: u
+                                .changed
+                                .into_iter()
+                                .map(|c| Changed {
+                                    item: c.item,
+                                    rank: c.rank.map(|r| WireRank::from_rank(&r, false)),
+                                })
+                                .collect(),
+                            removed: u.removed,
+                            order: u.order,
+                            partial: u.partial,
+                        }),
+                        Event::Failed(message) => {
+                            writer.send(&Response::Error {
+                                id: None,
+                                generation: None,
+                                watch: Some(watch),
+                                message,
+                            });
+                            false
+                        }
+                    }
+                }
+            };
+            let sent = match shared.hub.watch(target, interval, sender) {
+                Ok(handle) => {
+                    let interval_ms = handle.interval().as_millis() as u64;
+                    state.watches.insert(watch, handle);
+                    if state.beat.is_none() {
+                        state.beat = Some(Beat::start(writer));
+                    }
+                    writer.send(&Response::Watching {
+                        id,
+                        watch,
+                        interval_ms,
+                    })
+                }
+                Err(message) => refuse(message),
+            };
+            drop(held);
+            sent
+        }
+        Request::Unwatch { id, watch } => {
+            let found = state.watches.remove(&watch).is_some();
+            if state.watches.is_empty() {
+                state.beat = None;
+            }
+            writer.send(&Response::ActResult {
+                id,
+                ok: found,
+                error: (!found).then(|| format!("no watch {watch} on this connection")),
+                browse: None,
+            })
+        }
         Request::Shutdown { id } => {
             shared.actions.close();
             writer.send(&Response::ActResult {

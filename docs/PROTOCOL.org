@@ -39,16 +39,16 @@ received one; before that, any other request is refused.
 
 #+name: request-hello
 #+begin_src json
-{"type":"hello","version":"0.3.3","protocol":"0-unstable.4","build":"3f2a9c01d4e5b678"}
+{"type":"hello","version":"0.4.0","protocol":"0-unstable.5","build":"3f2a9c01d4e5b678"}
 #+end_src
 
 #+name: response-hello
 #+begin_src json
-{"type":"hello","version":"0.3.3","protocol":"0-unstable.4","build":"3f2a9c01d4e5b678","pid":4242}
+{"type":"hello","version":"0.4.0","protocol":"0-unstable.5","build":"3f2a9c01d4e5b678","pid":4242}
 #+end_src
 
 - =version= is the package version; =protocol= is the string at the top of this
-  page (=0-unstable.4=); =build= identifies the exact executable (two builds of
+  page (=0-unstable.5=); =build= identifies the exact executable (two builds of
   one version differ), so a reinstall is noticed.
 - *The version rule.* The daemon and a client are the same only if version,
   protocol and build all match. The =manifold= command replaces a daemon that
@@ -223,10 +223,11 @@ An action that means "go inside this item" (entering a folder) answers with
 
 #+name: response-status
 #+begin_src json
-{"type":"status","id":1,"pid":4242,"version":"0.3.3","uptime_s":86,"clients":2,"components":[{"role":"provider","name":"freedesktop"},{"role":"integrator","name":"shell"}]}
+{"type":"status","id":1,"pid":4242,"version":"0.4.0","uptime_s":86,"clients":2,"watches":3,"components":[{"role":"provider","name":"freedesktop"},{"role":"integrator","name":"shell"}]}
 #+end_src
 
-=clients= counts connected clients, including the one asking.
+=clients= counts connected clients, including the one asking. =watches= counts the
+watches open on every connection.
 
 #+name: request-doctor
 #+begin_src json
@@ -299,6 +300,128 @@ going).
 {"type":"shutdown","id":7}
 #+end_src
 
+* Watching
+A *watch* keeps a question open and tells you when its answer changes. It is
+the way to follow a value that changes by itself (CPU use, a run's state) or a
+list that changes (a folder, the running commands) without asking again and
+again. Two kinds of change are reported: *the list changes* (an item is new, or
+gone) and *an item's value changes* while its id stays.
+
+A watch is either a list of ids (=items=) or a question (=query=: the fields of
+a =query= request, repeated). Exactly one of them.
+
+#+name: request-watch-items
+#+begin_src json
+{"type":"watch","id":10,"watch":1,"items":["metric:cpu.use","metric:memory.used","metric:cpu.temperature"],"interval_ms":1000}
+#+end_src
+
+#+name: request-watch-query
+#+begin_src json
+{"type":"watch","id":11,"watch":2,"query":{"text":"","domain":"commands","order":"stable"},"interval_ms":2000}
+#+end_src
+
+| field         | meaning                                                              |
+|---------------+----------------------------------------------------------------------|
+| =watch=       | *Your* number for this watch: unique on the connection, any =u64=.   |
+| =items=       | Ids to watch, in the order you want them reported.                   |
+| =query=       | =text=, =domain=, =scope=, =order=, =literal=, as for =query=.       |
+| =interval_ms= | The *slowest rate you need*. Default 1000, least 100.                |
+
+- *Many watches, one connection.* A connection may hold up to 64 watches (the
+  daemon 256), each with its own number, alongside =query= requests (which keep
+  their =gen= and never touch a watch). Closing the connection ends every
+  watch on it; there is nothing to clean up.
+- *The interval is a promise.* The daemon looks at a watch at most once per
+  interval, merges whatever happened since the last look into one =update=, and
+  sends nothing if nothing changed. It looks at a source only as often as its
+  fastest watcher asks, and not at all when nobody watches it. How the daemon
+  finds out that something may have changed (a source tells it, or it is
+  sampled) is its business, not yours.
+- The reply says the interval it runs at (not below 100):
+
+#+name: response-watching
+#+begin_src json
+{"type":"watching","id":10,"watch":1,"interval_ms":1000}
+#+end_src
+
+** What comes back: =update=
+The first =update= of a watch (=seq= 1) is the *whole baseline*: everything
+there is, as =changed=; ids you asked for that nothing knows are in =removed=
+(the answer to "is it there?" is no). Each later =update= says only what is
+different. The =seq= grows by one, so a gap would mean a lost message.
+
+#+name: response-update-baseline
+#+begin_src json
+{"type":"update","watch":1,"seq":1,"changed":[{"item":{"id":"metric:cpu.use","domain":"metrics","type":"metric","label":"CPU use","properties":{"quantity":"utilisation","unit":"percent"},"actions":[]}},{"item":{"id":"metric:memory.used","domain":"metrics","type":"metric","label":"Memory used","properties":{"quantity":"memory","unit":"bytes","value":10834776064},"actions":[]}}],"removed":["metric:cpu.temperature"]}
+#+end_src
+
+Here CPU use has no =value=: a percentage needs two readings, so there is
+none yet, and the first =value= comes with a later =update=. Absent means "no
+reading", never zero. Temperature is in =removed= because this machine has no
+CPU sensor.
+
+#+name: response-update-change
+#+begin_src json
+{"type":"update","watch":1,"seq":2,"changed":[{"item":{"id":"metric:cpu.use","domain":"metrics","type":"metric","label":"CPU use","properties":{"quantity":"utilisation","unit":"percent","value":12.5},"actions":[]}}]}
+#+end_src
+
+- =changed= holds each item that is new *or whose value changed* (its label,
+  detail, properties or actions differ from what you were last told), whole,
+  with its actions. With a =ranked= query it carries the item's =rank= too.
+- =removed= lists ids that were there and are not any more (a run left the
+  list, a file was deleted, a sensor went away). An id that comes back is
+  =changed= again.
+
+#+name: response-update-removed
+#+begin_src json
+{"type":"update","watch":1,"seq":3,"removed":["metric:memory.used"]}
+#+end_src
+
+A *query* watch also says the list's order: =order= holds every id in list
+order, whenever which ids are there, or their order, changed. =partial= is present (and true)
+while the list is cut short, as for =results=. Show the order as sent.
+
+#+name: response-update-query
+#+begin_src json
+{"type":"update","watch":2,"seq":1,"changed":[{"item":{"id":"run:ab12-1","domain":"commands","type":"invocation","label":"sleep 30","detail":"running","properties":{"command":"sleep 30","pid":4300,"started":1766138000,"state":"running"},"actions":[{"id":"show","label":"Show output","default":true},{"id":"stop","label":"Stop","counts_as_use":false}]}}],"order":["run:ab12-1"]}
+#+end_src
+
+*Ending a watch.* =unwatch= answers with an =act_result=; an unknown number is
+an error. A watch also ends by itself when its question can no longer be
+asked (an unknown =scope=): an =error= naming the =watch= is the last message
+for it, and its number is free again.
+
+#+name: request-unwatch
+#+begin_src json
+{"type":"unwatch","id":12,"watch":1}
+#+end_src
+
+#+name: response-error-watch-ended
+#+begin_src json
+{"type":"error","watch":2,"message":"unknown scope 'nowhere': no provider knows that item"}
+#+end_src
+
+#+name: response-error-watch-number
+#+begin_src json
+{"type":"error","id":10,"watch":1,"message":"watch 1 is already open on this connection"}
+#+end_src
+
+*Silence is not a steady value.* A connection with at least one watch gets
+=alive= whenever the daemon has sent nothing on it for 2 seconds. A client that
+hears nothing for much longer (the =manifold= client: 10 seconds) must treat the
+daemon as stuck, as it would a closed connection: drop it, reconnect and watch
+again. =manifold watch= does this and says so. A daemon that is restarted
+closes the connection; the new daemon knows nothing of old watches, so a
+client resubscribes and gets a new baseline (=seq= 1).
+
+#+name: response-alive
+#+begin_src json
+{"type":"alive"}
+#+end_src
+
+*A reload* does not end watches: the daemon rebuilds, and every watch looks
+again at once, so anything the new setup no longer offers is =removed=.
+
 * Errors
 An =error= has a =message=, and =id= or =gen= when it answers a request that had
 one. It is how the daemon says it could not understand or accept a request. The
@@ -306,7 +429,7 @@ connection stays open unless the message says it is closing.
 
 #+name: response-error-bad-request
 #+begin_src json
-{"type":"error","message":"bad request: unknown variant `frobnicate`, expected one of `hello`, `query`, `act`, `status`, `doctor`, `reload`, `shutdown`, `item`, `prefixes`, `scopes` at line 1 column 23"}
+{"type":"error","message":"bad request: unknown variant `frobnicate`, expected one of `hello`, `query`, `act`, `status`, `doctor`, `reload`, `shutdown`, `item`, `prefixes`, `scopes`, `watch`, `unwatch` at line 1 column 23"}
 #+end_src
 
 A request line over the limit is answered, and then the connection is closed:

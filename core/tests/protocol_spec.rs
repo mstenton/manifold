@@ -49,6 +49,8 @@ fn request_type(r: &Request) -> &'static str {
         Request::Item { .. } => "item",
         Request::Prefixes { .. } => "prefixes",
         Request::Scopes { .. } => "scopes",
+        Request::Watch { .. } => "watch",
+        Request::Unwatch { .. } => "unwatch",
     }
 }
 
@@ -62,14 +64,21 @@ fn response_type(r: &Response) -> &'static str {
         Response::Item { .. } => "item",
         Response::Prefixes { .. } => "prefixes",
         Response::Scopes { .. } => "scopes",
+        Response::Watching { .. } => "watching",
+        Response::Update { .. } => "update",
+        Response::Alive => "alive",
         Response::Error { .. } => "error",
     }
 }
 
-const REQUESTS: [&str; 10] = [
-    "hello", "query", "act", "status", "doctor", "reload", "shutdown", "item", "prefixes", "scopes",
+const REQUESTS: [&str; 12] = [
+    "hello", "query", "act", "status", "doctor", "reload", "shutdown", "item", "prefixes",
+    "scopes", "watch", "unwatch",
 ];
-const RESPONSES: [&str; 9] = [
+const RESPONSES: [&str; 12] = [
+    "watching",
+    "update",
+    "alive",
     "hello",
     "results",
     "act_result",
@@ -268,4 +277,59 @@ fn a_request_over_the_limit_is_answered_as_the_page_says_and_closed() {
     let _ = reader.read_to_end(&mut rest);
     assert!(rest.is_empty());
     sender.join().unwrap();
+}
+
+#[test]
+fn the_daemons_watch_replies_match_the_examples_that_say_they_are_its_replies() {
+    let all = examples();
+    let expected = |name: &str| -> Value { serde_json::from_str(&all[name]).unwrap() };
+    let (_dir, stream) = serve();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writeln!(writer, "{}", all["request-hello"]).unwrap();
+    reply(&mut reader);
+
+    // The documented watch: accepted at the documented interval, then a baseline
+    // that says what nothing knows (this daemon has no metrics).
+    writeln!(writer, "{}", all["request-watch-items"]).unwrap();
+    assert_eq!(reply(&mut reader), expected("response-watching"));
+    let baseline = reply(&mut reader);
+    assert_eq!(
+        baseline,
+        serde_json::json!({"type":"update","watch":1,"seq":1,
+            "removed":["metric:cpu.use","metric:memory.used","metric:cpu.temperature"]})
+    );
+
+    // The same number twice: the documented refusal.
+    writeln!(writer, "{}", all["request-watch-items"]).unwrap();
+    assert_eq!(reply(&mut reader), expected("response-error-watch-number"));
+
+    // A question that cannot be asked ends its watch with the documented error.
+    writeln!(
+        writer,
+        r#"{{"type":"watch","id":11,"watch":2,"query":{{"text":"","scope":"nowhere","order":"stable"}}}}"#
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(reply(&mut reader));
+    }
+    assert!(
+        seen.contains(&expected("response-error-watch-ended")),
+        "{seen:?}"
+    );
+
+    // Unwatch: an act_result.
+    writeln!(writer, "{}", all["request-unwatch"]).unwrap();
+    let ack = reply(&mut reader);
+    assert_eq!(
+        ack,
+        serde_json::json!({"type":"act_result","id":12,"ok":true})
+    );
+
+    // A connection with a watch and nothing to say is told it is alive.
+    writeln!(writer, "{}", all["request-watch-items"]).unwrap();
+    reply(&mut reader); // watching
+    reply(&mut reader); // baseline
+    assert_eq!(reply(&mut reader), expected("response-alive"));
 }

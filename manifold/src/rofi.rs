@@ -1210,6 +1210,7 @@ mod tests {
         let outs = f.daemon(Response::Error {
             id: None,
             generation: Some(1),
+            watch: None,
             message: "bad <thing>".into(),
         });
         assert_eq!(page(&outs)["message"], "bad &lt;thing&gt;");
@@ -1223,6 +1224,7 @@ mod tests {
         f.daemon(Response::Error {
             id: None,
             generation: Some(1),
+            watch: None,
             message: "unknown scope 'x'".into(),
         });
         assert!(!f.in_flight(), "an error for the query ends it");

@@ -10,7 +10,7 @@ use crate::model::{Context, Item};
 use serde::{Deserialize, Serialize};
 
 /// Protocol name and stability marker, exchanged in every hello.
-pub const PROTOCOL: &str = "0-unstable.4";
+pub const PROTOCOL: &str = "0-unstable.5";
 
 /// The longest request line the daemon reads, in bytes (without the newline).
 /// A longer one is answered with an `error` and the connection is closed: a cut
@@ -155,6 +155,44 @@ pub enum Request {
     Scopes {
         id: u64,
     },
+    /// Keep a question open and be told when its answer changes. Exactly one of
+    /// `items` and `query`. Answered with `watching`, then `update`s (the first
+    /// is the whole baseline) until `unwatch` or the connection ends. `watch`
+    /// is the client's own number for it, unique on this connection; a client
+    /// may have many watches at once, and queries (`gen`) never touch them.
+    Watch {
+        id: u64,
+        watch: u64,
+        /// Watch these items by id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<String>>,
+        /// Watch the answer to a query.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<WatchQuery>,
+        /// The slowest rate the client needs, in milliseconds (default 1000,
+        /// least 100). The daemon never sends faster.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interval_ms: Option<u64>,
+    },
+    /// End a watch. Answered with an `act_result`.
+    Unwatch {
+        id: u64,
+        watch: u64,
+    },
+}
+
+/// The question a query watch repeats: the fields of `query`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchQuery {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub order: crate::rank::Order,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub literal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -218,15 +256,60 @@ pub enum Response {
         id: u64,
         scopes: Vec<ScopeInfo>,
     },
-    /// A request the daemon could not understand or accept.
+    /// A watch was accepted: the interval it runs at (the one asked for, not
+    /// below the daemon's least). Its `update`s follow.
+    Watching {
+        id: u64,
+        watch: u64,
+        interval_ms: u64,
+    },
+    /// What changed in a watch since its last `update`. `seq` is 1 for the
+    /// first, which is the whole baseline: everything there is, as `changed`
+    /// (and ids asked for that nothing knows, as `removed`). Nothing is sent
+    /// when nothing changed.
+    Update {
+        watch: u64,
+        seq: u64,
+        /// Items that are new or whose value changed, with their actions.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<Changed>,
+        /// Ids that were there and are not any more.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<String>,
+        /// A query watch: all the ids, in list order, when which ids are there
+        /// or their order changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<Vec<String>>,
+        /// A query watch's list was cut short.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+    },
+    /// Sent on a connection that has watches whenever nothing else has been sent
+    /// for [`ALIVE`] seconds, so silence means a stuck daemon, not a steady value.
+    Alive,
+    /// A request the daemon could not understand or accept. With `watch`, that
+    /// watch is over.
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u64>,
         #[serde(default, rename = "gen", skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch: Option<u64>,
         message: String,
     },
 }
+
+/// An item in an `update`, with its rank when the watch is a `ranked` query.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Changed {
+    pub item: Item,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<WireRank>,
+}
+
+/// Seconds of silence after which a connection with watches gets `alive`.
+pub const ALIVE: u64 = 2;
 
 /// One prefix as the daemon holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +406,9 @@ pub struct StatusInfo {
     pub uptime_s: u64,
     /// Connected clients, including the one asking.
     pub clients: usize,
+    /// Watches running, on every connection.
+    #[serde(default)]
+    pub watches: usize,
     pub components: Vec<Component>,
 }
 
@@ -502,6 +588,7 @@ mod tests {
                 version: "v".into(),
                 uptime_s: 2,
                 clients: 1,
+                watches: 0,
                 components: vec![],
             },
         };

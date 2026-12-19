@@ -388,6 +388,14 @@ impl WatchHandle {
     }
 }
 
+impl WatchHandle {
+    /// Whether the watch has ended by itself (its listener went away, or its
+    /// question failed) rather than by being dropped.
+    pub fn finished(&self) -> bool {
+        !self.core.state().watches.contains_key(&self.id)
+    }
+}
+
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         self.cancel.cancel();

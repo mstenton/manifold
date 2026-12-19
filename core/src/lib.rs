@@ -21,7 +21,7 @@ pub mod signal;
 pub mod usage;
 pub mod watch;
 
-pub use client::Client;
+pub use client::{Client, Watch};
 pub use model::{Action, Context, Item, Param};
 pub use plugin::{
     Adapter, Bell, Cancel, DefaultOverride, Integrator, Live, Outcome, Prefix, Provider, Query,
