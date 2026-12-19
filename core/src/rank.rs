@@ -187,6 +187,9 @@ struct Word {
     /// The word names a path (it has a `/`).
     path_only: bool,
     pattern: Pattern,
+    /// The bytes to look for (as typed when `sensitive`, else lowercased) when
+    /// every character of the word is ASCII; see [`Scorer::could_match_path`].
+    ascii: Option<Vec<u8>>,
     /// What the word scores against itself, to scale scattered matches.
     perfect_name: u32,
     perfect_path: u32,
@@ -236,6 +239,13 @@ impl Scorer {
                     .unwrap_or(1)
                     .max(1);
                 Word {
+                    ascii: w.is_ascii().then(|| {
+                        if sensitive {
+                            w.as_bytes().to_vec()
+                        } else {
+                            w.to_ascii_lowercase().into_bytes()
+                        }
+                    }),
                     typed: w.chars().collect(),
                     lower: w.chars().map(lower).collect(),
                     sensitive,
@@ -254,6 +264,46 @@ impl Scorer {
             orig: Vec::new(),
             low: Vec::new(),
         }
+    }
+
+    /// A cheap test that a candidate whose name is the last segment of `path`
+    /// can be skipped: `false` means [`rate`](Self::rate) of that name with that
+    /// path as its context would return `None`, so the caller need not call it.
+    /// `true` means "maybe": the full scorer decides.
+    ///
+    /// It answers `false` only for a query of one ASCII word against an ASCII
+    /// path whose bytes do not hold the word's in order (ignoring ASCII case
+    /// unless the word has a capital, as the scorer does). That is exactly the
+    /// scorer's own first test (`is_subsequence`), made on bytes without first
+    /// copying the path into character buffers; the name cannot match when the
+    /// path does not, as it is part of the path. Anything else (several words, a
+    /// non-ASCII byte in the path before the word is found, a non-ASCII word)
+    /// answers `true`, so no case is decided differently.
+    pub fn could_match_path(&self, path: &str) -> bool {
+        let [word] = self.words.as_slice() else {
+            return true;
+        };
+        let Some(needle) = &word.ascii else {
+            return true;
+        };
+        let mut found = 0;
+        for &byte in path.as_bytes() {
+            if !byte.is_ascii() {
+                return true;
+            }
+            let byte = if word.sensitive {
+                byte
+            } else {
+                byte.to_ascii_lowercase()
+            };
+            if byte == needle[found] {
+                found += 1;
+                if found == needle.len() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// True when the query is blank: everything matches, nothing is ranked by match.
@@ -574,6 +624,75 @@ pub fn compare(order_by: Order, a: &Ranked, b: &Ranked, scoped: bool) -> Orderin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pre-check never says "skip" for something the scorer would rate, and
+    /// what it lets through is rated exactly as without it (class and quality).
+    #[test]
+    fn the_ascii_precheck_never_changes_what_the_scorer_returns() {
+        let alphabet = [
+            'a', 'b', 'A', 'B', '.', '/', '-', 'k', 'K', 'i', 'I', 'é', 'İ', '\u{212A}', 'ß',
+        ];
+        let mut paths: Vec<String> = vec![
+            String::new(),
+            "a".into(),
+            "dir/Ab.txt".into(),
+            ".hidden/AB".into(),
+        ];
+        // Every string of up to three more characters, appended to each start.
+        let mut level = paths.clone();
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for p in &level {
+                for c in alphabet {
+                    let mut q = p.clone();
+                    q.push(c);
+                    next.push(q);
+                }
+            }
+            paths.extend(next.iter().cloned());
+            level = next;
+        }
+        let mut words: Vec<String> = Vec::new();
+        for first in alphabet {
+            words.push(first.to_string());
+            for second in alphabet {
+                words.push(format!("{first}{second}"));
+            }
+        }
+        words.extend([
+            "ab".into(),
+            "AB".into(),
+            "a/b".into(),
+            "kik".into(),
+            "a b".into(),
+            "".into(),
+        ]);
+        let (mut skipped, mut passed) = (0u32, 0u32);
+        for word in &words {
+            let mut scorer = Scorer::new(word);
+            let (mut all, mut kept) = (Vec::new(), Vec::new());
+            for path in &paths {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let rated = scorer.rate(name, [], Some(path));
+                let key = |r: Option<Rating>| r.map(|r| (r.class, r.quality));
+                all.push((path.clone(), key(rated)));
+                if scorer.could_match_path(path) {
+                    passed += 1;
+                    kept.push((path.clone(), key(rated)));
+                } else {
+                    skipped += 1;
+                    assert!(
+                        rated.is_none(),
+                        "skipped {path:?} for {word:?} but it rates {rated:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            skipped > 10_000 && passed > 10_000,
+            "{skipped} skipped, {passed} passed"
+        );
+    }
 
     fn class(query: &str, name: &str) -> Option<u8> {
         Scorer::new(query).rate(name, [], None).map(|r| r.class.0)

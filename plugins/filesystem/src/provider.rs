@@ -139,6 +139,11 @@ impl Filesystem {
                     break 'scan;
                 }
                 for (i, entry) in chunk.iter().enumerate() {
+                    // Most entries match nothing: skip them before the scorer
+                    // copies their paths (exact: see `could_match_path`).
+                    if !scorer.could_match_path(&entry.rel) {
+                        continue;
+                    }
                     let name = name_of(&entry.rel);
                     if let Some(rating) = scorer.rate(name, [], Some(&entry.rel)) {
                         let rank = Rank::new(0, rating, depth_of(&entry.rel), 0, 0);

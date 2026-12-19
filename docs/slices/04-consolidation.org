@@ -563,34 +563,34 @@ KiB). One column is added after every step. Every query time is a multiple of
 10 ms in the baseline: the engine's 10 ms sender poll (step 6) is in each one.
 
 Shallow (488,000 entries):
-| measure              | v0.3.3 |
-|----------------------+--------|
-| first batch          |   18.8 |
-| complete index       |  369.8 |
-| query c              |  151.1 |
-| query co             |  151.2 |
-| query conf           |  131.2 |
-| query config         |  131.1 |
-| query cfg            |  131.1 |
-| query zzzz           |  130.8 |
-| browse 20k           |   72.3 |
-| browse 20k, filtered |   54.3 |
-| peak RSS             |  81232 |
+| measure              |  v0.3.3 |   step1 |
+|----------------------+---------+---------|
+| first batch          |    18.8 |    18.6 |
+| complete index       |   369.8 |   339.7 |
+| query c              |   151.1 |   141.5 |
+| query co             |   151.2 |   111.1 |
+| query conf           |   131.2 |    31.0 |
+| query config         |   131.1 |    20.8 |
+| query cfg            |   131.1 |    30.9 |
+| query zzzz           |   130.8 |    10.2 |
+| browse 20k           |    72.3 |    62.7 |
+| browse 20k, filtered |    54.3 |    43.5 |
+| peak RSS             |   81232 |   81632 |
 
 Deep (488,000 entries):
-| measure              | v0.3.3 |
-|----------------------+--------|
-| first batch          |   39.2 |
-| complete index       |  284.7 |
-| query c              |  191.4 |
-| query co             |  181.4 |
-| query conf           |  171.3 |
-| query config         |  171.4 |
-| query cfg            |  171.3 |
-| query zzzz           |  171.2 |
-| browse 20k           |   78.5 |
-| browse 20k, filtered |   54.9 |
-| peak RSS             |  81432 |
+| measure              |  v0.3.3 |   step1 |
+|----------------------+---------+---------|
+| first batch          |    39.2 |    38.8 |
+| complete index       |   284.7 |   267.0 |
+| query c              |   191.4 |   171.2 |
+| query co             |   181.4 |   131.1 |
+| query conf           |   171.3 |    41.0 |
+| query config         |   171.4 |    31.0 |
+| query cfg            |   171.3 |    41.0 |
+| query zzzz           |   171.2 |    20.3 |
+| browse 20k           |    78.5 |    66.8 |
+| browse 20k, filtered |    54.9 |    54.4 |
+| peak RSS             |   81432 |   81484 |
 
 Step 0 also added =plugins/filesystem/tests/golden.rs= with
 =tests/golden/v0.3.3.txt= (464 queries, 12,081 lines, captured on the v0.3.3
@@ -619,3 +619,13 @@ worker timing (it did on walk speed before; the final list does not).
    default is =~/.cache/manifold-bench= on disk (tmpfs would measure memory, not a
    disk). The trees are deleted afterwards unless =--keep=; free space is checked
    first; the filesystem type is printed with the table. (Changed by Marcus.)
+
+** Step 1 result (ASCII pre-check)
+Helps, and most where it should: a query that matches few paths fell from 131 to
+10 ms (=zzzz=), =config= to 21 ms and =conf=/=cfg= to 31 ms on the shallow tree;
+=c= (matches everything) barely moves, as the review predicted. Equivalence:
+=the_ascii_precheck_never_changes_what_the_scorer_returns= (all words of up to two
+characters over a 15-character alphabet with capitals, Unicode that lowercases to
+ASCII, and dots and slashes, against about 3,400 paths: skip implies the scorer
+returns none, and the survivors are rated identically, in order), and the golden
+test unchanged.
