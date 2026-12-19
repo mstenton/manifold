@@ -1,0 +1,75 @@
+#+title: Item detail: what Manifold could know, and what it costs
+#+date: [2026-12-19 Sat]
+#+startup: showall
+
+Research, no release. Branch =research/item-detail=, from v0.4.0 (b7f2f1c).
+Manifold's own code is untouched. Throwaway measuring code lives in
+=research/item-detail/= (its own crate and scripts, outside the workspace).
+
+* Plan (waiting for a yes)
+** What I read first
+Today a file item has only =path= and =parent= (=domains/src/files.rs=). The
+walk keeps =rel= plus the dirent's file type, and no =stat= call per file
+(=plugins/filesystem/src/walk.rs=). An app has =argv=, =terminal=,
+=extra_actions=, =icon= and a =detail= string, from a hand-written desktop
+entry reader (=plugins/freedesktop/=). A command has =command=; a run has
+=state=, =exit_code=, =pid=, =started=, =ended=, =holds_output=; a metric has
+=value=, =unit=, =quantity=.
+
+** Method
+- Rust crate =research/item-detail/probe= (own =[workspace]=, built with
+  =--release=, not in the Manifold workspace). Timing with =Instant=, many
+  iterations, reports median and p95 over >= 5 repeated runs. Shell-outs
+  (=file=, =exiftool=, =ffprobe=, =magick=) timed with =hyperfine=.
+- Realistic sets: (a) my home directory, walked read-only with the same
+  ignore rules the provider uses; (b) a sample of 3,000 real files drawn from
+  it (a list of paths, nothing copied). If a "folder of a few thousand files"
+  of my own is better, tell me which; otherwise I pick the largest ordinary
+  folder found in (a).
+- Warm: second and later passes. Cold: only what I can honestly get without
+  root. I will use files not read since boot, and =posix_fadvise(DONTNEED)=
+  on files I only read (it writes nothing). Where that fails to give a
+  cold-looking number, the table says "not measured".
+- Memory: per-item cost of each cached property in a Rust struct, and heap
+  growth of a cache over the whole set (counting allocator).
+- Never write, move or delete anything of yours. Temporary files only under
+  the scratchpad, removed afterwards. No sudo. Thumbnails: read the existing
+  =~/.cache/thumbnails= only; do not generate any there.
+
+** What gets measured
+| Domain   | Properties                                                                                                  |
+|----------+-------------------------------------------------------------------------------------------------------------|
+| files    | dirent kind and ino, lstat/statx (size, mtime, mode, owner, nlink, btime, blocks), xattrs (=user.*=, tags), mime by extension (glob in shared-mime-info =mime.cache=, my own parse and the =mime_guess=/=xdg-mime= crates if available offline), mime by content (libmagic, shared-mime-info magic), symlink target, hidden/ignored state, icon-name lookup by mime and icon theme resolution to a file, existing thumbnails (freedesktop cache, by md5 of URI), image size (header read), audio/video tags (lofty-like header parse versus =ffprobe=, =exiftool=), PDF/text first bytes, git status of the containing repo, trash and bookmark membership |
+| apps     | Every Desktop Entry key (Name, GenericName, Comment, Keywords, Categories, MimeType, Icon, Exec and field codes, TryExec, Terminal, StartupWMClass, DBusActivatable, NoDisplay, Hidden, OnlyShowIn, NotShowIn, Actions), localisation, icon resolution to a file in the theme, =mimeapps.list= defaults and associations, =mimeinfo.cache=, TryExec on PATH, whether the app is running now |
+| commands | PATH lookup of argv[0] (cost, cache), =which= kind (alias/function not knowable), man/=--help= one-liner (whatis database), binary mime and size, owning package (pacman), history count and last-used from Manifold's own usage store, matching desktop entry by Exec |
+| runs     | The existing fields, =/proc/PID= (cmdline, cwd, exe, status, stat, io, fds, children, start time, cgroup), exit signal, duration, output size and last line, matching command item |
+| metrics  | Source read cost (=/proc/stat=, =meminfo=, hwmon), range/min/max, history of values, thresholds, further sensors available on this machine (battery, disk, net, gpu, fans) |
+
+** Relationships
+For each candidate link, measure both directions on this machine: build the
+index, report build cost, memory, and a lookup cost.
+- file mime type <-> apps that open it (=MimeType=, =mimeapps.list=, =mimeinfo.cache=)
+- app =Exec= <-> command item (argv[0], PATH)
+- app <-> its desktop file (=.desktop= path, id)
+- run <-> command (line), run <-> app (when launched from one), run <-> files (cwd, open fds)
+- file <-> folder (parent), file <-> repo, file extension <-> extension
+- metric <-> run (a process's own CPU/memory from =/proc/PID=)
+Ranked by usefulness for matching and by cost.
+
+** Output (this file)
+A table per domain (property, source, cost per item, cost over the set,
+cacheable, invalidation, cache memory). A listed-versus-detailed
+recommendation against the keystroke budget (10-21 ms) and a 50 ms detail
+budget. Actions per domain and whether listed properties suffice. Ranked
+relationships. Surprises. What I could not measure.
+
+** Things I'll check with you or decide myself
+- I will build the probe against crates only if they are already in
+  =~/.cargo= (offline); otherwise I hand-roll the parse (a mime.cache reader
+  is about 150 lines) and say so. Say if you'd rather I fetch crates.
+- Shell tools present here: =file= and libmagic, =exiftool=, =ffprobe=,
+  =magick=, =hyperfine=. =perf= is not installed.
+- A full home walk reads about 762 GB of directory tree. I will cap the walk
+  at what the provider's rules would index, and say how many entries that is.
+- Commits: only on the research branch, only under =research/item-detail/=
+  and this file.
