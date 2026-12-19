@@ -475,23 +475,7 @@ enum Phase {
 /// aren't valid UTF-8, broken symlinks, sockets, pipes and devices.
 fn entry_for(root: &Path, entry: &ignore::DirEntry) -> Option<Entry> {
     let rel = entry.path().strip_prefix(root).ok()?.to_str()?;
-    let kind = entry.file_type()?;
-    let is_dir = if kind.is_dir() {
-        true
-    } else if kind.is_file() {
-        false
-    } else if kind.is_symlink() {
-        let target = std::fs::metadata(entry.path()).ok()?;
-        if target.is_dir() {
-            true
-        } else if target.is_file() {
-            false
-        } else {
-            return None;
-        }
-    } else {
-        return None;
-    };
+    let is_dir = crate::listing::dir_or_file(entry.path(), Some(entry.file_type()?))?;
     Some(Entry {
         rel: rel.into(),
         is_dir,

@@ -563,34 +563,34 @@ KiB). One column is added after every step. Every query time is a multiple of
 10 ms in the baseline: the engine's 10 ms sender poll (step 6) is in each one.
 
 Shallow (488,000 entries):
-| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |
-|----------------------+---------+---------+---------+---------+---------|
-| first batch          |    18.8 |    18.6 |    18.4 |    18.4 |    18.3 |
-| complete index       |   369.8 |   339.7 |   344.5 |   339.9 |    71.0 |
-| query c              |   151.1 |   141.5 |   100.9 |   100.9 |   111.0 |
-| query co             |   151.2 |   111.1 |    70.7 |    70.7 |    80.8 |
-| query conf           |   131.2 |    31.0 |    21.0 |    20.9 |    31.1 |
-| query config         |   131.1 |    20.8 |    20.8 |    20.8 |    21.0 |
-| query cfg            |   131.1 |    30.9 |    20.9 |    21.0 |    30.9 |
-| query zzzz           |   130.8 |    10.2 |    10.3 |    10.2 |    20.3 |
-| browse 20k           |    72.3 |    62.7 |    63.6 |    66.6 |    61.9 |
-| browse 20k, filtered |    54.3 |    43.5 |    43.7 |    53.6 |    43.6 |
-| peak RSS             |   81232 |   81632 |   77860 |   78048 |   78716 |
+| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |   step5 |
+|----------------------+---------+---------+---------+---------+---------+---------|
+| first batch          |    18.8 |    18.6 |    18.4 |    18.4 |    18.3 |    18.1 |
+| complete index       |   369.8 |   339.7 |   344.5 |   339.9 |    71.0 |    71.9 |
+| query c              |   151.1 |   141.5 |   100.9 |   100.9 |   111.0 |   110.9 |
+| query co             |   151.2 |   111.1 |    70.7 |    70.7 |    80.8 |    80.7 |
+| query conf           |   131.2 |    31.0 |    21.0 |    20.9 |    31.1 |    30.9 |
+| query config         |   131.1 |    20.8 |    20.8 |    20.8 |    21.0 |    21.1 |
+| query cfg            |   131.1 |    30.9 |    20.9 |    21.0 |    30.9 |    30.9 |
+| query zzzz           |   130.8 |    10.2 |    10.3 |    10.2 |    20.3 |    10.2 |
+| browse 20k           |    72.3 |    62.7 |    63.6 |    66.6 |    61.9 |    37.6 |
+| browse 20k, filtered |    54.3 |    43.5 |    43.7 |    53.6 |    43.6 |    23.5 |
+| peak RSS             |   81232 |   81632 |   77860 |   78048 |   78716 |   78472 |
 
 Deep (488,000 entries):
-| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |
-|----------------------+---------+---------+---------+---------+---------|
-| first batch          |    39.2 |    38.8 |    39.2 |    39.3 |    28.5 |
-| complete index       |   284.7 |   267.0 |   267.2 |   268.6 |    78.4 |
-| query c              |   191.4 |   171.2 |   131.1 |   131.1 |   131.7 |
-| query co             |   181.4 |   131.1 |    91.2 |    90.9 |    90.8 |
-| query conf           |   171.3 |    41.0 |    31.1 |    31.2 |    31.0 |
-| query config         |   171.4 |    31.0 |    31.0 |    31.2 |    31.0 |
-| query cfg            |   171.3 |    41.0 |    31.0 |    31.2 |    31.0 |
-| query zzzz           |   171.2 |    20.3 |    20.3 |    20.4 |    20.3 |
-| browse 20k           |    78.5 |    66.8 |    64.4 |    69.1 |    61.7 |
-| browse 20k, filtered |    54.9 |    54.4 |    54.3 |    54.7 |    43.5 |
-| peak RSS             |   81432 |   81484 |   86976 |   86932 |   84748 |
+| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |   step5 |
+|----------------------+---------+---------+---------+---------+---------+---------|
+| first batch          |    39.2 |    38.8 |    39.2 |    39.3 |    28.5 |    29.0 |
+| complete index       |   284.7 |   267.0 |   267.2 |   268.6 |    78.4 |    78.4 |
+| query c              |   191.4 |   171.2 |   131.1 |   131.1 |   131.7 |   131.7 |
+| query co             |   181.4 |   131.1 |    91.2 |    90.9 |    90.8 |    90.8 |
+| query conf           |   171.3 |    41.0 |    31.1 |    31.2 |    31.0 |    31.1 |
+| query config         |   171.4 |    31.0 |    31.0 |    31.2 |    31.0 |    31.0 |
+| query cfg            |   171.3 |    41.0 |    31.0 |    31.2 |    31.0 |    31.1 |
+| query zzzz           |   171.2 |    20.3 |    20.3 |    20.4 |    20.3 |    20.3 |
+| browse 20k           |    78.5 |    66.8 |    64.4 |    69.1 |    61.7 |    36.2 |
+| browse 20k, filtered |    54.9 |    54.4 |    54.3 |    54.7 |    43.5 |    23.4 |
+| peak RSS             |   81432 |   81484 |   86976 |   86932 |   84748 |   84552 |
 
 Step 0 also added =plugins/filesystem/tests/golden.rs= with
 =tests/golden/v0.3.3.txt= (464 queries, 12,081 lines, captured on the v0.3.3
@@ -708,3 +708,15 @@ and 8 workers. A tree that never reaches depth 4 needs one pass.
 for =doctor=. 0.3.3 took the error for one the first pass had already counted
 (the first pass stops at depth 4 and never reads that folder), so it was missed.
 The test asserts the new count is the old one plus exactly that folder.
+
+** Step 5 result (no stat per entry)
+Helps: browsing a 20,000-file folder 62 to 38 ms, and 44 to 24 ms with text
+typed (both trees). One shared =listing::dir_or_file= (the directory entry's kind;
+a stat only for a link, to see its target) now serves the walk and the listing,
+so they cannot disagree. Equivalence: =plugins/filesystem/tests/browse.rs= lists a
+folder holding every kind of child (files, folders, hidden ones, links to a
+file, to a folder, to a link to a folder, to nothing, in a loop, to itself, to a
+device, to a pipe and to a socket, a pipe, a socket, a non-UTF-8 name, an
+unreadable folder, 120 files) and compares with the old way (=metadata= per child)
+for the texts =""=, =.= and =.h=; it passed on the 0.3.3 code before the change and
+after it. No MIME, no size or time.

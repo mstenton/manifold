@@ -6,6 +6,31 @@ use manifold_core::{Cancel, Candidate, Item};
 use manifold_domains::files;
 use std::path::Path;
 
+/// Whether something found in a folder is a folder (`Some(true)`), a file
+/// (`Some(false)`), or neither (`None`: a broken link, a pipe, a socket, a
+/// device). `kind` is what the directory entry itself says, which costs no
+/// system call; only a link is followed (one `stat`, for its target), so a link
+/// to a folder is a folder and a link to nothing is skipped. The walk and the
+/// folder listing both use this, so they cannot disagree.
+pub fn dir_or_file(path: &Path, kind: Option<std::fs::FileType>) -> Option<bool> {
+    match kind {
+        Some(kind) if kind.is_dir() => Some(true),
+        Some(kind) if kind.is_file() => Some(false),
+        Some(kind) if !kind.is_symlink() => None,
+        // A link, or an entry that could not say: ask about it (following links).
+        _ => {
+            let target = std::fs::metadata(path).ok()?;
+            if target.is_dir() {
+                Some(true)
+            } else if target.is_file() {
+                Some(false)
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Build the item for a path. `home` is only used to show `~` in `detail`.
 pub fn item_for(path: &Path, is_dir: bool, home: Option<&Path>) -> Option<Item> {
     let path_str = path.to_str()?;
@@ -67,13 +92,9 @@ pub fn children(
         }
         let path = entry.path();
         // Follow symlinks; skip broken ones and anything that isn't a file or folder.
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Some(is_dir) = dir_or_file(&path, entry.file_type().ok()) else {
             continue;
         };
-        let is_dir = meta.is_dir();
-        if !is_dir && !meta.is_file() {
-            continue;
-        }
         if let Some(item) = item_for(&path, is_dir, home) {
             let group = if text.trim().is_empty() {
                 1 + u32::from(!is_dir)
