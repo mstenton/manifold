@@ -1,0 +1,12 @@
+== commands
+zsh history: 2104970 bytes, 68589 lines, read 1.27 ms
+parse history into line counts + argv0 counts n=68589   reps=5 total med      7.78 ms p95      8.70 ms | per item med     0.11 us  (first 7.55 ms) [143655]
+   distinct lines 22231, distinct argv0 6500
+   PATH names 3136; history argv0 that are PATH commands 224 of 6500
+tldr page exists? (2 stats per PATH name)    n=3136    reps=5 total med      4.63 ms p95     13.52 ms | per item med     1.48 us  (first 4.58 ms) [5895]
+   tldr covers 1179 of 3136 PATH names
+tldr: read page, take description line       n=1179    reps=5 total med      8.27 ms p95     12.06 ms | per item med     7.02 us  (first 8.20 ms) [301905]
+man page exists? (stat man1, man8)           n=3136    reps=5 total med      3.24 ms p95      7.67 ms | per item med     1.03 us  (first 3.22 ms) [10515]
+   man pages for 2103 of 3136 PATH names
+pacman local db: read every package's files list and index usr/bin/*: 10.8 ms, 3112 binaries -> package (heap ~249 KiB)
+pacman index rebuild                         n=3112    reps=5 total med      8.96 ms p95      9.54 ms | per item med     2.88 us  (first 8.77 ms) [18155]

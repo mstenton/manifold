@@ -1,0 +1,5 @@
+dir mtime changes when a child's content is appended: false
+dir mtime changes when a child is created: true
+dir mtime changes on child chmod: false
+create file -> event readable (includes the write itself): median 7.5 us p95 11.6 us
+burst of 20000 creates (write took 87 ms): drained 16385 events (524304 B) in 2.8 ms = 0.17 us/event

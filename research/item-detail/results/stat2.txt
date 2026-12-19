@@ -1,0 +1,18 @@
+== order/readdir over df.list (2900 files)
+lstat, walk order                            n=2900    reps=5 total med      3.15 ms p95      3.81 ms | per item med     1.09 us  (first 2.99 ms) [7275320050]
+lstat, random order                          n=2900    reps=5 total med      3.08 ms p95      3.11 ms | per item med     1.06 us  (first 3.07 ms) [7275320050]
+   308 directories hold the files
+read_dir names only                          n=2900    reps=5 total med      1.89 ms p95      2.00 ms | per item med     0.65 us  (first 1.89 ms) [266735]
+read_dir + DirEntry::file_type (provider today) n=2900    reps=5 total med      1.84 ms p95      1.86 ms | per item med     0.64 us  (first 1.84 ms) [650]
+read_dir + DirEntry::metadata (fstatat)      n=2900    reps=5 total med      3.88 ms p95      3.92 ms | per item med     1.34 us  (first 3.86 ms) [7275644280]
+lstat, 1 threads                             n=2900    reps=5 total med      3.49 ms p95      3.54 ms | per item med     1.20 us  (first 3.12 ms) [7275320050]
+lstat, 4 threads                             n=2900    reps=5 total med      0.97 ms p95      1.06 ms | per item med     0.33 us  (first 0.79 ms) [7275320050]
+== order/readdir over home.list (390536 files)
+lstat, walk order                            n=390536  reps=5 total med    501.01 ms p95    502.64 ms | per item med     1.28 us  (first 499.21 ms) [2545818013259]
+lstat, random order                          n=390536  reps=5 total med    632.08 ms p95    636.49 ms | per item med     1.62 us  (first 625.55 ms) [2545818064435]
+   46636 directories hold the files
+read_dir names only                          n=390536  reps=5 total med    314.33 ms p95    314.74 ms | per item med     0.80 us  (first 312.93 ms) [41891260]
+read_dir + DirEntry::file_type (provider today) n=390536  reps=5 total med    307.45 ms p95    309.62 ms | per item med     0.79 us  (first 306.09 ms) [108845]
+read_dir + DirEntry::metadata (fstatat)      n=390536  reps=5 total med    680.11 ms p95    682.92 ms | per item med     1.74 us  (first 677.94 ms) [2545875179290]
+lstat, 1 threads                             n=390536  reps=5 total med    495.46 ms p95    506.14 ms | per item med     1.27 us  (first 494.50 ms) [2545818064435]
+lstat, 4 threads                             n=390536  reps=5 total med    130.89 ms p95    132.72 ms | per item med     0.34 us  (first 129.89 ms) [2545818064435]

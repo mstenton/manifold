@@ -1,0 +1,28 @@
+== metadata over music.list
+   audio 30 png 0 jpg 6
+lofty read tags + properties (default)       n=30      reps=5 total med      1.89 ms p95     53.25 ms | per item med    62.99 us  (first 1.73 ms) [150]
+lofty tags only (read_properties(false))     n=30      reps=5 total med      1.73 ms p95      1.75 ms | per item med    57.83 us  (first 1.72 ms) [150]
+lofty properties only (read_tags(false))     n=30      reps=5 total med      1.63 ms p95      1.64 ms | per item med    54.33 us  (first 1.63 ms) [150]
+   30/30 have a tag, 30 have a title; total duration 107 min
+imagesize::size (jpg)                        n=6       reps=10 total med      0.04 ms p95      0.05 ms | per item med     6.73 us  (first 0.04 ms) [60]
+kamadak-exif read_from_container             n=6       reps=10 total med      0.35 ms p95      1.30 ms | per item med    58.67 us  (first 0.34 ms) [0]
+image: decode + resize jpg to 128px          n=6       reps=3 total med     75.01 ms p95     77.06 ms | per item med 12501.41 us  (first 74.62 ms) [18]
+== metadata over pictures.list
+   audio 0 png 301 jpg 29
+imagesize::size (png/jpg header)             n=301     reps=10 total med      1.00 ms p95      1.50 ms | per item med     3.33 us  (first 0.96 ms) [3010]
+image: decode png fully (no resize)          n=60      reps=3 total med    246.03 ms p95    265.21 ms | per item med  4100.50 us  (first 245.64 ms) [180]
+image: decode + resize to 128px (thumbnail, in memory) n=60      reps=3 total med    307.28 ms p95    307.38 ms | per item med  5121.28 us  (first 307.01 ms) [180]
+   png avg size 1140x672
+imagesize::size (jpg)                        n=29      reps=10 total med      0.22 ms p95      0.26 ms | per item med     7.52 us  (first 0.21 ms) [290]
+kamadak-exif read_from_container             n=29      reps=10 total med     16.88 ms p95     64.12 ms | per item med   582.02 us  (first 16.75 ms) [0]
+image: decode + resize jpg to 128px          n=29      reps=3 total med   4279.76 ms p95   4291.90 ms | per item med 147578.07 us  (first 4267.54 ms) [87]
+== metadata over df.list
+   audio 1728 png 608 jpg 0
+lofty read tags + properties (default)       n=1728    reps=5 total med     28.77 ms p95     29.47 ms | per item med    16.65 us  (first 28.60 ms) [8640]
+lofty tags only (read_properties(false))     n=1728    reps=5 total med     12.42 ms p95     13.40 ms | per item med     7.19 us  (first 12.00 ms) [8640]
+lofty properties only (read_tags(false))     n=1728    reps=5 total med     26.07 ms p95     26.41 ms | per item med    15.09 us  (first 25.96 ms) [8640]
+   1728/1728 have a tag, 1718 have a title; total duration 752 min
+imagesize::size (png/jpg header)             n=608     reps=10 total med      2.22 ms p95      2.53 ms | per item med     3.65 us  (first 2.06 ms) [6080]
+image: decode png fully (no resize)          n=60      reps=3 total med     59.74 ms p95     62.23 ms | per item med   995.72 us  (first 58.35 ms) [180]
+image: decode + resize to 128px (thumbnail, in memory) n=60      reps=3 total med     81.58 ms p95     81.68 ms | per item med  1359.67 us  (first 80.15 ms) [180]
+   png avg size 332x518

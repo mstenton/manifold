@@ -1,0 +1,62 @@
+== metrics sources: cost of one reading (open+read+close)
+   (above: total is 20 reads; divide by 20 -- per-read shown below)
+   /proc/stat                                               per read: median    21.2 us p95    25.0 us
+   /proc/meminfo                                            per read: median     8.6 us p95     8.7 us
+   /proc/loadavg                                            per read: median     3.7 us p95     3.7 us
+   /proc/uptime                                             per read: median     3.8 us p95     3.9 us
+   /proc/net/dev                                            per read: median    52.1 us p95    56.9 us
+   /proc/diskstats                                          per read: median     7.4 us p95     7.5 us
+   /proc/vmstat                                             per read: median    28.4 us p95    33.0 us
+   /proc/pressure/cpu                                       per read: median     5.5 us p95     5.5 us
+   /proc/pressure/memory                                    per read: median     5.5 us p95     5.5 us
+   /proc/pressure/io                                        per read: median     5.5 us p95     5.5 us
+   /proc/cpuinfo                                            per read: median   123.1 us p95   130.1 us
+   /proc/interrupts                                         per read: median    36.2 us p95    41.1 us
+   /proc/swaps                                              per read: median     3.5 us p95     3.6 us
+   /proc/mounts                                             per read: median    24.7 us p95    29.3 us
+   /proc/self/mountinfo                                     per read: median    31.9 us p95    36.4 us
+   /sys/class/thermal/thermal_zone0/temp                    per read: median   118.7 us p95   127.3 us
+   /sys/block/nvme0n1/stat                                  per read: median     6.4 us p95     6.6 us
+   /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq    per read: median     5.2 us p95     5.4 us
+   hwmon: 37 input files on this machine
+   acpitz/temp1_input                            16800  median   118.8 us p95   127.3 us
+   amdgpu/fan1_input                                 0  median     6.2 us p95     6.4 us
+   amdgpu/freq1_input                         84000000  median     6.2 us p95     6.3 us
+   amdgpu/freq1_input                        600000000  median     5.8 us p95     5.9 us
+   amdgpu/freq2_input                        875000000  median     6.2 us p95     8.3 us
+   amdgpu/in0_input                                 40  median     6.2 us p95     6.3 us
+   amdgpu/in0_input                               1319  median     5.8 us p95     6.1 us
+   amdgpu/in1_input                               1240  median     5.8 us p95     7.0 us
+   amdgpu/power1_average                      23000000  median     6.2 us p95     7.4 us
+   amdgpu/power1_cap                         175000000  median   229.6 us p95   978.0 us
+   amdgpu/power1_input                        36017000  median     6.1 us p95     6.2 us
+   amdgpu/temp1_input                            51000  median     6.4 us p95     6.5 us
+   amdgpu/temp1_input                            38000  median     6.1 us p95     6.2 us
+   amdgpu/temp2_input                            56000  median     6.5 us p95     8.2 us
+   amdgpu/temp3_input                            70000  median     6.2 us p95     8.0 us
+   gigabyte_wmi/temp1_input                      50000  median   152.4 us p95   158.7 us
+   gigabyte_wmi/temp2_input                      59000  median   156.5 us p95   163.5 us
+   gigabyte_wmi/temp3_input                      65000  median   160.1 us p95   166.9 us
+   gigabyte_wmi/temp4_input                      55000  median   164.4 us p95   173.0 us
+   gigabyte_wmi/temp5_input                      60000  median   167.6 us p95   174.1 us
+   gigabyte_wmi/temp6_input                      60000  median   171.8 us p95   181.0 us
+   iwlwifi_1/temp1_input                         41000  median    48.6 us p95    65.5 us
+   k10temp/temp1_input                           64625  median     8.6 us p95    12.5 us
+   k10temp/temp3_input                           50250  median     8.6 us p95    10.6 us
+   kraken2023/fan1_input                          2196  median     6.8 us p95     8.6 us
+   kraken2023/fan2_input                             0  median     6.8 us p95     8.3 us
+   kraken2023/temp1_input                        31100  median     6.8 us p95     6.9 us
+   nvme/temp1_input                              57850  median   536.2 us p95   570.8 us
+   prom21_xhci/temp1_input                       68245  median     8.4 us p95     9.4 us
+   r8169_0_800:00/temp1_input                    51000  median    10.2 us p95    13.7 us
+   zenergy/energy1_input                    49254447113  median     8.3 us p95     9.2 us
+   zenergy/energy2_input                    32107261001  median     8.8 us p95     9.9 us
+   zenergy/energy3_input                    56282157348  median     5.8 us p95     6.0 us
+   zenergy/energy4_input                    3764725814  median     7.9 us p95     8.9 us
+   zenergy/energy5_input                    14951219924  median     8.4 us p95    11.1 us
+   zenergy/energy6_input                    45159804992  median     8.6 us p95    10.5 us
+   zenergy/energy7_input                    47153702331  median     8.4 us p95     8.9 us
+scan all hwmon dirs (read_dir + names)       n=1       reps=50 total med      0.16 ms p95      0.17 ms | per item med   158.75 us  (first 0.15 ms) [11250]
+   statvfs /      used 795 GiB: median    0.6 us p95    0.6 us
+   statvfs /home  used 795 GiB: median    0.6 us p95    0.9 us
+   statvfs /tmp   used 0 GiB: median    0.6 us p95    0.6 us

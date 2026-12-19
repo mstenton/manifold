@@ -2,11 +2,311 @@
 #+date: [2026-12-19 Sat]
 #+startup: showall
 
+Findings come first; the plan they were made under (with the three changes you asked for) is kept at the end.
+
 Research, no release. Branch =research/item-detail=, from v0.4.0 (b7f2f1c).
 Manifold's own code is untouched. Throwaway measuring code lives in
 =research/item-detail/= (its own crate and scripts, outside the workspace).
 
-* Plan (waiting for a yes)
+* Findings
+** Read this first
+- *Listed items can afford a lot more than they carry today.* For the 200 items a keystroke returns, adding stat (size, mtime, mode), a mime type from the file name and an icon name costs 0.5 ms to build, +0.02 ms to serialise and +0.16 ms for the client to parse (199 items, release build). The thin item is already 134 KB per keystroke on deep paths; the listed one is 151 KB.
+- *Anything that reads file contents is not a listed property.* A cold 4 KiB read is 64-118 us per file, so 200 survivors cost 13-24 ms: the whole keystroke budget. Warm it is 2.5-3 us. Cold tags (lofty) are 283-795 us per file.
+- *The mime crates cannot be used as they come.* =mime_guess= answers in 0.07 us but speaks its own names (=.org= is =application/vnd.lotus-organizer=, =.rs= is =text/x-rust=; shared-mime-info says =text/org=, =text/rust=), so it would not match what desktop entries declare. The =xdg-mime= crate speaks the right names and costs 21 us a name. A 40-line reader of =/usr/share/mime/globs2= costs 0.06 us a name, loads in 0.4 ms, and uses the right names. libmagic costs 190-820 us a file and is the *worst* at text.
+- *File to apps works only if you walk subclasses.* Exact mime match gives a handler for 8 of 969 files in ~/Projects; with aliases and the =text/* -> text/plain= subclass walk, 968 of 969. Cost: 0.2-0.3 us a file.
+- *Content-derived values need a stat to stay valid, and a stat is cheap.* A directory's mtime does not change when a child's content changes or its mode changes (tested), so directory polling cannot protect size/mtime/tags. Re-stat at use is 1.3 us; inotify costs 2.3 us per directory to set up and its queue overflows at 16,384 events.
+- Not measured: cold inode/dentry (stat after eviction). See "What I could not measure".
+
+** Machine and sets
+Linux 7.3.8-zen, 12 cores, btrfs on NVMe (Seagate ZP2000), page cache large (everything I statted was already warm). Release builds, Rust 2024. Raw output of every number below is in =research/item-detail/results/=, code in =research/item-detail/probe= (=README.md= there says how to rerun).
+
+| Set                 | Files    | Directories | What it is                                                              |
+|---------------------+----------+-------------+-------------------------------------------------------------------------|
+| home                | 390,536  | 67,337 (46,636 hold files) | Manifold's rules over $HOME (hidden in, default ignores out). 339,809 are under =.local/share= (Steam). 25,786 other entries (symlinks, sockets). 485 GB. Top extensions: png 92,874, none 78,907, xml 40,691, dll 22,659. |
+| home20k             | 19,526   |             | every 20th file of home, for per-file work too slow to run on 390k (libmagic, mime by content) |
+| ~/Projects          | 1,009    | 318         | Your folder. 595,159 files are on disk, but =target=, =.git= and similar are ignored, so Manifold indexes 1,009: rs 454, org 175, py 123, toml 106, md 60. |
+| Dwarf Fortress      | 2,900    | 346         | The second folder (see below). 1.4 GB.                                  |
+| Music / Pictures    | 41 / 330 |             | Too small to be "a few thousand", used only for tags and images: 30 flac with embedded art; 301 png screenshots and 29 jpg photos. |
+
+*Why Dwarf Fortress.* I looked at every top-level folder and every Steam game for one with a few thousand files of mixed, real kinds. Documents has 1 file, Downloads 6, org 151, Pictures 330, Music 41, Videos 0. The caches (=~/.cache=) and Steam's runtimes have 5,000-100,000 files but are all one kind (shader cache, browser cache, Proton). Dwarf Fortress has 2,900 files: 1,728 ogg (all carry tags; 1,718 have a title), 608 png, 374 txt, 64 .h and C/C++/Lua sources, bmp, and a handful of binaries. That is the audio-plus-images-plus-text-plus-source mix a media or projects folder has. Limits: they are game assets, not documents (no pdf, no office files, no photos); the ogg tags are a game's, not an album collection; Steam sets the executable bit on all 2,900 (so "executable" from mode alone is noise there); there are no xattrs on any of them. Music and Pictures fill the gaps for flac tags and screenshots.
+
+*How to read the numbers.* "Per item" is the median of a repeated pass over the set divided by the set size (3-10 passes, 5 for most; both median and p95 are in the raw files). All metadata numbers are *warm*: see the last section. "Cold" below always means file content evicted with =posix_fadvise(DONTNEED)= before each pass; dentries and inodes stayed cached.
+
+** Files
+Cost is for one item; "set" is over the 390,536-file home set unless noted; df = Dwarf Fortress (2,900).
+
+| Property | Source | Per item | Over set | Cacheable; cache size | Invalidation (and what it costs) |
+|----------+--------+----------+----------+-----------------------+---------------------------------|
+| kind (file, folder, symlink, other) | dirent d_type, read_dir | 0.79 us (walk entry) | 307 ms per full walk, single thread (4 workers: Manifold's own review measured 116 ms on 488k) | already held (a bool) | the walk's refresh |
+| name, extension, hidden, parent | string work | < 0.05 us | 20 ms over home | derived on demand | none |
+| size, mtime, mode, uid, nlink, ctime, btime, blocks, ino | statx / lstat | 0.8-1.3 us (df 1.0, home 1.23; random order 1.62; =DirEntry::metadata= in the walk adds 0.7-0.95 us over =file_type()=) | home 478 ms serial, 131 ms on 4 threads (0.34 us); df 2.8 ms | yes, packed 24 B/file (size 8, mtime 8, mode 4, mime id 2, pad) = 9.4 MB for home | Dir mtime does *not* catch content change or chmod. Re-stat on use: 1.3 us/file, 61 ms to re-stat every directory, 498 ms every file. inotify: below. |
+| which stat fields | same call | The mask makes no difference: SIZE\|MTIME\|MODE, ALL, BASIC\|BTIME, and DONT_SYNC all within 3% | | | |
+| readable (access) | access(2) | 0.7-1.1 us | 444 ms | no | stat at use |
+| symlink target | readlink | 0.7-1.1 us (only for symlinks, which d_type reports) | 420 ms if done for every file | rarely | stat at use |
+| xattrs (any) | listxattr | 1.6-2.0 us | 792 ms. 0 of 2,900 df files and 111 of 390,536 home files have any | no | none worth caching |
+| mime by name, own globs2 table | /usr/share/mime/globs2 | 0.06 us | 22 ms; 65% of home files get a type (254,007), 99% of df, 96% of ~/Projects | table 1,253 extensions, load 0.4 ms; per file a u16 id | shared-mime-info package update (mtime of =/usr/share/mime/globs2=) |
+| mime by name, =mime_guess= | static table in the binary | 0.07 us | 1.3 ms per 19,526 | no | none. Wrong names (above). |
+| mime by name, =xdg-mime= crate | globs in /usr/share/mime | 21-23 us | 405 ms per 19,526 (extrapolates to 8 s for home); =new()= 1.4-2.5 ms | no | |
+| mime by content, =infer= | first bytes | 3.7-4.5 us warm | 88 ms per 19,526; it recognises 55% (images, archives, audio, binaries; no text) | 2 bytes/file | size or mtime changed |
+| mime by content, =file-format= | first bytes | 3.8-5.9 us warm | 94 ms per 19,526; always answers | | same |
+| mime by content, =tree_magic_mini= | shared-mime-info magic | 18-51 us warm | 614 ms per 19,526 | | same |
+| mime by name+content, =xdg-mime= by path | globs then magic | 31-55 us warm | 1.07 s per 19,526 | | same |
+| mime by content, libmagic (=magic= crate) | libmagic rules | 190-820 us (even on a pre-read buffer: 127-633 us) | 3.7 s per 19,526 (~75 s for home) | | same |
+| content read, cold | 4 KiB read | 64-118 us (df 118, home20k 71, projects 64) vs 2.5-3.3 warm | df 342 ms, home20k 1.39 s | | |
+| audio tags + duration (flac, ogg) | =lofty= | warm 7-19 us (df ogg 7.2 tags only, 16.7 with properties; 30 flac with art 59 us) | df 1,728 ogg: 29 ms warm, 489 ms cold | ~100-200 B/file if kept (title, artist, album, duration) | size+mtime changed (1.3 us) |
+| audio tags, cold | | 283 us (df), 795 us (flac with art) | | | |
+| image size (png, jpg) | =imagesize= header | 3.3-7.5 us warm, 114-172 us cold | 608 png: 2.4 ms warm, 69 ms cold | 8 B/file | size+mtime |
+| EXIF | =kamadak-exif= | 59-582 us (JPEG photos) | | | |
+| thumbnail, existing | md5 of the file URI + stat in =~/.cache/thumbnails= | 1.9 us (md5) + 1.2 us (stat) = 3.1 us | 60 ms per 19,526 | | The folder *is empty on this machine*: no thumbnail exists for any file. |
+| thumbnail, generate | =image= crate decode + resize to 128 px, in memory | PNG screenshot (1140x672 avg) 5.1 ms; df png (332x518) 1.4 ms; JPEG photo 147 ms | | writing it is a design question (not tested) | |
+| icon name from mime | generic-icons + replace('/', '-') | 0.01-0.03 us | free | | |
+| icon resolved to a file | =freedesktop-icons= | 1.7 ms warm (no cache), 0.47 ms median with its cache (p95 75 ms), 3.8 ms for a name that is not there | | | theme change |
+| icon resolved with an own index | read_dir of Adwaita, AdwaitaLegacy, hicolor | lookup 0.01 us; build 5-6 ms, 1,060 names, 2,741 files, ~286 KiB | | yes | theme dir mtimes |
+| git repo / status | subprocess =git= | rev-parse 0.64 ms, status 1.5 ms (small clean repo; scales with repo) | | | |
+| subprocesses, for comparison | | =file --mime-type= 2.6-4.4 ms; =xdg-mime query= 14 ms; =gio info= 1.8 ms; =magick identify= 4.4 ms; =ffprobe= 30 ms; =exiftool= 51 ms; spawn floor 0.3 ms | | | |
+
+Notes on quality, measured on the sets:
+- *Names beat libmagic for text.* libmagic called 294 Rust files =text/plain=, 148 =text/x-c=; org files and TOML =text/plain=. Names know =text/rust=, =text/org=, =application/toml=.
+- *libmagic sees inside files that names cannot.* It identified 528 files as JSON that name-plus-fallback calls =text/plain=, and calls 2,068 =application/xml= files =text/xml= (the same thing under another name). It says "unknown" (octet-stream or empty) for 3,563 of 19,526 home files (18%).
+- *infer and file-format only see binary formats*, which is where names are weakest. Suggested split: name first; content only for files with no name-mime (35% of home).
+- Icon theme: the current theme (Adwaita) ships colour mime icons in AdwaitaLegacy only for a few types and symbolic ones otherwise. Of 124 distinct mimes in the home sample, 3 have an exact icon in the three themes and 46 more resolve through =generic-icons=; 75 mimes (13,857 files) resolve to nothing. The icon *name* is free; whether it resolves depends on the theme, so a listed item should carry the name and leave the file to the frontend.
+
+*Keeping it valid: inotify and re-stat* (home set, 46,636 directories hold files):
+
+| Mechanism | Cost | Memory | Catches |
+|-----------+------+--------+---------|
+| re-stat every directory | 61 ms (1.3 us each); ~/Projects 0.25 ms | none | add/remove/rename only (tested: dir mtime unchanged when a child is appended to or chmod-ed; changed when a child is created) |
+| re-stat every file | 498 ms (1.28 us each) | none | everything the stat reports |
+| inotify, one watch per directory | add 105 ms for 46,636 (2.3 us each), remove 32 ms | kernel slab +5.3 MB (115 B/watch, whole-machine counter, noisy; it does not count the inodes a watch pins in memory); limit is 524,288 watches | every change, with no polling |
+| inotify event delivery | create to event readable 7.5 us median (11.6 p95) | | a burst of 20,000 creates delivered 16,385 events then overflowed: after IN_Q_OVERFLOW everything under that watch must be rescanned |
+| re-stat only what is shown | 200 items x 1.3 us = 0.26 ms per keystroke | none | a listed property needs *no cache and no invalidation* if it is a stat field |
+
+The apps plugin already watches with inotify and rescans; files do not (the index is walked again after =refresh_after=).
+
+** Apps
+63 desktop files in =~/.local/share/applications=, =/usr/share/applications= and flatpak exports (every desktop entry key present: Name 63, Type 63, Exec 62, Icon 54, Terminal 50, Comment 46, Categories 45, MimeType 33, StartupNotify 26, NoDisplay 23, GenericName 18, Keywords 15, Version 14, StartupWMClass 11, TryExec 6, Actions 5, Encoding 3, DBusActivatable 1, Path 1; plus localised =Name[xx]= and =[Desktop Action]= groups). 56 KB of text, 895 B a file.
+
+| Property | Source | Per item | Over set (63) | Cacheable; size | Invalidation |
+|----------+--------+----------+---------------+-----------------+--------------|
+| read + parse every field | desktop file; Manifold's own parser | 9.5 us (read 4.3, parse 4.0, picking the fields 1.2) | 0.60 ms | yes, ~1 KB/app | the plugin's inotify rescan; or mtime of 63 files = ~80 us |
+| same with =freedesktop-desktop-entry= | | 7.0 us | 0.44 ms | | |
+| Name, GenericName, Comment, Keywords (localised), Categories, Icon (name), Exec, Terminal, NoDisplay, Hidden, TryExec, StartupWMClass, DBusActivatable, PrefersNonDefaultGPU, Path, Actions | same parse | all free once parsed | | | |
+| desktop id, desktop file path | name of the file | free | | | |
+| MimeType list | same parse | free; 272 pairs, up to 122 per app | | | |
+| mime to apps | =mimeinfo.cache= (system reverse index, 0.09 ms) or built from MimeType (0.05 ms); 203 mimes | lookup 0.02 us | | 203 keys | package/app change (mtime of mimeinfo.cache) |
+| user defaults | =~/.config/mimeapps.list=, 123 defaults | parse 0.03 ms | | | its mtime |
+| Icon resolved to a file | =freedesktop-icons= | 1.7 ms (54 icons: 93 ms, first pass 169 ms) | | | theme change |
+| Icon resolved, own index | | 0.01 us; index 5 ms | | | |
+| Exec argv0 on PATH / TryExec | stat along 12 PATH dirs | 4.6 us | 0.28 ms | cache: whether it resolves | PATH dir mtimes (12) |
+| Exec field codes (%f %F %u %U) | the Exec string | free: tells whether it accepts files | | | |
+| running now | /proc/*/cmdline argv0 vs Exec argv0 | 46 us per app; one scan 1.8 ms for 434 processes | 1.8 ms | live value (a watch), not a cache | none: it is a live property |
+| package that owns it | =pacman -Qo= | 13.7 ms; or an index: read every package's file list 10.8 ms, 3,112 binaries, 249 KiB | | yes | /var/lib/pacman/local mtime |
+
+Ordering of cost: parse for *all* apps (0.6 ms) is less than one icon file lookup. Apps are not the hard case: every desktop entry field can be a listed property. The extrapolation to a larger machine (500 apps) is linear: ~5 ms for a rescan, off the keystroke path. The one expensive thing is turning an icon name into a file.
+
+** Commands
+Items are command lines. Data below is counts and timings only; I did not print any command.
+
+| Property | Source | Per item | Over set | Cacheable; size | Invalidation |
+|----------+--------+----------+----------+-----------------+--------------|
+| the line, argv0 | the string | free | | | |
+| is argv0 a command on PATH, and where | stat along 12 dirs | 4.6 us | all PATH names: list 12 dirs 0.96 ms, 3,136 names; with stat of each (is executable) 27 ms | name set 3,136 | PATH dir mtimes |
+| history count / last used | =~/.zsh_history= (68,589 lines, 2.1 MB) | parse 0.11 us a line | 7.8 ms to count; 22,231 distinct lines; 6,500 distinct first words, of which only 224 are PATH commands | yes; Manifold keeps its own 500 | file mtime. Manifold's own history already has =last= |
+| description | tldr page in =~/.cache/tealdeer= | stat 1.5 us; read + first description line 7 us | covers 1,179 of 3,136 PATH names; 8 ms to read them all | | pages are updated by =tldr --update= |
+| man page exists | =/usr/share/man/man1,man8= | 1.0 us | covers 2,103 of 3,136; 3 ms | | |
+| one-line man description | =whatis ls= | 2.5 ms (subprocess); =man -w= 12.7 ms; =ls --help \| head= 1.4 ms | | | |
+| owning package | pacman index | see Apps | | | |
+| default action: show/run/terminal | have | free | | | |
+
+** Runs (invocations)
+Held today: command, state, exit_code, pid, started, ended, holds_output. For a running process (434 processes on this machine; /proc/PID reads, warm):
+
+| Property | Source | Per process | Over 434 |
+|----------+--------+-------------+----------|
+| duration | started/ended | free | |
+| cmdline | /proc/PID/cmdline | 4.1 us | 1.8 ms |
+| cwd | readlink /proc/PID/cwd | 1.4 us | 0.6 ms |
+| exe | readlink /proc/PID/exe | 1.4 us | 0.6 ms |
+| state, CPU ticks, start time, rss pages | /proc/PID/stat | 6.5 us | 2.8 ms |
+| memory, threads, uid, signals | /proc/PID/status | 9.2 us | 4.0 ms |
+| environment (own processes only) | /proc/PID/environ | 3.6 us | 1.6 ms (147 readable) |
+| open files, count | read_dir /proc/PID/fd | 4.0 us | 1.8 ms |
+| I/O counters | /proc/PID/io | 2.7 us | 1.2 ms |
+| precise memory (PSS) | /proc/PID/smaps_rollup | 252 us | 110 ms |
+| six reads for one process (stat, statm, status, cmdline, cwd, exe) | | 26 us | |
+| output size, last line | Manifold's own capture | free (in memory) | |
+
+Cacheable: no; these are live values, the right shape is a watched detail (the existing =watch= machinery). A run's =pid= makes every row one lookup away.
+
+** Metrics
+This machine has no battery. One reading, open + read + close, 300 repetitions:
+
+| Source | Per read |
+|--------+----------|
+| /proc/loadavg, uptime, swaps | 3.5-3.8 us |
+| /proc/pressure/{cpu,memory,io} | 5.5 us |
+| /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq | 5.2 us |
+| /sys/block/nvme0n1/stat, /proc/diskstats | 6.4, 7.4 us |
+| /proc/meminfo | 8.6 us |
+| /proc/stat (CPU use) | 21 us |
+| /proc/mounts, mountinfo | 25, 32 us |
+| /proc/vmstat | 28 us |
+| /proc/interrupts | 36 us |
+| /proc/net/dev | 52 us |
+| /proc/cpuinfo | 123 us |
+| statvfs (disk used) | 0.6 us |
+| hwmon: 37 inputs, most (amdgpu, k10temp, kraken, zenergy) | 6-10 us |
+| hwmon: iwlwifi temp | 49 us |
+| hwmon: acpitz, thermal_zone0 | 119 us |
+| hwmon: gigabyte_wmi (6 temps) | 150-170 us each |
+| hwmon: amdgpu power1_cap | 230 us (p95 978) |
+| hwmon: nvme temp | 536 us |
+| all 37 hwmon inputs together | about 2.1 ms (sum of medians) |
+
+What a metric could additionally know: a unit and quantity already exist; sources above give disk used/free, load, pressure (cpu/memory/io), swap, network bytes, GPU temperature/power/fan/clock, fan speeds, NVMe temperature, CPU energy. A history (min/max/trend) costs memory in the daemon, not reads. Slow sensors (WMI, NVMe) are 20-90x the others: a sampler should read each sensor at its own pace and never all 37 on one tick.
+
+** Richer items through Manifold's own path
+The probe builds real =manifold_core::Item= values with =manifold_domains::files::item=, runs =FilesAdapter.actions=, builds the =Response::Results= the server sends, and serialises it the way =server.rs= does (=serde_json::to_vec=). It then writes the line through a Unix socket pair and parses it as the client does. It does *not* run the daemon, the ranker or the engine merge; the engine's =Item::same_value= and clone are timed on their own.
+
+Three item sizes: *thin* (today: path, parent, detail, 2 actions), *listed* (thin + size, mtime, mime from name, icon name) and *fat* (listed + mode, uid, nlink, ctime, symlink, hidden, extension, content mime, three handler ids, and audio tags or image size: 14.6 properties).
+
+*One keystroke: 199 items spread over home (median of 30 runs)*
+
+| | thin | listed | fat |
+|-+------+--------+-----|
+| build items, including the stat, mime, tag I/O | 0.09 ms | 0.48 ms | 14.4 ms |
+| =to_vec= (Results) | 0.05 ms | 0.07 ms | 0.10 ms |
+| client =from_slice= | 0.28 ms | 0.44 ms | 0.76 ms |
+| Unix socket write + read | 0.05 ms | 0.06 ms | 0.05 ms |
+| round trip: serialise + socket + parse | 0.45 ms | 0.58 ms | 0.95 ms |
+| =Vec<Item>::clone= | 0.06 ms | 0.09 ms | 0.19 ms |
+| =same_value= over the list | 0.01 ms | 0.01 ms | 0.03 ms |
+| message size | 133,809 B (672 B/item) | 150,640 B (757) | 192,532 B (967) |
+| heap held by 19,526 built items (counting allocator) | 1,750 B/item | 1,795 B/item | 3,380 B/item |
+
+The same for ~/Projects' 200 files (shorter paths): 83,042 B thin, 98,039 listed, 137,865 fat; round trips 0.40, 0.51, 0.75 ms. Of the thin message, actions are 43 B/item and path properties plus detail are 180-365 B/item (the path appears four times: id, path, parent and in detail).
+
+*Browsing a folder of 19,526 files (what listing does with no filter, median of 5)*
+
+| | thin | listed | fat |
+|-+------+--------+-----|
+| build | 11.9 ms | 48.8 ms | 1,284 ms |
+| =to_vec= | 5.0 ms | 6.3 ms | 10.8 ms |
+| client parse | 28.1 ms | 36.8 ms | 73.1 ms |
+| round trip | 38 ms | 46 ms | 91 ms |
+| message | 13.2 MB | 14.8 MB | 19.0 MB |
+
+Reading: the *wire* is not where richness costs; building the values is (I/O), and with fat items it is 14 ms for just 200 items. For a browse of 20k, listed adds 37 ms to build (2.5 us/item); a lazy rule (stat only the first screen, or only when sorted by size/date) would avoid it.
+
+** Listed or detail
+Rule used: a *listed* property is computed for every returned item on every keystroke, so it must cost at most ~5 us warm and ~0 I/O beyond one stat (200 items x 5 us = 1 ms, 5-10% of the 10-21 ms budget); anything else is *detail*, computed for one item, target under 50 ms; *indexed* means computed once for every item in the index in the background and kept, so relationships can match on it.
+
+| Domain | Listed (every keystroke) | Indexed (background, kept) | Detail (one item, on request) |
+|--------+--------------------------+----------------------------+-------------------------------|
+| files | kind, extension, hidden, size, mtime, mode (exec bit, but not on Steam trees), is-symlink, mime *from name* (own globs2 table), icon name | mime id per file (22 ms for 390k), extension and parent groupings (19 + 18 ms) | mime from content (infer/file-format 4 us; libmagic 0.2-0.8 ms, only when no name-mime), audio tags and duration (lofty 7-800 us), image size (imagesize 4-170 us), EXIF (0.6 ms; not exiftool, 51 ms), handlers list, symlink target, readable/writable, xattrs, git repo, thumbnail (exists: 3 us; generate: 1.4-147 ms, over budget for large photos) |
+| apps | every desktop entry key (all free after the 0.6 ms parse), the Exec accepts-files flag, icon name, extra actions | mime to apps map, argv0 to app map, PATH resolution of Exec (0.28 ms) | icon resolved to a file (1.7 ms with the crate; use an own index of 5 ms), running now (1.8 ms), owning package (13.7 ms subprocess; 11 ms index) |
+| commands | line, argv0, run count and last used (already held), is-on-PATH (4.6 us, cache the 3,136-name set) | PATH name set; tldr/man existence | one-line description (tldr 7 us, man 2.5 ms), owning package, history count from shell history |
+| runs | state, exit code, started/ended, duration, pid, command (all held) | none | everything under /proc/PID (cwd, rss, threads, fds, io), cmdline, output size/last line |
+| metrics | value, unit, quantity (held) | none | history, min/max, source path and the sensor's own name |
+
+The listed set for a file in one line: *kind, ext, hidden, size, mtime, mode, symlink, mime-from-name, icon name.* Measured together at 2.4 us an item (0.48 ms for 199), +85 B an item on the wire (+13%), +0.16 ms for the client. The detail set for a file: everything that opens the file.
+
+** Actions each domain could offer
+"Listed" means decidable from listed properties alone; "detail" needs more.
+
+| Domain | Action | Decided from | Notes |
+|--------+--------+--------------+-------|
+| files | open, enter, reveal (open the parent) | listed (kind, path, parent) | have open and enter |
+| files | open with... (choose among handlers) | listed mime + handler lookup (0.2-0.3 us) | the list of handlers is detail-sized, the *presence* of the action is not |
+| files | edit (text) / play (audio, video) / view (image) | listed mime | each is one desktop id from the mime to apps map, chosen by =mimeapps.list= |
+| files | run (executable) | listed mode + kind (not on Steam trees: exec bit on all 2,900) | detail can check for ELF or a shebang |
+| files | copy path, copy name, copy as =file://= URI | listed | no I/O |
+| files | open in terminal at the folder | listed kind and parent | |
+| files | rename, trash, delete, move | detail | needs writable parent (access W_OK 1 us) and writes: out of scope for a read-only design pass |
+| files | show properties, show thumbnail, show tags | detail | |
+| files | show git status of its repo | detail | 1.5 ms |
+| apps | launch, extra actions (Desktop Actions) | listed | have |
+| apps | launch with a file (accepts %f/%F/%u/%U) | listed (Exec field codes) | |
+| apps | run in terminal, run on the discrete GPU | listed (Terminal, PrefersNonDefaultGPU) | |
+| apps | focus or quit if running | detail, or a watched live property | needs the running check (1.8 ms) |
+| apps | open the .desktop file in an editor; show its package | listed path; package is detail | |
+| commands | run, show, terminal | listed | have |
+| commands | edit before running, copy line, forget (remove from history) | listed | |
+| commands | show man page / tldr | detail (exists-check is 1 us, cacheable in the index, so possibly listed) | |
+| runs | show, stop, rerun | listed (state) | have |
+| runs | signal (TERM/KILL/STOP/CONT), open cwd, copy output | listed state; cwd recorded at spawn is free, =/proc= is 1.4 us | |
+| runs | show resources | detail | 26 us for six reads |
+| metrics | copy value, open a monitor (btop in terminal) | listed (quantity decides which) | no action today |
+| metrics | show history | detail (needs retained samples) | |
+
+** Relationships, ranked
+Usefulness is for matching items across domains (what a user would ask: "what opens this", "what is this app", "what did this run"); cost is the index or lookup measured here, both directions.
+
+| # | Link | Usefulness | Forward | Reverse | Notes |
+|---+------+------------+---------+---------+-------|
+| 1 | file -> apps that open it (mime of the file against =MimeType= / =mimeinfo.cache=, =mimeapps.list= defaults) | high: opens "open with", default-app sorting, and "files this app opens" | 0.12-0.29 us per file (exact vs with alias+subclass walk); needs mime ids (22 ms for 390k) | app -> files: 1.6 us with a mime-count index (26 ms to build), or a 25 ms scan of the whole index | Only works with the freedesktop names (=mime_guess= would break it) and with the subclass walk (8 of 969 files match exactly, 968 with the walk). Across home, 209,085 of 254,007 named files have at least one app. 9 apps can open at least one of them; top: chromium and qutebrowser 138,561 files, swayimg 113,343, emacs 18,250 |
+| 2 | app <-> its desktop file | high, identity | free | free | the id; =Exec= and =Icon= come with it |
+| 3 | run -> the command that started it | high | free (the command id is the line) | scan runs by line: free | have the id |
+| 4 | app Exec -> a command item | medium: "you ran this app from a shell before" | by argv0, 4.6 us; 35 of 39 desktop Exec argv0 are also PATH names | build the argv0 map in microseconds | |
+| 5 | file -> folder, siblings | high | free (the parent is a property) | group by parent 18 ms for 390k | have the parent |
+| 6 | file -> files of the same type or extension | medium | free | ext index 19 ms | |
+| 7 | running process -> app | medium (live) | 46 us per app, whole scan 1.8 ms | | a watched property, not an index |
+| 8 | command -> man page, tldr, package | medium | 1.0 us, 1.5 us, index 10.8 ms | | coverage: man 2,103 of 3,136 PATH names, tldr 1,179 |
+| 9 | file -> audio album and artist (tags) | medium for music folders | lofty 7-19 us warm, 283-795 us cold | 1,728 tracks: 29 ms warm, 489 ms cold | background job, not per keystroke |
+| 10 | file -> git repository | medium | 0.64 ms rev-parse (or the walk notices =.git= for free) | | |
+| 11 | metric -> processes using it | low-medium | 2.8 ms (stat for 434 processes) | | |
+| 12 | run -> files (its cwd, its open files) | low | 1.4 us (cwd), 4 us (fds) | | |
+
+** Surprises
+- ~/Projects is small to Manifold: 1,009 indexed files out of 595,159 on disk.
+- =mime_guess= calls org files =application/vnd.lotus-organizer=.
+- The =xdg-mime= crate is correct but 350x slower than a table built from the same file; and =GuessBuilder::file_name()= alone returns =application/x-zerosize= for ambiguous globs such as .ogg (use =get_mime_types_from_file_name=).
+- libmagic is 200-800 us a file even on an in-memory buffer, and wrong for the source and config files this machine is full of.
+- ~/.cache/thumbnails is empty, and the current icon theme has almost no colour mime icons.
+- stat is 0.8-1.3 us per file here, and the fields are free once the call is made: the question is never "which stat field" but "stat or not". With four threads it is 0.34 us.
+- 111 of 390,536 files have an xattr; none of the 2,900 in the second folder. Tags in xattrs are not worth building for on this machine.
+- Steam marks all 2,900 files executable.
+- inotify drops events at 16,384 queued: a 20,000-file burst overflows it.
+- The sysfs sensors on this machine span 6 us to 536 us a read; WMI and NVMe are the slow ones.
+- Single outlier passes of 10-40x in the =lstat= series (slowest of 5 runs: 55-210 ms against a 5-23 ms median) on /usr trees. =statx= series did not show them. I did not chase them.
+- Item messages are already large: 672 B an item on deep paths, because the path is in id, path, parent and detail.
+
+** What I could not measure
+- *Cold metadata* (stat after inodes and dentries are evicted). It needs =drop_caches= (root). The machine has a large page cache; stat of /usr trees I had not touched (locale, man, doc, include, python) was as warm as home. I also ran =du -sh ~= while choosing folders, which walked and statted everything in home, so no "first" number in this file is cold for metadata. Content-cold (pages evicted with =posix_fadvise=) is measured and is the slow case.
+- The *daemon in situ*: the ranker, engine merge and per-client state are not in my timings; the item path is built from the real types and the real serialiser, not the server loop. A bench through =scripts/bench= with richer items is the next check.
+- A *real* cold start of freedesktop-icons and of the whole icon theme, other themes (Breeze, Papirus), HDDs and network filesystems.
+- Slow providers (web queries, anything over a network): no data here. The pattern that survives from this work: listed values must come from the local, bounded pass; anything slower than ~5 us or with I/O is detail and arrives later as an update.
+- The binary =mime.cache= format (I read =globs2=, which is the text source of the same data).
+- =git status= on a large repo. I ran =git status= (without =--no-optional-locks=) on the manifold repo twice while timing it; that may have refreshed =.git/index= in this working copy. No tracked file changed.
+- Memory cost of caches in the real daemon (the counts above are an allocator count of the probe's own items and computed sizes).
+- PDF, office files, video metadata, symlink-heavy trees, uid to name lookup.
+
+** Crates: build time and binary size
+Each crate alone in a tiny binary (=research/item-detail/size=) next to what Manifold already links for its walk (=ignore=, =serde_json=, =libc=): 21 crates, 1.84 MB stripped, clean release build 4.5 s on 12 cores. Two clean passes agreed within 0.1 s. Build time is wall clock, not CPU time.
+
+| Crate | Does | Clean build above base | Stripped binary above base | Crates added | Runtime |
+|-------+------+------------------------+----------------------------+--------------+---------|
+| =mime_guess= | mime by name, static table | +0.1 s | +193 KB | 3 | names differ from freedesktop; no db |
+| =xdg-mime= | globs + magic from /usr/share/mime | +0.3 s | +163 KB | 9 | reads the system db at start (1.4-2.5 ms) |
+| =tree_magic_mini= | content, from shared-mime-info | +0.4 s | +85 KB | 9 | reads the db lazily |
+| =infer= | content, ~190 types | +0.1 s | +88 KB | 5 | none |
+| =file-format= | content | +3.1 s | +48 KB | 1 | none |
+| =magic= (libmagic) | content, rules | +0.1 s | +18 KB | 3 | *links =libmagic.so= dynamically*: a new runtime dependency (the friend-test machines would need it) |
+| =lofty= | audio tags and properties | +4.1 s | +976 KB | 18 | none |
+| =imagesize= | image dimensions | +0.1 s | +43 KB | 1 | none |
+| =kamadak-exif= | EXIF | +0.2 s | +79 KB | 2 | none |
+| =image= (png, jpeg) | decode, resize (thumbnails) | +6.0 s | +805 KB | 19 | none |
+| =freedesktop-icons= | icon lookup | +0.7 s | +108 KB | 21 | reads themes at call time |
+| =freedesktop-desktop-entry= | desktop entry parsing | +1.3 s | +732 KB | 17 (regex, gettext) | Manifold's own parser (4-10 us a file) is faster and smaller |
+| =md-5= | thumbnail path hash | +0.1 s | +7 KB | 9 | none |
+| =procfs= | /proc readers | +2.9 s | +74 KB | 16 | the files are plain text: 6-9 us to read, no crate needed |
+
+Manifold's installed binary today is 7.4 MB (unstripped); the dev profile is not used for the numbers above.
+
+What I would add, from these numbers: an own =globs2= reader (no crate), =lofty= (for tags: +976 KB, but it is the only one that does flac, ogg, mp3 and m4a together) and =imagesize= (+43 KB) for detail; =infer= (+88 KB) if content sniffing is wanted for files with no name-mime. Not =magic= (slow, and an external library), not =xdg-mime= or =mime_guess= (see above), not =freedesktop-desktop-entry= or =procfs= (the parsers already there are smaller). =image= only if Manifold generates thumbnails, which is a write-path decision for Marcus.
+
+
+* Plan (approved 2026-12-19, with three changes: real crates, two folders, wire cost and validation cost)
 ** What I read first
 Today a file item has only =path= and =parent= (=domains/src/files.rs=). The
 walk keeps =rel= plus the dirent's file type, and no =stat= call per file
@@ -64,9 +364,8 @@ budget. Actions per domain and whether listed properties suffice. Ranked
 relationships. Surprises. What I could not measure.
 
 ** Things I'll check with you or decide myself
-- I will build the probe against crates only if they are already in
-  =~/.cargo= (offline); otherwise I hand-roll the parse (a mime.cache reader
-  is about 150 lines) and say so. Say if you'd rather I fetch crates.
+- (Superseded: crates were fetched, as asked. The one hand-written piece is a
+  =globs2= reader, kept because the crates were 350x slower or used other names.)
 - Shell tools present here: =file= and libmagic, =exiftool=, =ffprobe=,
   =magick=, =hyperfine=. =perf= is not installed.
 - A full home walk reads about 762 GB of directory tree. I will cap the walk

@@ -1,0 +1,40 @@
+== apps: 63 desktop files in ["~/.local/share/applications", "/usr/share/applications", "/var/lib/flatpak/exports/share/applications"]
+   key -> entries having it (of 63): Name:63 Type:63 Exec:62 Icon:54 Terminal:50 Comment:46 Categories:45 MimeType:33 StartupNotify:26 NoDisplay:23 GenericName:18 Keywords:15 Version:14 StartupWMClass:11 TryExec:6 Actions:5 Encoding:3 DBusActivatable:1 Path:1 PrefersNonDefaultGPU:1 X-Desktop-File-Install-Version:1 X-GNOME-UsesNotifications:1 X-KDE-Protocols:1 X-KDE-RunOnDiscreteGpu:1 X-KDE-StartupNotify:1 X-KDE-Wayland-Interfaces:1 X-MultipleArgs:1 X-TerminalArgAppId:1 X-TerminalArgDir:1 X-TerminalArgExec:1 X-TerminalArgHold:1 X-TerminalArgTitle:1
+   total file bytes 56391 (avg 895)
+read_dir over application dirs               n=63      reps=20 total med      0.04 ms p95      0.04 ms | per item med     0.59 us  (first 0.04 ms) [1260]
+read file only                               n=63      reps=20 total med      0.27 ms p95      0.29 ms | per item med     4.33 us  (first 0.26 ms) [1127820]
+Manifold's parser (parse text only)          n=63      reps=50 total med      0.25 ms p95      0.26 ms | per item med     3.95 us  (first 0.24 ms) [33550]
+Manifold's parser: read+parse+Name,Exec,Icon,MimeType,Keywords n=63      reps=20 total med      0.60 ms p95      0.61 ms | per item med     9.50 us  (first 0.59 ms) [80460]
+freedesktop-desktop-entry from_path (all fields parsed) n=63      reps=20 total med      0.44 ms p95      0.49 ms | per item med     6.96 us  (first 0.42 ms) [69500]
+   MimeType entries per app: max 122 total 272
+== icons: 54 apps name an icon (0 by absolute path)
+   default theme (gtk settings): Some("Adwaita")
+   first lookup pass (theme Adwaita, 48px): 168.76 ms for 54 names, 47 found
+freedesktop-icons lookup 48px, no cache      n=54      reps=10 total med     92.72 ms p95     94.88 ms | per item med  1717.04 us  (first 79.72 ms) [470]
+freedesktop-icons lookup 48px, with_cache    n=54      reps=10 total med     25.66 ms p95     75.29 ms | per item med   475.26 us  (first 25.37 ms) [470]
+freedesktop-icons lookup of a name that does not exist n=1       reps=20 total med      3.76 ms p95      4.25 ms | per item med  3756.24 us  (first 3.72 ms) [0]
+== mime: built mime->apps from MimeType= in 0.051 ms (203 mimes, 272 pairs)
+   mimeinfo.cache files parsed in 0.091 ms (203 mimes)
+   mimeapps.list [Default Applications] parsed in 0.027 ms (123 defaults)
+mime -> apps lookup (HashMap, per call)      n=100000  reps=5 total med      2.12 ms p95      2.18 ms | per item med     0.02 us  (first 2.09 ms) [2000000]
+mime -> apps by scanning every app's MimeType list n=1       reps=50 total med      0.02 ms p95      0.03 ms | per item med    16.04 us  (first 0.01 ms) [150]
+== PATH: 12 dirs, 62 Exec argv0
+which (stat each PATH dir until found)       n=62      reps=20 total med      0.28 ms p95      0.38 ms | per item med     4.58 us  (first 0.27 ms) [1180]
+   listing all PATH dirs: 0.96 ms, 3136 distinct names
+   listing + stat every PATH entry (is executable): 27.45 ms
+   apps whose Exec argv0 is also a PATH command: 35 of 39
+== /proc: 434 processes
+list /proc                                   n=434     reps=20 total med      0.15 ms p95      0.16 ms | per item med     0.35 us  (first 0.14 ms) [8680]
+read /proc/PID/comm                          n=434     reps=20 total med      1.77 ms p95      1.81 ms | per item med     4.07 us  (first 1.75 ms) [8680]
+read /proc/PID/cmdline                       n=434     reps=20 total med      1.76 ms p95      2.06 ms | per item med     4.06 us  (first 1.75 ms) [703140]
+readlink /proc/PID/exe                       n=434     reps=20 total med      0.63 ms p95      0.66 ms | per item med     1.44 us  (first 0.62 ms) [2940]
+read /proc/PID/stat                          n=434     reps=20 total med      2.83 ms p95      3.02 ms | per item med     6.51 us  (first 2.77 ms) [8680]
+read /proc/PID/status                        n=434     reps=20 total med      3.98 ms p95      4.17 ms | per item med     9.16 us  (first 3.92 ms) [8680]
+read /proc/PID/environ (own user)            n=434     reps=20 total med      1.55 ms p95      1.96 ms | per item med     3.57 us  (first 1.52 ms) [2940]
+readlink /proc/PID/cwd                       n=434     reps=20 total med      0.60 ms p95      0.67 ms | per item med     1.39 us  (first 0.59 ms) [2940]
+read_dir /proc/PID/fd (count)                n=434     reps=20 total med      1.75 ms p95      2.20 ms | per item med     4.03 us  (first 1.72 ms) [83662]
+read /proc/PID/io                            n=434     reps=20 total med      1.18 ms p95      1.58 ms | per item med     2.73 us  (first 1.16 ms) [2940]
+read /proc/PID/smaps_rollup                  n=434     reps=20 total med    109.58 ms p95    111.30 ms | per item med   252.48 us  (first 108.22 ms) [2940]
+self: /proc/self/{stat,statm,status,cmdline,cwd,exe} (one run, 6 reads) n=1       reps=200 total med      0.03 ms p95      0.03 ms | per item med    26.13 us  (first 0.03 ms) [325200]
+which apps are running (cmdline argv0 vs Exec argv0) n=39      reps=20 total med      1.81 ms p95      2.13 ms | per item med    46.32 us  (first 1.76 ms) [320]
+   apps running right now by that match: 16

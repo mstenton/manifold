@@ -1,0 +1,20 @@
+== icons/thumbnails over df.list (2900 files)
+icon index (3 themes, every png/svg): built in 5.6 ms, 1060 names, 2741 files, ~286 KiB
+icon index rebuild                           n=1       reps=10 total med      5.32 ms p95      5.46 ms | per item med  5317.44 us  (first 5.29 ms) [10600]
+icon index lookup by name (HashMap)          n=1000    reps=20 total med      0.01 ms p95      0.01 ms | per item med     0.01 us  (first 0.01 ms) [10000]
+distinct mimes in the set: 19 (xdg-mime over all files 102.6 ms)
+   mime -> icon: exact theme icon for 3 mimes, generic-icons fallback for 2, none for 14 mimes (2887 files)
+mime -> icon name -> theme path (per file, with the HashMap) n=2900    reps=10 total med      0.07 ms p95      0.08 ms | per item med     0.03 us  (first 0.07 ms) [0]
+freedesktop-icons lookup per distinct mime icon (48px) n=19      reps=5 total med     70.47 ms p95    171.50 ms | per item med  3708.97 us  (first 67.71 ms) [15]
+thumbnail path: percent-encode URI + md5     n=2900    reps=10 total med      5.46 ms p95      5.59 ms | per item med     1.88 us  (first 5.24 ms) [3737410]
+thumbnail exists? md5 + stat (cache dir is empty here) n=2900    reps=10 total med      9.64 ms p95     14.15 ms | per item med     3.32 us  (first 8.70 ms) [0]
+== icons/thumbnails over home20k.list (19526 files)
+icon index (3 themes, every png/svg): built in 5.1 ms, 1060 names, 2741 files, ~286 KiB
+icon index rebuild                           n=1       reps=10 total med      4.77 ms p95      5.41 ms | per item med  4765.00 us  (first 4.75 ms) [10600]
+icon index lookup by name (HashMap)          n=1000    reps=20 total med      0.01 ms p95      0.01 ms | per item med     0.01 us  (first 0.01 ms) [10000]
+distinct mimes in the set: 124 (xdg-mime over all files 1066.1 ms)
+   mime -> icon: exact theme icon for 3 mimes, generic-icons fallback for 46, none for 75 mimes (13857 files)
+mime -> icon name -> theme path (per file, with the HashMap) n=19526   reps=10 total med      0.44 ms p95      0.47 ms | per item med     0.02 us  (first 0.44 ms) [0]
+freedesktop-icons lookup per distinct mime icon (48px) n=124     reps=5 total med    485.61 ms p95    772.31 ms | per item med  3916.17 us  (first 484.83 ms) [15]
+thumbnail path: percent-encode URI + md5     n=19526   reps=10 total med     33.94 ms p95     34.73 ms | per item med     1.74 us  (first 33.76 ms) [24998220]
+thumbnail exists? md5 + stat (cache dir is empty here) n=19526   reps=10 total med     59.78 ms p95     85.42 ms | per item med     3.06 us  (first 57.69 ms) [0]

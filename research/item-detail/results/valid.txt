@@ -1,0 +1,15 @@
+== validation over projects.list : 1009 files in 292 directories; max_user_watches 524288
+re-stat every directory (mtime check)        n=292     reps=5 total med      0.25 ms p95      0.32 ms | per item med     0.84 us  (first 0.24 ms) [2619777509450]
+re-stat every file (size+mtime check)        n=1009    reps=3 total med      0.88 ms p95      1.09 ms | per item med     0.87 us  (first 0.88 ms) [5431626914793]
+inotify_add_watch x292: 292 ok in 0.5 ms = 1.62 us/watch (first-time, warm dentries); SUnreclaim +0 KiB, Slab +0 KiB => ~0 B/watch (whole-machine counter, noisy)
+inotify_rm_watch x292: 0.2 ms
+== validation over df.list : 2900 files in 308 directories; max_user_watches 524288
+re-stat every directory (mtime check)        n=308     reps=5 total med      0.31 ms p95      0.40 ms | per item med     1.02 us  (first 0.31 ms) [2744280610985]
+re-stat every file (size+mtime check)        n=2900    reps=3 total med      3.17 ms p95      3.72 ms | per item med     1.09 us  (first 3.06 ms) [15500449523769]
+inotify_add_watch x308: 308 ok in 0.5 ms = 1.49 us/watch (first-time, warm dentries); SUnreclaim +0 KiB, Slab +0 KiB => ~0 B/watch (whole-machine counter, noisy)
+inotify_rm_watch x308: 0.2 ms
+== validation over home.list : 390536 files in 46636 directories; max_user_watches 524288
+re-stat every directory (mtime check)        n=46636   reps=5 total med     60.91 ms p95     61.65 ms | per item med     1.31 us  (first 59.94 ms) [416902201710995]
+re-stat every file (size+mtime check)        n=390536  reps=3 total med    498.30 ms p95    499.85 ms | per item med     1.28 us  (first 495.74 ms) [2078293987449978]
+inotify_add_watch x46636: 46636 ok in 105.3 ms = 2.26 us/watch (first-time, warm dentries); SUnreclaim +5256 KiB, Slab +5256 KiB => ~115 B/watch (whole-machine counter, noisy)
+inotify_rm_watch x46636: 31.6 ms

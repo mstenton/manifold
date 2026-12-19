@@ -1,0 +1,18 @@
+true (spawn floor, from python)                median    0.32 ms  p95    0.37 ms  min   0.31
+file --mime-type flac 33MB                     median    3.37 ms  p95    3.64 ms  min   3.10
+file --mime-type ogg 2.6MB                     median    2.64 ms  p95    2.84 ms  min   2.49
+file --mime-type .rs                           median    4.35 ms  p95    4.52 ms  min   4.21
+file --mime-type png 4.4MB                     median    2.57 ms  p95    2.70 ms  min   2.32
+xdg-mime query filetype .rs                    median   14.13 ms  p95   14.60 ms  min  13.77
+gio info -a standard::content-type png         median    1.77 ms  p95    1.90 ms  min   1.71
+exiftool -s -j flac                            median   51.38 ms  p95   52.67 ms  min  49.15
+exiftool -s -j png                             median   51.53 ms  p95   53.44 ms  min  49.77
+ffprobe -show_format flac                      median   30.35 ms  p95   31.12 ms  min  29.27
+ffprobe -show_format -show_streams ogg         median   30.14 ms  p95   31.10 ms  min  29.75
+magick identify png                            median    4.38 ms  p95    4.70 ms  min   3.93
+git status --porcelain (manifold repo)         median    1.50 ms  p95    1.61 ms  min   1.30
+git rev-parse --show-toplevel                  median    0.64 ms  p95    0.73 ms  min   0.60
+pacman -Qo /usr/bin/git                        median   13.73 ms  p95   14.64 ms  min  12.71
+whatis ls                                      median    2.48 ms  p95    2.78 ms  min   2.07
+man -w ls                                      median   12.69 ms  p95   13.77 ms  min  11.97
+ls --help | head (--help one-liner)            median    1.39 ms  p95    1.53 ms  min   1.27

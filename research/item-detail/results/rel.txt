@@ -1,0 +1,42 @@
+== relationships over projects.list (1009 files)
+globs2 table: loaded in 0.45 ms, 1253 extensions, 34 literal names, 11 complex patterns ignored
+own globs2 lookup by file name               n=1009    reps=10 total med      0.06 ms p95      0.08 ms | per item med     0.06 us  (first 0.05 ms) [9690]
+   969/1009 files get a mime from their name
+   351 aliases, 550 subclass entries
+   files (with a name-mime) having >=1 app: exact mime 8/969, with alias+subclass walk 968/969
+file -> apps (name -> mime -> handlers incl. subclass walk) n=1009    reps=5 total med      0.29 ms p95      0.30 ms | per item med     0.29 us  (first 0.29 ms) [14520]
+file -> apps (exact mime only)               n=1009    reps=5 total med      0.11 ms p95      0.12 ms | per item med     0.11 us  (first 0.11 ms) [120]
+   reverse index build (mime -> file count) over 1009 files: 0.07 ms, 17 distinct mimes
+   apps that can open at least one file here (exact): 6; top by file count: ["chromium.desktop:6", "org.qutebrowser.qutebrowser.desktop:6", "swayimg.desktop:6", "emacs.desktop:4"]
+app -> files: sum over its mimes using the count index n=1       reps=50 total med      0.00 ms p95      0.00 ms | per item med     1.61 us  (first 0.00 ms) [0]
+app -> files: scan all files, no index (name->mime->check) n=1009    reps=5 total med      0.07 ms p95      0.08 ms | per item med     0.07 us  (first 0.07 ms) [0]
+file -> same-extension files: build ext index n=1009    reps=5 total med      0.02 ms p95      0.02 ms | per item med     0.02 us  (first 0.02 ms) [110]
+file -> siblings: group by parent            n=1009    reps=5 total med      0.05 ms p95      0.06 ms | per item med     0.05 us  (first 0.05 ms) [1460]
+== relationships over df.list (2900 files)
+globs2 table: loaded in 0.45 ms, 1253 extensions, 34 literal names, 11 complex patterns ignored
+own globs2 lookup by file name               n=2900    reps=10 total med      0.14 ms p95      0.21 ms | per item med     0.05 us  (first 0.13 ms) [28820]
+   2882/2900 files get a mime from their name
+   351 aliases, 550 subclass entries
+   files (with a name-mime) having >=1 app: exact mime 2855/2882, with alias+subclass walk 2878/2882
+file -> apps (name -> mime -> handlers incl. subclass walk) n=2900    reps=5 total med      0.66 ms p95      0.74 ms | per item med     0.23 us  (first 0.64 ms) [25850]
+file -> apps (exact mime only)               n=2900    reps=5 total med      0.48 ms p95      0.58 ms | per item med     0.17 us  (first 0.43 ms) [25460]
+   reverse index build (mime -> file count) over 2900 files: 0.20 ms, 13 distinct mimes
+   apps that can open at least one file here (exact): 7; top by file count: ["mpv.desktop:1728", "emacs.desktop:1016", "swayimg.desktop:616", "chromium.desktop:612"]
+app -> files: sum over its mimes using the count index n=1       reps=50 total med      0.00 ms p95      0.00 ms | per item med     1.59 us  (first 0.00 ms) [86400]
+app -> files: scan all files, no index (name->mime->check) n=2900    reps=5 total med      0.19 ms p95      0.25 ms | per item med     0.07 us  (first 0.19 ms) [8640]
+file -> same-extension files: build ext index n=2900    reps=5 total med      0.06 ms p95      0.06 ms | per item med     0.02 us  (first 0.05 ms) [120]
+file -> siblings: group by parent            n=2900    reps=5 total med      0.15 ms p95      0.16 ms | per item med     0.05 us  (first 0.12 ms) [1540]
+== relationships over home.list (390536 files)
+globs2 table: loaded in 0.38 ms, 1253 extensions, 34 literal names, 11 complex patterns ignored
+own globs2 lookup by file name               n=390536  reps=10 total med     22.03 ms p95     22.10 ms | per item med     0.06 us  (first 21.62 ms) [2540070]
+   254007/390536 files get a mime from their name
+   351 aliases, 550 subclass entries
+   files (with a name-mime) having >=1 app: exact mime 169539/254007, with alias+subclass walk 209085/254007
+file -> apps (name -> mime -> handlers incl. subclass walk) n=390536  reps=5 total med     71.96 ms p95     72.06 ms | per item med     0.18 us  (first 71.92 ms) [3694790]
+file -> apps (exact mime only)               n=390536  reps=5 total med     46.39 ms p95     46.53 ms | per item med     0.12 us  (first 46.35 ms) [2119825]
+   reverse index build (mime -> file count) over 390536 files: 25.84 ms, 167 distinct mimes
+   apps that can open at least one file here (exact): 9; top by file count: ["chromium.desktop:138561", "org.qutebrowser.qutebrowser.desktop:138561", "swayimg.desktop:113343", "emacs.desktop:18250"]
+app -> files: sum over its mimes using the count index n=1       reps=50 total med      0.00 ms p95      0.00 ms | per item med     1.63 us  (first 0.00 ms) [283600]
+app -> files: scan all files, no index (name->mime->check) n=390536  reps=5 total med     25.15 ms p95     25.18 ms | per item med     0.06 us  (first 25.11 ms) [28360]
+file -> same-extension files: build ext index n=390536  reps=5 total med     19.43 ms p95     25.64 ms | per item med     0.05 us  (first 16.52 ms) [403010]
+file -> siblings: group by parent            n=390536  reps=5 total med     18.22 ms p95     19.80 ms | per item med     0.05 us  (first 17.86 ms) [233180]

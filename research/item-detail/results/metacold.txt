@@ -1,0 +1,11 @@
+-- music
+audio  lofty tags+props COLD  n=30    total med    23.84 ms p95    32.21 ms | per file   794.67 us
+audio  lofty tags+props warm  n=30    total med     1.78 ms p95     2.03 ms | per file    59.18 us
+-- pictures
+png    imagesize       COLD  n=301   total med    51.68 ms p95    82.40 ms | per file   171.69 us
+png    imagesize       warm  n=301   total med     1.08 ms p95     1.24 ms | per file     3.58 us
+-- df
+audio  lofty tags+props COLD  n=1728  total med   488.82 ms p95   547.48 ms | per file   282.88 us
+audio  lofty tags+props warm  n=1728  total med    32.80 ms p95    33.48 ms | per file    18.98 us
+png    imagesize       COLD  n=608   total med    69.31 ms p95    89.13 ms | per file   113.99 us
+png    imagesize       warm  n=608   total med     2.42 ms p95     2.58 ms | per file     3.97 us

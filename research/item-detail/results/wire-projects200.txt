@@ -1,0 +1,33 @@
+== wire: 200 items from projects.list
+-- thin (today)
+build items (incl. stat/mime/tags I/O)       n=200     reps=30 total med      0.08 ms p95      0.09 ms | per item med     0.40 us  (first 0.07 ms) [6000]
+   heap held by 200 built Items (incl. paths, actions): 291 KiB = 1490 B/item
+   avg properties/item 2.0; one Results message = 83042 bytes (415 B/item)
+serde_json::to_vec(Results)                  n=200     reps=30 total med      0.05 ms p95      0.05 ms | per item med     0.24 us  (first 0.05 ms) [2491230]
+client: serde_json::from_slice::<Response>   n=200     reps=30 total med      0.30 ms p95      0.32 ms | per item med     1.50 us  (first 0.29 ms) [6000]
+Vec<Item>::clone                             n=200     reps=30 total med      0.05 ms p95      0.06 ms | per item med     0.26 us  (first 0.05 ms) [6000]
+Item::same_value over list (engine's change check) n=200     reps=30 total med      0.01 ms p95      0.01 ms | per item med     0.03 us  (first 0.01 ms) [6000]
+unix socket write+read of the line (1 message) n=200     reps=30 total med      0.04 ms p95      0.08 ms | per item med     0.22 us  (first 0.04 ms) [2491260]
+round: to_vec + socket + from_slice          n=200     reps=30 total med      0.42 ms p95      0.48 ms | per item med     2.09 us  (first 0.41 ms) [6000]
+   of 83042 bytes: actions 8601 B (43/item), props+detail 35928 B (180/item); id,domain,type,label,ranks the rest
+   sample: 
+-- listed (+size,mtime,mime,icon)
+build items (incl. stat/mime/tags I/O)       n=200     reps=30 total med      0.41 ms p95      0.47 ms | per item med     2.05 us  (first 0.39 ms) [6000]
+   heap held by 200 built Items (incl. paths, actions): 298 KiB = 1527 B/item
+   avg properties/item 5.0; one Results message = 98039 bytes (490 B/item)
+serde_json::to_vec(Results)                  n=200     reps=30 total med      0.06 ms p95      0.07 ms | per item med     0.30 us  (first 0.06 ms) [2941140]
+client: serde_json::from_slice::<Response>   n=200     reps=30 total med      0.42 ms p95      0.43 ms | per item med     2.09 us  (first 0.41 ms) [6000]
+Vec<Item>::clone                             n=200     reps=30 total med      0.08 ms p95      0.09 ms | per item med     0.42 us  (first 0.08 ms) [6000]
+Item::same_value over list (engine's change check) n=200     reps=30 total med      0.01 ms p95      0.01 ms | per item med     0.05 us  (first 0.01 ms) [6000]
+unix socket write+read of the line (1 message) n=200     reps=30 total med      0.04 ms p95      0.06 ms | per item med     0.20 us  (first 0.04 ms) [2941170]
+round: to_vec + socket + from_slice          n=200     reps=30 total med      0.56 ms p95      0.59 ms | per item med     2.79 us  (first 0.54 ms) [6000]
+-- fat (+mode,uid,nlink,tags,dims,apps...)
+build items (incl. stat/mime/tags I/O)       n=200     reps=30 total med      9.83 ms p95     10.08 ms | per item med    49.16 us  (first 9.71 ms) [6000]
+   heap held by 200 built Items (incl. paths, actions): 606 KiB = 3104 B/item
+   avg properties/item 14.0; one Results message = 137865 bytes (689 B/item)
+serde_json::to_vec(Results)                  n=200     reps=30 total med      0.09 ms p95      0.10 ms | per item med     0.46 us  (first 0.09 ms) [4135920]
+client: serde_json::from_slice::<Response>   n=200     reps=30 total med      0.74 ms p95      0.77 ms | per item med     3.69 us  (first 0.73 ms) [6000]
+Vec<Item>::clone                             n=200     reps=30 total med      0.18 ms p95      0.19 ms | per item med     0.91 us  (first 0.18 ms) [6000]
+Item::same_value over list (engine's change check) n=200     reps=30 total med      0.03 ms p95      0.03 ms | per item med     0.13 us  (first 0.02 ms) [6000]
+unix socket write+read of the line (1 message) n=200     reps=30 total med      0.06 ms p95      0.09 ms | per item med     0.29 us  (first 0.04 ms) [4135950]
+round: to_vec + socket + from_slice          n=200     reps=30 total med      0.91 ms p95      1.01 ms | per item med     4.54 us  (first 0.88 ms) [6000]

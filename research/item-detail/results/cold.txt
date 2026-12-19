@@ -1,0 +1,20 @@
+== cold content over projects.list (1009 files)
+read 4 KiB head, cold (evicted before the pass)     total med    64.26 ms p95    84.10 ms | per file med   63.68 us
+read 4 KiB head, warm (immediately again)           total med     2.55 ms p95     2.59 ms | per file med    2.52 us
+read 64 KiB head, cold                           total med    72.72 ms p95    73.17 ms | per file med   72.07 us
+== cold content over df.list (2900 files)
+read 4 KiB head, cold (evicted before the pass)     total med   342.23 ms p95   422.33 ms | per file med  118.01 us
+read 4 KiB head, warm (immediately again)           total med     8.51 ms p95     8.96 ms | per file med    2.93 us
+read 64 KiB head, cold                           total med   604.52 ms p95   634.78 ms | per file med  208.45 us
+== cold content over home20k.list (19526 files)
+read 4 KiB head, cold (evicted before the pass)     total med  1390.98 ms p95  1499.24 ms | per file med   71.24 us
+read 4 KiB head, warm (immediately again)           total med    64.08 ms p95    65.73 ms | per file med    3.28 us
+read 64 KiB head, cold                           total med  2155.21 ms p95  2189.67 ms | per file med  110.38 us
+== cold content over music.list (41 files)
+read 4 KiB head, cold (evicted before the pass)     total med     4.85 ms p95     9.69 ms | per file med  118.38 us
+read 4 KiB head, warm (immediately again)           total med     0.13 ms p95     0.14 ms | per file med    3.26 us
+read 64 KiB head, cold                           total med    17.41 ms p95    18.62 ms | per file med  424.58 us
+== cold content over pictures.list (330 files)
+read 4 KiB head, cold (evicted before the pass)     total med    37.00 ms p95    49.97 ms | per file med  112.13 us
+read 4 KiB head, warm (immediately again)           total med     0.79 ms p95     0.93 ms | per file med    2.39 us
+read 64 KiB head, cold                           total med   111.37 ms p95   114.08 ms | per file med  337.50 us

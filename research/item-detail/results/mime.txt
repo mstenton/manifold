@@ -1,0 +1,72 @@
+== mime over projects.list (1009 files)
+mime_guess: first call 6.1 us
+mime_guess::from_path (static table)         n=1009    reps=5 total med      0.08 ms p95      0.10 ms | per item med     0.08 us  (first 0.08 ms) [4750]
+xdg-mime SharedMimeInfo::new(): 1.67 ms (parses /usr/share/mime/*.xml, globs, magic, aliases, subclasses)
+xdg-mime get_mime_types_from_file_name (globs only) n=1009    reps=5 total med     23.65 ms p95     23.76 ms | per item med    23.43 us  (first 23.11 ms) [5045]
+xdg-mime guess by path (globs + magic if needed) n=1009    reps=5 total med     35.62 ms p95     36.07 ms | per item med    35.30 us  (first 34.58 ms) [5045]
+tree_magic_mini: first call 0.78 ms (loads db lazily)
+tree_magic_mini::from_filepath (content)     n=1009    reps=5 total med     50.64 ms p95     50.77 ms | per item med    50.19 us  (first 50.46 ms) [5045]
+infer::get_from_path (content, ~190 types)   n=1009    reps=5 total med      4.32 ms p95      4.44 ms | per item med     4.28 us  (first 4.25 ms) [115]
+file-format::from_file (content)             n=1009    reps=5 total med      3.69 ms p95      4.04 ms | per item med     3.66 us  (first 3.68 ms) [5045]
+libmagic open+load default db: 0.07 ms
+libmagic (magic crate) MIME_TYPE from file   n=1009    reps=5 total med    809.93 ms p95    864.29 ms | per item med   802.71 us  (first 802.28 ms) [5045]
+read first 4 KiB only (the I/O floor)        n=1009    reps=5 total med      2.35 ms p95      2.90 ms | per item med     2.33 us  (first 2.30 ms) [14872950]
+  + libmagic on buffer                       n=1009    reps=5 total med    654.66 ms p95    660.74 ms | per item med   648.82 us  (first 638.40 ms) [5045]
+  + infer on buffer                          n=1009    reps=5 total med      2.85 ms p95      3.51 ms | per item med     2.82 us  (first 2.82 ms) [115]
+   agreement: mime_guess==xdg-path 74/1009, mime_guess==libmagic 86/1009, xdg-path==libmagic 45/1009; no name-mime 59 ; magic unknown 12
+   xdg-path says text/rust                          libmagic says text/plain                         x294
+   xdg-path says text/org                           libmagic says text/plain                         x174
+   xdg-path says text/rust                          libmagic says text/x-c                           x148
+   xdg-path says application/toml                   libmagic says text/plain                         x106
+   xdg-path says text/x-python                      libmagic says text/plain                         x65
+   xdg-path says text/markdown                      libmagic says text/plain                         x60
+   xdg-path says text/x-python                      libmagic says text/x-script.python               x47
+   xdg-path says text/x-qml                         libmagic says text/plain                         x14
+== mime over df.list (2900 files)
+mime_guess: first call 6.2 us
+mime_guess::from_path (static table)         n=2900    reps=5 total med      0.24 ms p95      0.27 ms | per item med     0.08 us  (first 0.21 ms) [14410]
+xdg-mime SharedMimeInfo::new(): 1.60 ms (parses /usr/share/mime/*.xml, globs, magic, aliases, subclasses)
+xdg-mime get_mime_types_from_file_name (globs only) n=2900    reps=5 total med     60.77 ms p95     61.53 ms | per item med    20.96 us  (first 60.18 ms) [14500]
+xdg-mime guess by path (globs + magic if needed) n=2900    reps=5 total med     90.06 ms p95     91.10 ms | per item med    31.06 us  (first 89.83 ms) [14500]
+tree_magic_mini: first call 0.74 ms (loads db lazily)
+tree_magic_mini::from_filepath (content)     n=2900    reps=5 total med     70.13 ms p95     70.64 ms | per item med    24.18 us  (first 68.89 ms) [14500]
+infer::get_from_path (content, ~190 types)   n=2900    reps=5 total med     10.77 ms p95     11.64 ms | per item med     3.72 us  (first 10.64 ms) [11770]
+file-format::from_file (content)             n=2900    reps=5 total med     15.52 ms p95     15.77 ms | per item med     5.35 us  (first 15.29 ms) [14500]
+libmagic open+load default db: 0.07 ms
+libmagic (magic crate) MIME_TYPE from file   n=2900    reps=5 total med    595.83 ms p95   1115.30 ms | per item med   205.46 us  (first 577.07 ms) [14500]
+read first 4 KiB only (the I/O floor)        n=2900    reps=5 total med      7.27 ms p95      8.51 ms | per item med     2.51 us  (first 7.02 ms) [53311735]
+  + libmagic on buffer                       n=2900    reps=5 total med    374.92 ms p95    376.05 ms | per item med   129.28 us  (first 370.13 ms) [14500]
+  + infer on buffer                          n=2900    reps=5 total med      7.69 ms p95      8.83 ms | per item med     2.65 us  (first 7.36 ms) [11770]
+   agreement: mime_guess==xdg-path 1014/2900, mime_guess==libmagic 2721/2900, xdg-path==libmagic 1005/2900; no name-mime 18 ; magic unknown 8
+   xdg-path says audio/x-vorbis+ogg                 libmagic says audio/ogg                          x1728
+   xdg-path says text/x-chdr                        libmagic says text/x-c                           x45
+   xdg-path says text/x-csrc                        libmagic says text/x-c                           x36
+   xdg-path says text/x-c++src                      libmagic says text/x-c++                         x18
+   xdg-path says text/x-chdr                        libmagic says text/x-c++                         x18
+   xdg-path says text/x-lua                         libmagic says text/plain                         x17
+   xdg-path says text/x-c++src                      libmagic says text/x-c                           x9
+   xdg-path says application/x-riff                 libmagic says application/octet-stream           x7
+== mime over home20k.list (19526 files)
+mime_guess: first call 5.2 us
+mime_guess::from_path (static table)         n=19526   reps=5 total med      1.33 ms p95      1.46 ms | per item med     0.07 us  (first 1.32 ms) [65340]
+xdg-mime SharedMimeInfo::new(): 1.40 ms (parses /usr/share/mime/*.xml, globs, magic, aliases, subclasses)
+xdg-mime get_mime_types_from_file_name (globs only) n=19526   reps=5 total med    404.94 ms p95    405.34 ms | per item med    20.74 us  (first 403.67 ms) [97630]
+xdg-mime guess by path (globs + magic if needed) n=19526   reps=5 total med   1065.51 ms p95   1076.92 ms | per item med    54.57 us  (first 1057.91 ms) [97630]
+tree_magic_mini: first call 0.73 ms (loads db lazily)
+tree_magic_mini::from_filepath (content)     n=19526   reps=5 total med    569.52 ms p95    572.42 ms | per item med    29.17 us  (first 565.27 ms) [97625]
+infer::get_from_path (content, ~190 types)   n=19526   reps=5 total med     84.59 ms p95     85.11 ms | per item med     4.33 us  (first 84.01 ms) [53845]
+file-format::from_file (content)             n=19526   reps=5 total med     90.13 ms p95     90.48 ms | per item med     4.62 us  (first 89.59 ms) [97625]
+libmagic open+load default db: 0.06 ms
+libmagic (magic crate) MIME_TYPE from file   n=19526   reps=5 total med   3733.13 ms p95   4791.11 ms | per item med   191.19 us  (first 3669.75 ms) [97630]
+read first 4 KiB only (the I/O floor)        n=19526   reps=5 total med     56.67 ms p95     58.75 ms | per item med     2.90 us  (first 56.26 ms) [261869745]
+  + libmagic on buffer                       n=19526   reps=5 total med   2904.53 ms p95   2920.06 ms | per item med   148.75 us  (first 2849.52 ms) [97630]
+  + infer on buffer                          n=19526   reps=5 total med     64.88 ms p95     68.24 ms | per item med     3.32 us  (first 63.89 ms) [53845]
+   agreement: mime_guess==xdg-path 8169/19526, mime_guess==libmagic 9532/19526, xdg-path==libmagic 11959/19526; no name-mime 6458 ; magic unknown 3563
+   xdg-path says application/xml                    libmagic says text/xml                           x2068
+   xdg-path says application/x-msdownload           libmagic says application/vnd.microsoft.portable-executable x1233
+   xdg-path says audio/x-vorbis+ogg                 libmagic says audio/ogg                          x668
+   xdg-path says text/plain                         libmagic says application/json                   x528
+   xdg-path says text/markdown                      libmagic says text/plain                         x200
+   xdg-path says application/x-executable           libmagic says application/x-pie-executable       x194
+   xdg-path says text/x-lua                         libmagic says text/plain                         x183
+   xdg-path says font/ttf                           libmagic says application/octet-stream           x176

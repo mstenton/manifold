@@ -1,0 +1,15 @@
+BASELINE                     build    4.5 s  binary   2413104  stripped   1841544  crates  21
+mime_guess                   build    4.6 s  binary   2609072  stripped   2034648  crates  24
+xdg-mime                     build    4.9 s  binary   2624856  stripped   2004080  crates  30
+tree_magic_mini              build    5.0 s  binary   2536296  stripped   1926616  crates  30
+infer                        build    4.6 s  binary   2527024  stripped   1929696  crates  26
+file-format                  build    7.6 s  binary   2463368  stripped   1889320  crates  22
+magic                        build    4.6 s  binary   2441816  stripped   1859432  crates  24
+lofty                        build    8.6 s  binary   3724520  stripped   2817632  crates  39
+imagesize                    build    4.6 s  binary   2475800  stripped   1884936  crates  22
+kamadak-exif                 build    4.7 s  binary   2522424  stripped   1920632  crates  23
+image                        build   10.5 s  binary   3392872  stripped   2646968  crates  40
+freedesktop-icons            build    5.2 s  binary   2567608  stripped   1949440  crates  42
+freedesktop-desktop-entry    build    5.8 s  binary   3441328  stripped   2573888  crates  38
+md-5                         build    4.6 s  binary   2421648  stripped   1848376  crates  30
+procfs                       build    7.4 s  binary   2521200  stripped   1915408  crates  37
