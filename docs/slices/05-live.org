@@ -9,7 +9,7 @@ no search box: the CLI, and a Stream Deck plugin that another agent builds
 later from =manifold watch --json= and =manifold act= alone. Nothing here exists
 only for rofi.
 
-Status: *plan, not built; waiting for Marcus's yes.* Main is on =0.4.0-dev=
+Status: *plan approved (defaults on questions 3 and 4; changes below, marked "Approved changes"); building.* Main is on =0.4.0-dev=
 (885de79, which also adds the "Domain groups" idea to FOUNDATION.org). Nothing
 below is implemented yet.
 
@@ -111,7 +111,9 @@ carries many. Why:
 - Queries are untouched: =gen= and "a newer query cancels the older" stay as
   they are, and a query never cancels a watch.
 Limits (error, not silence): 64 watches per connection, 256 in the daemon,
-interval at least 100 ms.
+interval at least 100 ms. *Threads (approved change 4):* a watch uses one thread
+of its own, which is fine at the 256 limit; raising the limit needs a scheduler
+first.
 
 *Who says "something may have changed": the provider declares, the core obeys.*
 New in =Provider= (all with defaults, so no existing provider changes):
@@ -180,9 +182,14 @@ line in plain mode, and ={"event":"reconnected"}= on stdout in =--json= mode
 (after ={"event":"disconnected"}=). The baseline after reconnecting is a new
 =seq=1. The CLI remembers the ids it had shown and prints =removed= for any that
 are gone, so a consumer's picture is correct without the daemon's help.
-There is no wire heartbeat for watches: a daemon that dies closes the socket,
-which a client sees at once; a daemon that hangs is not detected (the 10 s
-=SILENCE= limit is switched off for a watching client). Said in PROTOCOL.org.
+*Heartbeat (approved change 3).* A connection with at least one watch gets
+={"type":"alive"}= whenever the daemon has sent nothing on it for 2 s (the same
+=HEARTBEAT= as queries). The client keeps its =SILENCE= limit (10 s): =manifold
+watch= treats a silence that long like a closed connection (=disconnected=, then
+reconnect and resubscribe), so a hung daemon never looks like a steady value.
+Test: a stand-in daemon that accepts, answers the hello and the watch, and then
+goes silent without closing the socket. =alive= gets a tested example in
+PROTOCOL.org.
 
 *Protocol 0-unstable.5.* New: requests =watch=, =unwatch=; responses =watching=,
 =update=; =error= gains an optional =watch=; =status= gains =watches=.
@@ -208,6 +215,13 @@ two watches on one connection, a removal, an unwatch.
   the next write. Nothing is left in the daemon: =status.watches= is 0 afterwards
   (the test reads it).
 - =act= is unchanged and is how a consumer acts on an id from a watch.
+
+*Approved changes.* (1) rofi keeps showing "running for N s": the rofi frontend
+formats it from the run's =started= property when it draws the row (a frontend
+test pins it); live redraw in rofi stays out. (2) A CPU window is waited for
+(up to 150 ms) by an explicit lookup (=item=/=resolve=) and by a query scoped to
+the =metrics= domain, never by an unscoped search. (3) the heartbeat above.
+(4) the thread line above.
 
 * 4. The metrics domain and plugins/linux
 *=domains/src/metrics.rs=: meaning only.* Domain =metrics=, type =metric=,
@@ -243,6 +257,9 @@ tests use a fixture tree). Four items:
   next =update= carries the value. The item never shows a made-up first number.
   Percent is rounded to 0.1 and temperature to 0.1 °C, so noise below that is
   not a change; memory is exact and changes whenever it changes.
+- With nobody watching, an explicit lookup or a =metrics=-scoped query takes
+  its own window (two readings 150 ms apart at most) so it has a value; an
+  unscoped search never waits and shows the item without one.
 - Liveness: CPU use =Sampled{250 ms}= (=sample()= reads the counters); memory and
   temperature =Sampled{250 ms}= too, reading on demand.
 - Searchable like any item: the provider offers all four for any text and the
@@ -280,11 +297,12 @@ state); a text search over the index is =Static=.
 4. *Live sources* (sections 4 liveness, 5): linux sampling and the first-value
    behaviour, shell =Pushed=, filesystem =Sampled=, tested in process through
    the hub.
-5. *Wire* (protocol .5): requests, replies, server per-connection watch table,
+5. *Wire* (protocol .5): requests, replies, =alive= heartbeat, server per-connection watch table,
    limits, =status.watches=, =Client= methods, PROTOCOL.org examples, the spec
    test; a daemon-level test: two watches on one connection, a closed
    connection ends them.
-6. *CLI* =manifold watch= (section 3): output, =--interval=, reconnect (test:
+6. *CLI* =manifold watch= (section 3; the rofi "running for N s" test belongs
+   with step 1's detail change): output, silence = disconnect, =--interval=, reconnect (test:
    shut the daemon down under a running watch), Ctrl-C and closed stdout leave
    =status.watches= at 0, a test the process leaves nothing running.
 7. *Done:* =scripts/bench= rerun (no regression against step 0) and a new line,
