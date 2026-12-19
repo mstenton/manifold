@@ -751,8 +751,7 @@ in every run; checked by running the test against the 0.3.3 engine).
   (Likely allocation locality; I did not chase it.)
 
 ** Friend test (0.3.4, 2026-12-19)
-=scripts/friend-test local= passed before each commit. See the end of this
-section for the containers.
+=scripts/friend-test local= passed before each commit. =scripts/friend-test= (podman): Arch Linux passed, Debian GNU/Linux 13 (trixie) passed. fmt, clippy and rustdoc clean; =cargo test= three times clean. A last =scripts/bench final= (no =--keep=) reproduced the step 6 column within noise and deleted its trees.
 
 ** What 0.3.4 changed (summary)
 | step | what                                    | shipped | measured effect (shallow unless said)            |
