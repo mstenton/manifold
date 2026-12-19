@@ -93,3 +93,11 @@ features get no privileged access that an extension couldn't also have.
 
 ** Linux first, not Linux only                                         :idea:
 Platform-specific behaviour stays out of the core.
+
+** Domain groups                                                      :idea:
+Classification ("music is a kind of media") is not a relationship (this song
+is that file). If domains are ever grouped:
+- An item belongs to exactly one domain, always a leaf.
+- A group holds domains, never items, and exists for scope and display.
+- Actions come from properties and integrators, never from a group.
+Build only when two sibling domains exist and searching across both is wanted.
