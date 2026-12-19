@@ -116,6 +116,8 @@ pub struct Frontend {
     stale_input: Option<String>,
     /// The item and action an `act` in flight is for.
     acting: Option<(u64, Box<Item>)>,
+    /// Seconds since the epoch, asked when a row is drawn (a test sets it).
+    clock: fn() -> u64,
     /// The page sent last, so a closing message that changes nothing does not
     /// redraw it.
     last_page: Option<Value>,
@@ -146,6 +148,7 @@ impl Frontend {
             stale_input: None,
             acting: None,
             last_page: None,
+            clock: unix_now,
         }
     }
 
@@ -418,9 +421,10 @@ impl Frontend {
                     let key = format!("item:{}", item.id);
                     // Only a merged search mixes kinds, so only it names them;
                     // inside a folder or an output page they would be noise.
+                    let detail = shown_detail(item, (self.clock)());
                     let tag = match view {
-                        View::Search => tagged(item),
-                        _ => item.detail.clone().unwrap_or_default(),
+                        View::Search => tagged(item, detail.as_deref()),
+                        _ => detail.unwrap_or_default(),
                     };
                     lines.push(line(&item.label, Some(&tag), &key));
                     self.rows.push((key, Row::Item(n)));
@@ -457,11 +461,32 @@ impl Frontend {
 /// What follows an item's label: its type, dim, then its detail ("folder ·
 /// ~/Projects"). The list is one merged ranking, so the type is how you tell
 /// an app from a folder of the same name.
-fn tagged(item: &Item) -> String {
-    match item.detail.as_deref().filter(|d| !d.is_empty()) {
+fn tagged(item: &Item, detail: Option<&str>) -> String {
+    match detail.filter(|d| !d.is_empty()) {
         Some(detail) => format!("{} · {detail}", item.kind),
         None => item.kind.clone(),
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The text after an item's label as this frontend draws it. A run that is
+/// still going is "running for 12 s", worked out here from the run's `started`
+/// property: the daemon's item says only "running", so that it stays true until
+/// the run's state changes. Anything else shows the item's own detail.
+fn shown_detail(item: &Item, now: u64) -> Option<String> {
+    use manifold_domains::commands::{DOMAIN, TYPE_INVOCATION, prop, state};
+    let running = item.domain == DOMAIN
+        && item.kind == TYPE_INVOCATION
+        && item.properties.get(prop::STATE).and_then(|v| v.as_str()) == Some(state::RUNNING);
+    if running && let Some(started) = item.properties.get(prop::STARTED).and_then(|v| v.as_u64()) {
+        return Some(format!("running for {} s", now.saturating_sub(started)));
+    }
+    item.detail.clone()
 }
 
 /// One row. `key` is what events echo back to us (see [`Event`]).
@@ -758,6 +783,42 @@ mod tests {
         assert_eq!(texts(p)[1], "Beta");
         assert_eq!(p["lines"][1]["data"], "item:b");
         assert_eq!(p["lines"][0]["markup"], true);
+    }
+
+    #[test]
+    fn a_running_run_is_drawn_as_running_for_n_seconds_from_its_started_property() {
+        use manifold_domains::commands::{DOMAIN, TYPE_INVOCATION, prop};
+        let run = |state: &str, started: u64, detail: &str| {
+            let mut i = Item::new("run:x", DOMAIN, TYPE_INVOCATION, "sleep 30");
+            i.detail = Some(detail.into());
+            i.properties.insert(prop::STATE.into(), state.into());
+            i.properties.insert(prop::STARTED.into(), started.into());
+            i
+        };
+        let mut f = Frontend::new();
+        f.clock = || 1_000_012;
+        f.start();
+        let outs = f.daemon(results(
+            1,
+            vec![
+                run("running", 1_000_000, "running"),
+                run("exited", 1_000_000, "exited (0)"),
+            ],
+            true,
+            None,
+        ));
+        let p = page(&outs);
+        assert_eq!(tag(p, 0), "invocation · running for 12 s");
+        assert_eq!(
+            tag(p, 1),
+            "invocation · exited (0)",
+            "an ended run keeps its own text"
+        );
+        // Inside a scope the tag is the detail alone, and says the same.
+        assert_eq!(
+            shown_detail(&run("running", 1_000_000, "running"), 1_000_012).as_deref(),
+            Some("running for 12 s")
+        );
     }
 
     #[test]

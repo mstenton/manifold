@@ -40,6 +40,42 @@ pub const RESCUE_LIMIT: usize = 200;
 /// The most results one query keeps (the rest are cut, and the query is partial).
 pub const MAX_RESULTS: usize = 5000;
 
+/// What a watch asks, again and again (see [`Engine::read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// These items, by id, in this order.
+    Items(Vec<String>),
+    /// A query: the same fields as a `query` request.
+    Query(WatchQuery),
+}
+
+/// The fields of a query that a watch repeats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchQuery {
+    pub text: String,
+    pub domain: Option<String>,
+    pub scope: Option<String>,
+    pub order: Order,
+    pub literal: bool,
+}
+
+/// One answer to a [`Target`]: what is there now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    /// The items found, with their actions: for a query the whole ranked list,
+    /// for ids in the order asked.
+    pub items: Vec<Item>,
+    /// In step with `items` for a query; empty for ids.
+    pub ranks: Vec<Rank>,
+    /// Ids asked for that no provider knows (ids only).
+    pub missing: Vec<String>,
+    /// A query's list was cut short.
+    pub partial: bool,
+    /// The question could not be asked or answered (an unknown scope, an id two
+    /// providers claim). A watch with an error is over.
+    pub error: Option<String>,
+}
+
 /// The whole ranked list at one moment: `items` and `ranks` run in parallel.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -104,11 +140,11 @@ struct Merged<'a> {
     emit: &'a (dyn Fn(Snapshot) + Sync),
     started: Instant,
     last_sent: Option<Instant>,
-    /// What was last sent, to see whether anything changed.
-    sent: Vec<(String, Rank)>,
+    /// What was last sent, to see whether anything changed: the whole item (its
+    /// actions too) and its rank, not only which ids are there.
+    sent: Vec<(Item, Rank)>,
     dirty: bool,
     cut: bool,
-    decorated: std::collections::HashSet<String>,
 }
 
 impl<'a> Merged<'a> {
@@ -121,11 +157,14 @@ impl<'a> Merged<'a> {
             sent: Vec::new(),
             dirty: false,
             cut: false,
-            decorated: Default::default(),
         }
     }
 
     /// Add a batch and order the whole list once; decorate what stays in it.
+    ///
+    /// An offer of an id the list already has *replaces* that row (the later
+    /// offer is the truth), so an id is never in the list twice. A replaced
+    /// row is decorated again unless its value is the one already decorated.
     fn merge(
         &mut self,
         batch: Vec<Ranked>,
@@ -136,15 +175,55 @@ impl<'a> Merged<'a> {
         if batch.is_empty() {
             return;
         }
-        self.ranked.extend(batch);
+        // Later offers win, also inside one batch.
+        let mut at: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(batch.len());
+        let mut repeats = false;
+        for (n, r) in batch.iter().enumerate() {
+            repeats |= at.insert(r.item.id.as_str(), n).is_some();
+        }
+        let mut incoming: Vec<Ranked> = if repeats {
+            let keep: std::collections::HashSet<usize> = at.values().copied().collect();
+            batch
+                .into_iter()
+                .enumerate()
+                .filter_map(|(n, r)| keep.contains(&n).then_some(r))
+                .collect()
+        } else {
+            batch
+        };
+        // Rows already in the list that this batch replaces.
+        let mut replaced: std::collections::HashMap<String, Item> = Default::default();
+        if !self.ranked.is_empty() {
+            let ids: std::collections::HashSet<&str> =
+                incoming.iter().map(|r| r.item.id.as_str()).collect();
+            let old = std::mem::take(&mut self.ranked);
+            for r in old {
+                if ids.contains(r.item.id.as_str()) {
+                    replaced.insert(r.item.id.clone(), r.item);
+                } else {
+                    self.ranked.push(r);
+                }
+            }
+        }
+        for r in &mut incoming {
+            if let Some(old) = replaced.remove(&r.item.id)
+                && old.same_value(&r.item)
+            {
+                r.item.actions = old.actions;
+                r.decorated = true;
+            }
+        }
+        self.ranked.extend(incoming);
         self.ranked.sort_by(|a, b| compare(by, a, b, scoped));
         if self.ranked.len() > MAX_RESULTS {
             self.ranked.truncate(MAX_RESULTS);
             self.cut = true;
         }
         for r in &mut self.ranked {
-            if self.decorated.insert(r.item.id.clone()) {
+            if !r.decorated {
                 decorate(&mut r.item);
+                r.decorated = true;
             }
         }
         self.dirty = true;
@@ -178,20 +257,20 @@ impl<'a> Merged<'a> {
             return;
         }
         self.dirty = false;
-        let now: Vec<(String, Rank)> = self
-            .ranked
-            .iter()
-            .map(|r| (r.item.id.clone(), r.rank.clone()))
-            .collect();
-        if now == self.sent {
+        let unchanged = self.ranked.len() == self.sent.len()
+            && self
+                .ranked
+                .iter()
+                .zip(&self.sent)
+                .all(|(r, (item, rank))| r.item == *item && r.rank == *rank);
+        if unchanged {
             return;
         }
         self.last_sent = Some(Instant::now());
-        self.sent = now;
-        (self.emit)(Snapshot {
-            items: self.ranked.iter().map(|r| r.item.clone()).collect(),
-            ranks: self.ranked.iter().map(|r| r.rank.clone()).collect(),
-        });
+        let items: Vec<Item> = self.ranked.iter().map(|r| r.item.clone()).collect();
+        let ranks: Vec<Rank> = self.ranked.iter().map(|r| r.rank.clone()).collect();
+        self.sent = items.iter().cloned().zip(ranks.iter().cloned()).collect();
+        (self.emit)(Snapshot { items, ranks });
     }
 }
 
@@ -554,6 +633,46 @@ impl Engine {
             parent,
             scope: scope_ref,
             error: failure,
+        }
+    }
+
+    /// Ask `target` once and say what is there now. This is what a watch
+    /// repeats; nothing here is specific to watching.
+    pub fn read(&self, target: &Target, cancel: &Cancel) -> Reading {
+        match target {
+            Target::Items(ids) => {
+                let mut reading = Reading::default();
+                for id in ids {
+                    match self.item(id) {
+                        Ok(Some(item)) => reading.items.push(item),
+                        Ok(None) => reading.missing.push(id.clone()),
+                        Err(e) => {
+                            reading.error.get_or_insert(e);
+                        }
+                    }
+                }
+                reading
+            }
+            Target::Query(q) => {
+                let last = std::sync::Mutex::new(Snapshot::default());
+                let outcome = self.query_text(
+                    &q.text,
+                    q.domain.as_deref(),
+                    q.scope.as_deref(),
+                    q.order,
+                    !q.literal,
+                    cancel,
+                    &|s| *last.lock().unwrap_or_else(|e| e.into_inner()) = s,
+                );
+                let last = last.into_inner().unwrap_or_else(|e| e.into_inner());
+                Reading {
+                    items: last.items,
+                    ranks: last.ranks,
+                    missing: Vec::new(),
+                    partial: outcome.partial,
+                    error: outcome.error,
+                }
+            }
         }
     }
 

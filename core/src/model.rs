@@ -45,6 +45,20 @@ impl Item {
             actions: Vec::new(),
         }
     }
+
+    /// Whether `other` says the same thing as this item: everything a provider
+    /// supplies (id, domain, type, label, detail, icon, properties). Actions are
+    /// not compared: the core adds them, so they follow from the rest. The core
+    /// uses this to tell that an item's value changed while its id stayed.
+    pub fn same_value(&self, other: &Item) -> bool {
+        self.id == other.id
+            && self.domain == other.domain
+            && self.kind == other.kind
+            && self.label == other.label
+            && self.detail == other.detail
+            && self.icon == other.icon
+            && self.properties == other.properties
+    }
 }
 
 /// Something that can be done with an item.

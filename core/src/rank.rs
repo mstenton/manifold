@@ -548,6 +548,8 @@ impl Rank {
 pub struct Ranked {
     pub item: Item,
     pub rank: Rank,
+    /// Whether the core has already added this item's actions.
+    pub(crate) decorated: bool,
     name_lower: String,
     depth: u32,
     when: Option<u64>,
@@ -561,6 +563,7 @@ impl Ranked {
             when: candidate.when,
             item: candidate.item,
             rank,
+            decorated: false,
         }
     }
 }

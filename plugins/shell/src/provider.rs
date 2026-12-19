@@ -47,8 +47,11 @@ fn moment(second: u64, within: u64) -> u64 {
 
 pub fn invocation_item(run: &Run) -> Item {
     let mut item = Item::new(&run.id, cmd::DOMAIN, cmd::TYPE_INVOCATION, &run.line);
+    // No clock in a running run's text: an item says the same thing until it
+    // changes (a watcher would hold a stale number otherwise). How long it has
+    // run is `started`; a frontend that wants "running for 12 s" works it out.
     item.detail = Some(match (run.state, run.exit_code) {
-        (state::RUNNING, _) => format!("running for {} s", now().saturating_sub(run.started)),
+        (state::RUNNING, _) => "running".to_string(),
         (s, Some(code)) if s != state::STOPPED => format!("{s} ({code})"),
         (s, _) => s.to_string(),
     });
