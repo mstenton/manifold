@@ -9,9 +9,7 @@ no search box: the CLI, and a Stream Deck plugin that another agent builds
 later from =manifold watch --json= and =manifold act= alone. Nothing here exists
 only for rofi.
 
-Status: *plan approved (defaults on questions 3 and 4; changes below, marked "Approved changes"); building.* Main is on =0.4.0-dev=
-(885de79, which also adds the "Domain groups" idea to FOUNDATION.org). Nothing
-below is implemented yet.
+Status: *built, pending release* (all seven steps committed; Marcus bumps the version and tags). The plan below is as approved; the section "Built" at the end says where the result differs from it.
 
 * The review section, checked against v0.3.4
 "The snapshot model assumes a finite list" (=docs/reviews/0.3-consolidation.org=),
@@ -253,7 +251,7 @@ tests use a fixture tree). Four items:
 - CPU use is the share of non-idle time between two readings of =/proc/stat=
   (total over all cores), to 0.1. *The first value:* a reading needs two samples.
   While watched, the first =update= goes out at once with the item present and
-  *no =value=*, the source is sampled at once and again 250 ms later, and the
+  *no =value=*, the source is sampled at once and again one sampling floor later (see "Built": with a 1 s interval that is a second), and the
   next =update= carries the value. The item never shows a made-up first number.
   Percent is rounded to 0.1 and temperature to 0.1 °C, so noise below that is
   not a change; memory is exact and changes whenever it changes.
@@ -339,3 +337,51 @@ change), and no Lua way to declare liveness yet (a Lua provider is =Static=).
 
 * Proposed changes
 None to FOUNDATION.org beyond the idea you dictated (already added).
+
+* Built
+*What differs from the plan.*
+- *First CPU value timing.* The plan said about 250 ms. The hub's interval rule
+  is strict (a watch is looked at at most once per interval), so with
+  =--interval 1s= the first CPU value arrives about one second after the
+  baseline, not 250 ms. OVERVIEW and CHANGELOG say so. A lookup or a =metrics=
+  query waits up to 150 ms only when no sampler is running (a watch makes one).
+- *Blank unscoped search lists no metrics.* Otherwise rofi's empty-query start
+  page gained four rows (a test caught it). =list metrics= and any query with
+  text still find them.
+- *The CLI* has =--silence= (default 10 s, least 3 s) besides the planned flags;
+  =disconnected= and =reconnected= are JSON events on stdout with =--json= and
+  lines on stderr otherwise.
+- *Watch threads:* one per watch, fine at the 256 limit; raising it needs a
+  scheduler first (approved change 4).
+
+*Checks.* fmt, clippy =-D warnings= and rustdoc clean; =cargo test= three times;
+=scripts/friend-test local= before every commit; both containers at the end.
+The 0.3.4 golden test is unchanged (=v0.3.3.txt= not touched). Mutation checks:
+weakening the change comparison to id/rank, always sending, the interval rule
+and the sampling period are each caught by a test.
+
+*Bench* (=scripts/bench=, btrfs, medians of 5; ms):
+
+| measure                | base-0.3.4 | v0.4.0-dev |
+|------------------------+------------+------------|
+| shallow complete       |       71.7 |       74.3 |
+| shallow =c=            |      101.5 |      103.2 |
+| shallow =conf=         |       22.3 |       23.7 |
+| shallow =zzzz=         |       10.7 |       10.8 |
+| shallow browse 20k     |       38.7 |       41.6 |
+| deep complete          |       78.2 |       78.4 |
+| deep =c=               |      126.7 |      131.7 |
+| deep =conf=            |       28.1 |       28.3 |
+| deep browse 20k        |       38.8 |       41.8 |
+| peak RSS shallow (KiB) |      78416 |      81072 |
+| peak RSS deep (KiB)    |      85160 |      87652 |
+
+Differences are within a few percent, except browsing 20,000 files, about 3 ms
+(7 %) slower, and about 2.6 MB more RSS. I did not chase the browse difference
+(the merge now compares whole items, which a 20,000-row list pays for); it is
+small, and I report it rather than call it noise.
+
+*15 watches at 1 s* (4 metric items singly and together, five runs, five folders
+of 1,000 files; medians of 3 fresh daemons, 20 s window): 18.5 ms of CPU per
+second for the daemon (about 1.2 ms per watch per second; 4.4 messages a
+second, so about 4 ms per message, most of it the folder re-reads). Idle: 0.

@@ -5,6 +5,54 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.4.0 (draft)
+Live items. A client can keep a question open and be told when the answer
+changes, and the first thing to use it is a =metrics= domain: CPU use, memory
+and CPU temperature. The wire protocol is =0-unstable.5=.
+
+** Added
+- =manifold watch <id>...= and =manifold watch --query words= (with =--domain=,
+  =--scope=, =--literal=, =--order=, =--interval=) print what changes. With
+  =--json=: one line per change, each naming its =id=. Ctrl-C and a closed
+  stdout end it cleanly, leaving nothing in the daemon. If the daemon restarts
+  or stops answering (=--silence=, default 10 s), it says so, reconnects and
+  watches again; what went away meanwhile is reported =removed=.
+- The =metrics= domain, from the new =plugins/linux=: =metric:cpu.use= (percent),
+  =metric:memory.used= and =metric:memory.total= (bytes) and
+  =metric:cpu.temperature= (celsius, the hottest core of the CPU's hwmon chip).
+  Each item carries only meaning: =value=, =unit=, =quantity=. A sensor that is
+  not there means no item, quietly (=doctor= says which). Searchable like any
+  item (=manifold list metrics=). CPU use has no =value= until two readings
+  exist; a lookup or a =metrics= query waits up to 150 ms for one, a plain search
+  never waits.
+- A run's state is live: =manifold watch <run id>= reports running, then the
+  end (state, exit code), with no polling by you.
+- Protocol: =watch=, =unwatch=, =watching=, =update=, =alive=; =status= shows
+  open watches (64 per connection, 256 per daemon), =doctor= lists them.
+  Every message is in =docs/PROTOCOL.org= with a tested example.
+
+** Changed
+- The core now notices that an item changed under the same id and replaces the
+  row (before, a later offer of an id was dropped or duplicated, and a batch that
+  fell wholly below the list's cut was never looked at again).
+- A running run's =detail= is =running=. rofi still draws "running for N s",
+  worked out from the run's =started= property when it draws the row.
+
+** Known limits
+- The first CPU value on a watch arrives one interval after the baseline (with
+  =--interval 1s=, after about a second).
+- A watched folder is read again each second; nothing watches the filesystem.
+- rofi does not redraw live; Lua providers are not live.
+- A watch is one thread; the limit of 256 is deliberate.
+
+** Measured
+=scripts/bench= against 0.3.4, same two trees, medians of five: no search
+regression beyond noise (every line within 4 % except browsing 20,000 files,
+about 3 ms slower, 39 to 42, and peak RSS about 2.6 MB higher). The daemon
+serving 15 watches at 1 s (the metrics, five runs, five folders of 1,000
+files) uses about 18 ms of CPU per second (about 4 messages a second); idle it
+uses none. The 0.3.4 golden test is unchanged.
+
 * 0.3.4 (draft)
 Speed, and nothing else: every search returns the same results, in the same
 order, with the same ranks and flags as 0.3.3 (a test holds 464 queries from

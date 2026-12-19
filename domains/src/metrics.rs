@@ -7,7 +7,7 @@
 //! One item type, `metric`. Its properties:
 //! - `value`: a number. *Absent means no reading yet* (a value that is the
 //!   difference between two readings has none until there are two), never zero.
-//! - `unit`: what the number is counted in: [`unit`].
+//! - `unit`: what the number is counted in: [`mod@unit`].
 //! - `quantity`: the kind of thing measured: [`quantity`]. Two metrics in one
 //!   unit (a CPU's busy share and a battery's charge are both `percent`) differ
 //!   here.

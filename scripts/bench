@@ -25,6 +25,14 @@ reports medians of five warm runs of:
     says the file index is walking)
   - the daemon's peak RSS (VmHWM) after the queries
 
+0.4 adds one measure that needs no tree: what the daemon costs while it serves
+15 watches at a 1 s interval on one connection (the four metrics singly and
+together, five running commands, five browsed folders of 1,000 files). It is
+the CPU time the daemon process spends (utime + stime from /proc/PID/stat)
+over a 20 s window, per second, next to an idle daemon over 10 s, as medians
+of 3 fresh daemons. The five commands are `sleep 120`, stopped through the
+daemon (by their item ids) when the measurement ends.
+
 Each of the five runs is a fresh daemon on a warm page cache. The trees are
 deleted afterwards unless --keep. Free space is checked first.
 Results are stored in DIR/results/LABEL.json, with the filesystem type.
@@ -227,6 +235,74 @@ def one_run(binary, tree, browse_dir):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def cpu_ticks(pid):
+    fields = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+    return int(fields[11]) + int(fields[12])  # utime + stime
+
+
+def watch_cost_run(binary):
+    """One fresh daemon: CPU ms per second idle, with 15 watches, and updates/s."""
+    work = tempfile.mkdtemp(prefix="manifold-bench-watch-")
+    folder = os.path.join(work, "folder")
+    make_files(folder, 1000)
+    daemon = Daemon(binary, work, folder)
+    tick = os.sysconf("SC_CLK_TCK")
+    try:
+        daemon.connect()
+        while daemon.indexing():
+            time.sleep(0.01)
+        time.sleep(1)
+        idle_window = 10
+        before = cpu_ticks(daemon.proc.pid)
+        time.sleep(idle_window)
+        idle = (cpu_ticks(daemon.proc.pid) - before) * 1000 / tick / idle_window
+
+        runs = []
+        for n in range(5):
+            daemon.send({"type": "act", "id": 100 + n, "item": f"command:sleep 120 #{n}", "action": "run"})
+            while daemon.read().get("id") != 100 + n:
+                pass
+        daemon.send({"type": "query", "gen": 9000, "text": "", "domain": "commands", "order": "stable"})
+        while True:
+            reply = daemon.read()
+            if reply.get("gen") == 9000 and reply.get("done"):
+                break
+            if reply.get("gen") == 9000 and reply.get("items"):
+                runs = [i["id"] for i in reply["items"] if i["type"] == "invocation"]
+        assert len(runs) == 5, runs
+        metrics = ["metric:cpu.use", "metric:memory.used", "metric:memory.total", "metric:cpu.temperature"]
+        watches = [{"items": [m]} for m in metrics] + [{"items": metrics}]
+        watches += [{"items": [r]} for r in runs]
+        watches += [{"query": {"text": "", "scope": folder, "order": "stable"}} for _ in range(5)]
+        assert len(watches) == 15
+        for n, w in enumerate(watches, 1):
+            daemon.send({"type": "watch", "id": 200 + n, "watch": n, "interval_ms": 1000, **w})
+        daemon.sock.settimeout(0.5)
+        window = 20
+        time.sleep(3)  # baselines, first readings
+        updates = 0
+        before = cpu_ticks(daemon.proc.pid)
+        start = time.perf_counter()
+        while time.perf_counter() - start < window:
+            try:
+                reply = daemon.read()
+            except socket.timeout:
+                continue
+            if reply.get("type") == "update":
+                updates += 1
+        elapsed = time.perf_counter() - start
+        busy = (cpu_ticks(daemon.proc.pid) - before) * 1000 / tick / elapsed
+        daemon.sock.settimeout(None)
+        for n in range(1, 16):
+            daemon.send({"type": "unwatch", "id": 300 + n, "watch": n})
+        for r in runs:
+            daemon.send({"type": "act", "id": 400, "item": r, "action": "stop"})
+        return {"idle CPU ms/s": idle, "15 watches CPU ms/s": busy, "updates/s": updates / elapsed}
+    finally:
+        daemon.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def measure(args):
     base = os.path.expanduser(args.dir)
     os.makedirs(os.path.join(base, "results"), exist_ok=True)
@@ -256,9 +332,27 @@ def measure(args):
     finally:
         if not args.keep:
             shutil.rmtree(trees, ignore_errors=True)
+    if not args.no_watch:
+        runs = [watch_cost_run(binary) for _ in range(3)]
+        out["watch"] = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
+        print("watch: done", file=sys.stderr)
     path = os.path.join(base, "results", args.label + ".json")
     json.dump(out, open(path, "w"), indent=1)
     print_table(base, [args.label])
+
+
+def only_watch(args):
+    base = os.path.expanduser(args.dir)
+    os.makedirs(os.path.join(base, "results"), exist_ok=True)
+    if not args.no_build:
+        subprocess.run(["cargo", "build", "--release", "-p", "manifold"], cwd=REPO, check=True)
+    binary = args.bin or os.path.join(REPO, "target/release/manifold")
+    runs = [watch_cost_run(binary) for _ in range(3)]
+    watch = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
+    path = os.path.join(base, "results", args.label + "-watch.json")
+    json.dump({"label": args.label, "watch": watch}, open(path, "w"), indent=1)
+    for key, value in watch.items():
+        print(f"{key}: {value:.2f}")
 
 
 def print_table(base, labels):
@@ -274,6 +368,13 @@ def print_table(base, labels):
                 for r in results
             ]
             print("| " + " | ".join([key.ljust(22)] + [c.rjust(8) for c in cells]) + " |")
+    if any("watch" in r for r in results):
+        print("\n*** 15 watches at 1 s (daemon CPU; medians of 3 fresh daemons)")
+        print("| " + " | ".join(["measure"] + labels) + " |")
+        print("|" + "+".join(["-" * 24] + ["-" * 10] * len(labels)) + "|")
+        for key in ("idle CPU ms/s", "15 watches CPU ms/s", "updates/s"):
+            cells = [f"{r['watch'][key]:.2f}" if "watch" in r else "-" for r in results]
+            print("| " + " | ".join([key.ljust(22)] + [c.rjust(8) for c in cells]) + " |")
 
 
 def main():
@@ -285,6 +386,8 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--bin", help="a manifold binary (default: build target/release/manifold)")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-watch", action="store_true", help="skip the 15-watch measure")
+    ap.add_argument("--only-watch", action="store_true", help="only the 15-watch measure (no trees)")
     args = ap.parse_args()
     if args.table:
         print_table(os.path.expanduser(args.dir), args.label)
@@ -292,6 +395,9 @@ def main():
     if len(args.label) != 1:
         ap.error("give exactly one LABEL")
     args.label = args.label[0]
+    if args.only_watch:
+        only_watch(args)
+        return
     measure(args)
 
 

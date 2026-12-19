@@ -6,13 +6,15 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: the code is 0.3.1-dev (slice 03, patch 0.3.1: scope and ordering are
-requests) pending release; the last tagged release is 0.3.0. Manifold finds apps and files and runs shell commands,
+Status: the code is 0.4.0-dev (slice 05: live items) pending release; the last
+tagged release is 0.3.4. Manifold finds apps and files and runs shell commands,
 and lets you launch, open, browse and run them from the command line or from
 rofi, in one list ranked by how well each result matches what you typed (see
-Ranking). Type =>= and a command line to run it (see Commands). =init.lua= adds
-settings, items, actions, prefixes, the shell, default actions and domain
-weights.
+Ranking). Type =>= and a command line to run it (see Commands). It also knows a
+few numbers about the machine (CPU use, memory, temperature: the =metrics=
+domain), and a client can keep a question open and be told when the answer
+changes (see Live items). =init.lua= adds settings, items, actions, prefixes,
+the shell, default actions and domain weights.
 
 * The shape
 One binary, =manifold=, plays two parts:
@@ -32,21 +34,26 @@ a clean machine gets a working Manifold from that one command.
 
 * Crates
 - =core/= (=manifold-core=): the generic concepts and nothing else. Items,
-  actions, queries, the wire messages, the server, the client library, ranking
-  (=rank.rs=: how well a result matches, and the order), usage (frecency), and three traits (=Provider=, =Adapter=,
-  =Integrator=). It has no code, type or name for any particular domain or
+  actions, queries, watches (=watch.rs=), the wire messages, the server, the
+  client library, ranking (=rank.rs=: how well a result matches, and the order),
+  usage (frecency), and three traits (=Provider=, =Adapter=, =Integrator=). It has no code, type or name for any particular domain or
   backend, and it starts and answers queries with none loaded.
 - =domains/= (=manifold-domains=): what kinds of things mean, with no OS code.
   Apps (the =app= type, its properties, =launch= and an app's extra actions).
   Files (=file= and =folder=, the =path= property, =open= and =enter=).
   Commands (the =command= and =invocation= types and the =run= and =terminal=
   actions; also what an action runs: its own =argv= parameter, else the domain's).
+  Metrics (the =metric= type: a =value=, a =unit= and a =quantity=; meaning
+  only, nothing about where a number comes from or how it is drawn).
 - =plugins/freedesktop/= (=manifold-plugin-freedesktop=): desktop entries as
   =app= items (with a watcher), the integrator that starts processes, and the
   one that opens files with =xdg-open= (or a configured opener).
 - =plugins/filesystem/= (=manifold-plugin-filesystem=): =file= and =folder=
   items, the shared in-memory walk for search, folder listings, and the
   =enter= integrator.
+- =plugins/linux/= (=manifold-plugin-linux=): the kernel's own interfaces, not
+  freedesktop: the =metrics= provider reading =/proc/stat=, =/proc/meminfo= and
+  the CPU's hwmon sensor (plain =std=, no new dependency).
 - =plugins/shell/= (=manifold-plugin-shell=): the commands domain's provider
   (prompt, typed commands, invocations) and the integrator that starts them
   under =sh -c=. Kept apart from the desktop plugin: it would exist on a
@@ -158,6 +165,67 @@ one action and never stored or logged.
   against the directory it will run in: the client's directory if it exists,
   else the daemon's. The daemon can only judge it against its own directory when
   deciding what to offer, and the error names the directory it used.
+
+* Live items
+Until 0.4 Manifold answered a question once. A *watch* keeps one open: the
+daemon asks again when the answer may have changed, and tells the client only
+what is different. Two kinds of change are told: *the list changes* (a run
+finishes and leaves the running list, a file appears in a browsed folder) and
+*an item's value changes* while its id stays (CPU use, a run's state).
+
+- *What is watched:* some ids (=manifold watch <id>...=) or a query (=manifold
+  watch --query words --domain metrics ...=, the same fields as =search=).
+  One machinery serves both (=Engine::read=, then a comparison in
+  =core/src/watch.rs=).
+- *How the core tells a value changed:* it keeps the last item it sent for each
+  id and compares the whole item (label, detail, properties) and its actions with
+  the new one. There is no revision number for a provider to forget. A provider
+  keeps noise out by what it puts in the item: a metric is rounded to 0.1; a
+  running run says =running= and carries =started=, because text that holds a
+  clock is stale the moment it is sent (the rofi frontend writes "running for
+  12 s" itself, from =started=, when it draws the row). A new offer of an id
+  *replaces* the row, never adds one, and its actions are worked out again when
+  its value changed.
+- *Who says when to look:* the provider declares, per watched id or query,
+  =Live::Static= (never changes by itself: asked once, and again after a reload),
+  =Live::Sampled { every }= (changes with time: asked again, never faster than
+  =every=, and =sample()= is called once per period for all its watchers) or
+  =Live::Pushed= (it rings a =Bell= when something may have changed). The core
+  does not know or care which a source is. Today: the linux metrics are sampled
+  (250 ms), a folder being browsed or a watched file is sampled (1 s; nothing
+  watches the filesystem itself), runs and the lists of them are pushed (the
+  store rings when a run starts, ends, or lets go of its output pipe), and
+  everything else is static (a search of the file index is not asked again).
+- *Rates:* the subscriber chooses the slowest rate it needs (=--interval 1s=;
+  default 1 s, least 100 ms). A watch is looked at at most once per interval,
+  and only when something may have changed; several changes inside an interval
+  are one message; a look that finds nothing new sends nothing. A source is
+  sampled at the pace of its fastest watcher and not at all when nobody watches
+  it (the sampler thread ends with its last watch). So the first value of a
+  reading that needs two samples (CPU use) arrives an interval after the first
+  message, which has the item without a =value=; absent means "no reading",
+  never zero. A lookup (=item=) or a query for the =metrics= domain, with nobody
+  watching, waits up to 150 ms for a window of its own; a plain search never
+  waits.
+- *Threads:* one per watch, plus one per source being sampled, so a slow
+  provider stalls only the watch that asked it. That is fine at the limit of 256
+  watches (64 per connection); more would need a scheduler first.
+- *On the wire:* =watch= and =unwatch= requests, =watching=, =update= and =alive=
+  responses (see PROTOCOL.org). One connection carries many watches, each with
+  the client's own number; closing it ends them all. The first =update= is the
+  whole baseline; later ones say =changed=, =removed= (an item that went away,
+  said once) and, for a query, the =order=. A connection with watches is sent
+  =alive= after 2 s of silence, and a client that hears nothing for 10 s treats
+  the daemon as stuck.
+- *A reload* ends no watch: every watch looks again against the new engine, and
+  what the new setup does not offer is =removed=.
+- *The CLI:* =manifold watch= prints one line per change (=--json=: one NDJSON
+  object, each naming its =id=, with =seq=, plus =order=, =partial=, =error=
+  and the connection events =disconnected= and =reconnected=). Ctrl-C and a
+  closed stdout end it; a daemon that restarts, or hangs (=--silence=), is
+  replaced and watched again, and what went away meanwhile is =removed=.
+- *Not live:* rofi (it draws a snapshot; live redraw is future work) and Lua
+  providers (they are static).
 
 * Apps
 The freedesktop provider scans =applications/= under =$XDG_DATA_HOME= then each
@@ -465,7 +533,7 @@ A =query= carries a generation number (=gen=) that increases per connection,
 the text, optionally a =domain= (limits which providers are asked) or a
 =scope= (an item id to look inside), =order= (=stable= if absent, or =ranked=) and
 =explain= (also send the parts of each score; needs =ranked=). A newer query on a connection sets the
-older one's cancel flag; providers check it between units of work. The daemon
+older one's cancel flag (watches are separate and never touched by it); providers check it between units of work. The daemon
 sends nothing more for a cancelled generation, and clients drop results with an
 old =gen=. =results= carries =items=, when present *the whole ranked list* that
 replaces the client's previous one (a snapshot, see Ranking), and, for a ranked
@@ -610,6 +678,9 @@ ordinary client and has no idea what an app or a file is.
   row's =data= is the item's id (=item:<id>=); rofi echoes it back, so a click acts
   on the item the user saw even if the list moved a moment later, and an id no
   longer listed does nothing. There are no headings.
+  A run that is still going is drawn "running for 12 s": the daemon's item says
+  only =running=, and the frontend works the seconds out from the run's =started=
+  when it draws the row (as the page was drawn, it does not tick).
 - Return runs the default action. Done: the process exits, which closes rofi.
   Failed: the error shows as the page's message. A =browse= outcome shows that
   folder (prompt = its path, entry box cleared, typing filters inside); the last
@@ -644,13 +715,16 @@ All take =--json= (the daemon's objects; unstable).
   failure prints a message and exits 1.
 - =manifold reload=: re-read =init.lua= and rebuild; prints =reloaded=, or the
   reason and exit 1 (the old setup keeps running).
+- =manifold watch [--query words|--domain d|--scope item] [--order ...]
+  [--interval 1s] [--silence 10s] [ids...]=: keep a question open; see Live
+  items. With =--json= one line per change.
 - =manifold status=, =manifold doctor=, =manifold rofi= (rofi starts this).
 A closed output pipe (=manifold list files | head -1=) ends a command quietly,
 as with =ls=. The daemon ignores that signal, so it survives a client hanging up.
 
 * Doctor and status
-=manifold status= shows the pid, version, uptime, clients and the registered
-components. =manifold doctor= shows the core's checks, whatever each component
+=manifold status= shows the pid, version, uptime, clients, open watches and the
+registered components. =manifold doctor= shows the core's checks, whatever each component
 reports (what was looked for, what was found, what its absence costs), and the
 client's own lines about the frontend. Today: the socket, the daemon version (degraded while it is still 0.0.0), the usage file, the
 ranking (model, half-life, recorded use, weights), the prefixes, how
@@ -658,7 +732,8 @@ many domains, the config (where it came from, or that there is none, or that the
 last reload failed), apps and directories, the app watcher, the terminal, the
 file index, the file opener, any action conflict or replacement, and whether
 rofi and the rofi-blocks plugin are installed (their absence only removes the
-rofi frontend).
+rofi frontend), the watches open, and which of the linux metrics exist (a
+missing sensor is a line that says so, not an error).
 
 * Where to change what
 - A new kind of thing: implement =Provider= and =Adapter=, register them in
@@ -672,6 +747,12 @@ rofi frontend).
   listing, matching and limits: =provider.rs=, =listing.rs=.
 - What =init.lua= can say: =lua/src/script.rs=; how a rule becomes an action:
   =lua/src/rules.rs=; what command runs: =domains/src/commands.rs=.
+- Live items: =core/src/watch.rs= (the hub: threads, intervals, sampling, the
+  difference), the =Live=/=Bell= contract in =core/src/plugin.rs=, =Engine::read=
+  and =Engine::liveness= in =engine.rs=, the wire in =server.rs=; what a source
+  says it is: =Provider::live= in the plugin (=plugins/linux/src/metrics.rs=,
+  =plugins/shell/src/provider.rs=, =plugins/filesystem/src/provider.rs=);
+  =manifold/src/watch.rs= for the CLI.
 - How actions combine, and the id rule: =Engine::decorate= in =core/src/engine.rs=
   and =Registry::provider= in =core/src/plugin.rs=.
 - Ranking: =core/src/rank.rs= (classes, score, order), =usage.rs= (frecency) and
@@ -690,7 +771,9 @@ Without =gh= it prints the notes to paste by hand. =--dry-run= prints the comman
 and the notes and does nothing else.
 
 * Not built
-Icons (item =icon= values are unused), previews, multi-select, MIME types, a key
+Live redraw in rofi, watching the filesystem itself (a watched folder is read
+again each second), Lua providers that are live, thresholds or alerts, history
+or graphs. Icons (item =icon= values are unused), previews, multi-select, MIME types, a key
 map in Lua, and a log file. Scoped acts without recording use (=act --no-use=) are an open
 question. Command guessing (a typed word becoming a command) is not built. Lua cannot answer queries per keystroke (a
 calculator provider needs its own plan). Reload does not reuse a finished file

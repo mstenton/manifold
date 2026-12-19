@@ -142,7 +142,7 @@ impl Provider for Metrics {
         );
     }
 
-    /// An explicit lookup may wait for a CPU window (see [`Cpu::value`]).
+    /// An explicit lookup may wait for a CPU window (see `Cpu::value`).
     fn resolve(&self, id: &str) -> Option<Item> {
         self.item(id, true)
     }
