@@ -605,6 +605,40 @@ fn version_check(version: &str, build: &str) -> Check {
 /// daemon is stuck, so it can fail with a clear message instead of waiting.
 pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The heartbeat thread of one query: every `interval` it calls `beat` (which
+/// sends the heartbeat), until `finished` is true or the query is cancelled. A
+/// `beat` that fails means the client is not taking messages: the query is
+/// cancelled, and the thread ends at once.
+///
+/// It looks before it waits, so a query that finished (or was cancelled) before
+/// this thread first ran does not leave it asleep for a whole interval, which
+/// the enclosing scope would then wait for.
+fn heartbeat(
+    finished: &Mutex<bool>,
+    wake: &std::sync::Condvar,
+    cancel: &Cancel,
+    interval: std::time::Duration,
+    mut beat: impl FnMut() -> bool,
+) {
+    let mut done = finished.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if *done || cancel.is_cancelled() {
+            return;
+        }
+        let (guard, timeout) = wake
+            .wait_timeout(done, interval)
+            .unwrap_or_else(|e| e.into_inner());
+        done = guard;
+        if *done || cancel.is_cancelled() {
+            return;
+        }
+        // Sent with the lock held, so the closing message cannot overtake it.
+        if timeout.timed_out() && !beat() {
+            cancel.cancel();
+        }
+    }
+}
+
 /// Run one query generation. Once `cancel` is set nothing more is sent for
 /// it. There is a tiny window between the check and the write, so clients
 /// must still drop results whose `gen` is older than their latest.
@@ -623,30 +657,17 @@ fn run_query(
     let wake = std::sync::Condvar::new();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let mut done = finished.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                let (guard, timeout) = wake
-                    .wait_timeout(done, HEARTBEAT)
-                    .unwrap_or_else(|e| e.into_inner());
-                done = guard;
-                if *done || cancel.is_cancelled() {
-                    return;
-                }
-                if timeout.timed_out()
-                    && !writer.send(&Response::Results {
-                        generation,
-                        items: None,
-                        ranks: Vec::new(),
-                        partial: false,
-                        done: false,
-                        parent: None,
-                        scope: None,
-                    })
-                {
-                    // The client is not taking messages: stop working for it.
-                    cancel.cancel();
-                }
-            }
+            heartbeat(&finished, &wake, cancel, HEARTBEAT, || {
+                writer.send(&Response::Results {
+                    generation,
+                    items: None,
+                    ranks: Vec::new(),
+                    partial: false,
+                    done: false,
+                    parent: None,
+                    scope: None,
+                })
+            })
         });
         let ranked = target.order == crate::rank::Order::Ranked;
         let outcome = shared.engine().query_text(
@@ -701,4 +722,81 @@ fn run_query(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// How long the heartbeat thread takes to exit, started after the query
+    /// is already over (or cancelled), with a long interval: what a fast query
+    /// does when the thread is slow to start.
+    fn exit_time(finished: bool, cancelled: bool) -> Duration {
+        let done = Mutex::new(finished);
+        let wake = std::sync::Condvar::new();
+        let cancel = Cancel::new();
+        if cancelled {
+            cancel.cancel();
+        }
+        // Notified before anybody waits: the wake-up has nobody to reach.
+        wake.notify_all();
+        std::thread::scope(|scope| {
+            std::thread::sleep(Duration::from_millis(30));
+            let started = Instant::now();
+            let worker =
+                scope.spawn(|| heartbeat(&done, &wake, &cancel, Duration::from_secs(3), || true));
+            worker.join().unwrap();
+            started.elapsed()
+        })
+    }
+
+    #[test]
+    fn a_heartbeat_thread_that_starts_after_the_query_ended_exits_at_once() {
+        assert!(exit_time(true, false) < Duration::from_millis(500));
+        assert!(exit_time(false, true) < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_heartbeat_is_sent_each_interval_until_the_query_is_done() {
+        let done = Mutex::new(false);
+        let wake = std::sync::Condvar::new();
+        let cancel = Cancel::new();
+        let beats = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                heartbeat(&done, &wake, &cancel, Duration::from_millis(20), || {
+                    beats.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    true
+                })
+            });
+            while beats.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let stopped = Instant::now();
+            *done.lock().unwrap() = true;
+            wake.notify_all();
+            worker.join().unwrap();
+            assert!(stopped.elapsed() < Duration::from_millis(500));
+        });
+        assert!(!cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_heartbeat_the_client_does_not_take_cancels_the_query_and_ends_the_thread() {
+        let done = Mutex::new(false);
+        let wake = std::sync::Condvar::new();
+        let cancel = Cancel::new();
+        let started = Instant::now();
+        // An interval of 3 s: ending right after the failed beat, not one
+        // interval later, is the point.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| heartbeat(&done, &wake, &cancel, Duration::from_millis(20), || false))
+                .join()
+                .unwrap();
+        });
+        assert!(cancel.is_cancelled());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
 }

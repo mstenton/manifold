@@ -563,34 +563,34 @@ KiB). One column is added after every step. Every query time is a multiple of
 10 ms in the baseline: the engine's 10 ms sender poll (step 6) is in each one.
 
 Shallow (488,000 entries):
-| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |   step5 |
-|----------------------+---------+---------+---------+---------+---------+---------|
-| first batch          |    18.8 |    18.6 |    18.4 |    18.4 |    18.3 |    18.1 |
-| complete index       |   369.8 |   339.7 |   344.5 |   339.9 |    71.0 |    71.9 |
-| query c              |   151.1 |   141.5 |   100.9 |   100.9 |   111.0 |   110.9 |
-| query co             |   151.2 |   111.1 |    70.7 |    70.7 |    80.8 |    80.7 |
-| query conf           |   131.2 |    31.0 |    21.0 |    20.9 |    31.1 |    30.9 |
-| query config         |   131.1 |    20.8 |    20.8 |    20.8 |    21.0 |    21.1 |
-| query cfg            |   131.1 |    30.9 |    20.9 |    21.0 |    30.9 |    30.9 |
-| query zzzz           |   130.8 |    10.2 |    10.3 |    10.2 |    20.3 |    10.2 |
-| browse 20k           |    72.3 |    62.7 |    63.6 |    66.6 |    61.9 |    37.6 |
-| browse 20k, filtered |    54.3 |    43.5 |    43.7 |    53.6 |    43.6 |    23.5 |
-| peak RSS             |   81232 |   81632 |   77860 |   78048 |   78716 |   78472 |
+| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |   step5 |   step6 |
+|----------------------+---------+---------+---------+---------+---------+---------+---------|
+| first batch          |    18.8 |    18.6 |    18.4 |    18.4 |    18.3 |    18.1 |    11.3 |
+| complete index       |   369.8 |   339.7 |   344.5 |   339.9 |    71.0 |    71.9 |    73.0 |
+| query c              |   151.1 |   141.5 |   100.9 |   100.9 |   111.0 |   110.9 |    99.1 |
+| query co             |   151.2 |   111.1 |    70.7 |    70.7 |    80.8 |    80.7 |    70.8 |
+| query conf           |   131.2 |    31.0 |    21.0 |    20.9 |    31.1 |    30.9 |    21.4 |
+| query config         |   131.1 |    20.8 |    20.8 |    20.8 |    21.0 |    21.1 |    20.0 |
+| query cfg            |   131.1 |    30.9 |    20.9 |    21.0 |    30.9 |    30.9 |    24.4 |
+| query zzzz           |   130.8 |    10.2 |    10.3 |    10.2 |    20.3 |    10.2 |    10.1 |
+| browse 20k           |    72.3 |    62.7 |    63.6 |    66.6 |    61.9 |    37.6 |    38.5 |
+| browse 20k, filtered |    54.3 |    43.5 |    43.7 |    53.6 |    43.6 |    23.5 |    19.3 |
+| peak RSS             |   81232 |   81632 |   77860 |   78048 |   78716 |   78472 |   78628 |
 
 Deep (488,000 entries):
-| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |   step5 |
-|----------------------+---------+---------+---------+---------+---------+---------|
-| first batch          |    39.2 |    38.8 |    39.2 |    39.3 |    28.5 |    29.0 |
-| complete index       |   284.7 |   267.0 |   267.2 |   268.6 |    78.4 |    78.4 |
-| query c              |   191.4 |   171.2 |   131.1 |   131.1 |   131.7 |   131.7 |
-| query co             |   181.4 |   131.1 |    91.2 |    90.9 |    90.8 |    90.8 |
-| query conf           |   171.3 |    41.0 |    31.1 |    31.2 |    31.0 |    31.1 |
-| query config         |   171.4 |    31.0 |    31.0 |    31.2 |    31.0 |    31.0 |
-| query cfg            |   171.3 |    41.0 |    31.0 |    31.2 |    31.0 |    31.1 |
-| query zzzz           |   171.2 |    20.3 |    20.3 |    20.4 |    20.3 |    20.3 |
-| browse 20k           |    78.5 |    66.8 |    64.4 |    69.1 |    61.7 |    36.2 |
-| browse 20k, filtered |    54.9 |    54.4 |    54.3 |    54.7 |    43.5 |    23.4 |
-| peak RSS             |   81432 |   81484 |   86976 |   86932 |   84748 |   84552 |
+| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |   step5 |   step6 |
+|----------------------+---------+---------+---------+---------+---------+---------+---------|
+| first batch          |    39.2 |    38.8 |    39.2 |    39.3 |    28.5 |    29.0 |    11.9 |
+| complete index       |   284.7 |   267.0 |   267.2 |   268.6 |    78.4 |    78.4 |    78.9 |
+| query c              |   191.4 |   171.2 |   131.1 |   131.1 |   131.7 |   131.7 |   128.4 |
+| query co             |   181.4 |   131.1 |    91.2 |    90.9 |    90.8 |    90.8 |    89.6 |
+| query conf           |   171.3 |    41.0 |    31.1 |    31.2 |    31.0 |    31.1 |    27.9 |
+| query config         |   171.4 |    31.0 |    31.0 |    31.2 |    31.0 |    31.0 |    26.9 |
+| query cfg            |   171.3 |    41.0 |    31.0 |    31.2 |    31.0 |    31.1 |    30.3 |
+| query zzzz           |   171.2 |    20.3 |    20.3 |    20.4 |    20.3 |    20.3 |    14.4 |
+| browse 20k           |    78.5 |    66.8 |    64.4 |    69.1 |    61.7 |    36.2 |    38.3 |
+| browse 20k, filtered |    54.9 |    54.4 |    54.3 |    54.7 |    43.5 |    23.4 |    18.3 |
+| peak RSS             |   81432 |   81484 |   86976 |   86932 |   84748 |   84552 |   84876 |
 
 Step 0 also added =plugins/filesystem/tests/golden.rs= with
 =tests/golden/v0.3.3.txt= (464 queries, 12,081 lines, captured on the v0.3.3
@@ -720,3 +720,22 @@ device, to a pipe and to a socket, a pipe, a socket, a non-UTF-8 name, an
 unreadable folder, 120 files) and compares with the old way (=metadata= per child)
 for the texts =""=, =.= and =.h=; it passed on the 0.3.3 code before the change and
 after it. No MIME, no size or time.
+
+** Step 6 result (two timing gaps)
+Helps, and it also made the harness precise: with the 10 ms poll gone, query
+times are no longer multiples of 10. Time to the first useful batch 18 to 11 ms
+(shallow) and 29 to 12 ms (deep); =conf= 31 to 21 ms, =zzzz= 20 to 14 ms on deep.
+*Heartbeat:* =heartbeat()= looks at =finished= and =cancel= before it waits, so a
+query that is over before the thread first runs leaves it nothing to sleep
+through (0.3.3: the whole 2 s, held by the thread scope), and a failed beat ends
+the thread at once (0.3.3: after another interval). *Sender:* =send_when_due=
+sleeps on a =Condvar= until the next snapshot is due (60 ms, then every 100) or
+a batch is merged, and =Finish= wakes it when the providers are done, even
+by a panic. Tests: the heartbeat thread started after the query ended (and after
+a cancel) exits within 500 ms where it would take the 3 s interval, a
+failed beat cancels and ends the thread, beats keep coming until done; the sender
+exits at the providers' finish (median under 3 ms over 25 runs; the poll's
+median was about 5), a late-started sender returns at once, the first snapshot
+goes out at its due time (median slip under 3 ms; the poll's was about 5), and an
+end-to-end query adds under 3 ms (median) to its provider's time (0.3.3: 7.3 ms
+in every run; checked by running the test against the 0.3.3 engine).

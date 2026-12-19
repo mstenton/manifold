@@ -47,6 +47,57 @@ pub struct Snapshot {
     pub ranks: Vec<Rank>,
 }
 
+/// Send the list when it is due, whether or not a batch has just arrived: a
+/// slow provider must not keep what the others found waiting. Sleeps until the
+/// next snapshot is due (or, with nothing to send, until a batch is merged),
+/// and returns as soon as `finished` is set and `wake` notified, not at the next
+/// tick of a poll.
+fn send_when_due(
+    list: &std::sync::Mutex<Merged<'_>>,
+    wake: &std::sync::Condvar,
+    finished: &std::sync::atomic::AtomicBool,
+    cancel: &Cancel,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut list_guard = list.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        // Checked with the lock held: whoever sets `finished` then takes the
+        // lock to notify cannot slip in between this check and the wait.
+        if finished.load(SeqCst) || cancel.is_cancelled() {
+            return;
+        }
+        match list_guard.until_due() {
+            Some(left) if left.is_zero() => list_guard.send_if_due(),
+            Some(left) => {
+                list_guard = wake
+                    .wait_timeout(list_guard, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            None => {
+                list_guard = wake.wait(list_guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+}
+
+/// Says the providers are done, and wakes the sender, however the query ends
+/// (a panic included, which would otherwise leave the sender waiting).
+struct Finish<'a, 'b> {
+    list: &'a std::sync::Mutex<Merged<'b>>,
+    wake: &'a std::sync::Condvar,
+    finished: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Drop for Finish<'_, '_> {
+    fn drop(&mut self) {
+        self.finished
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _held = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        self.wake.notify_all();
+    }
+}
+
 /// The list being built, and when to tell the client about it.
 struct Merged<'a> {
     ranked: Vec<Ranked>,
@@ -97,6 +148,18 @@ impl<'a> Merged<'a> {
             }
         }
         self.dirty = true;
+    }
+
+    /// How long until a changed list may be sent: `None` when nothing is
+    /// waiting to be sent, zero when it is due now.
+    fn until_due(&self) -> Option<Duration> {
+        if !self.dirty {
+            return None;
+        }
+        Some(match self.last_sent {
+            None => FIRST_SNAPSHOT.saturating_sub(self.started.elapsed()),
+            Some(at) => SNAPSHOT_EVERY.saturating_sub(at.elapsed()),
+        })
     }
 
     fn send_if_due(&mut self) {
@@ -437,16 +500,14 @@ impl Engine {
         let mut scorer = Scorer::new(&query.text);
         let list = std::sync::Mutex::new(Merged::new(emit));
         let finished = std::sync::atomic::AtomicBool::new(false);
+        let wake = std::sync::Condvar::new();
         std::thread::scope(|threads| {
-            // A slow provider must not keep what the others found waiting: this
-            // thread sends the list when it is due, whether or not a batch arrived.
-            threads.spawn(|| {
-                while !finished.load(std::sync::atomic::Ordering::Relaxed) && !cancel.is_cancelled()
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                    list.lock().unwrap_or_else(|e| e.into_inner()).send_if_due();
-                }
-            });
+            threads.spawn(|| send_when_due(&list, &wake, &finished, cancel));
+            let _finish = Finish {
+                list: &list,
+                wake: &wake,
+                finished: &finished,
+            };
             for provider in &self.registry.providers {
                 if cancel.is_cancelled() {
                     break;
@@ -459,6 +520,8 @@ impl Engine {
                     let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
                     list.merge(ranked, scoped, by, |item| self.decorate_or_note(item));
                     list.send_if_due();
+                    // A changed list may now be waiting for its time to come.
+                    wake.notify_all();
                 };
                 let mut sink = Sink::new(&mut take);
                 provider.query(&query, cancel, &mut sink);
@@ -481,7 +544,6 @@ impl Engine {
                     list.merge(ranked, scoped, by, |item| self.decorate_or_note(item));
                 }
             }
-            finished.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         let mut list = list.into_inner().unwrap_or_else(|e| e.into_inner());
         if !cancel.is_cancelled() {
@@ -825,5 +887,113 @@ impl Engine {
             checks.extend(i.diagnose());
         }
         checks
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Condvar, Mutex};
+
+    fn median(mut v: Vec<Duration>) -> Duration {
+        v.sort();
+        v[v.len() / 2]
+    }
+
+    /// The sender is waiting for a batch that may never come: how long after
+    /// the providers finish does it exit? (0.3.3 polled every 10 ms: about 5 ms
+    /// on average, up to 10.)
+    #[test]
+    fn the_sender_exits_when_the_providers_finish_not_at_the_next_tick() {
+        let mut took = Vec::new();
+        for _ in 0..25 {
+            let emit = |_: Snapshot| {};
+            let list = Mutex::new(Merged::new(&emit));
+            let (wake, finished, cancel) = (Condvar::new(), AtomicBool::new(false), Cancel::new());
+            let exit = Mutex::new(None);
+            let set_at = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    send_when_due(&list, &wake, &finished, &cancel);
+                    *exit.lock().unwrap() = Some(Instant::now());
+                });
+                // Let it start waiting, at a moment that is not a multiple of anything.
+                std::thread::sleep(Duration::from_millis(23));
+                let at = Instant::now();
+                drop(Finish {
+                    list: &list,
+                    wake: &wake,
+                    finished: &finished,
+                });
+                at
+            });
+            took.push(exit.lock().unwrap().unwrap().duration_since(set_at));
+        }
+        let m = median(took.clone());
+        assert!(m < Duration::from_millis(3), "median {m:?} of {took:?}");
+    }
+
+    /// A sender that starts after the providers are done does not wait at all.
+    #[test]
+    fn a_sender_that_starts_late_returns_at_once() {
+        let emit = |_: Snapshot| {};
+        let list = Mutex::new(Merged::new(&emit));
+        let (wake, finished, cancel) = (Condvar::new(), AtomicBool::new(true), Cancel::new());
+        let started = Instant::now();
+        send_when_due(&list, &wake, &finished, &cancel);
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    /// A changed list is sent when it is due (60 ms after the query started),
+    /// not at the first 10 ms tick after that.
+    #[test]
+    fn the_first_snapshot_goes_out_when_it_is_due() {
+        let mut slips = Vec::new();
+        for _ in 0..15 {
+            let sent = Mutex::new(None);
+            let emit = |_: Snapshot| {
+                sent.lock().unwrap().get_or_insert(Instant::now());
+            };
+            let list = Mutex::new(Merged::new(&emit));
+            let (wake, finished, cancel) = (Condvar::new(), AtomicBool::new(false), Cancel::new());
+            let started = list.lock().unwrap().started;
+            std::thread::scope(|scope| {
+                scope.spawn(|| send_when_due(&list, &wake, &finished, &cancel));
+                // A batch arrives early; its snapshot is not due yet.
+                std::thread::sleep(Duration::from_millis(7));
+                {
+                    let mut l = list.lock().unwrap();
+                    let item = crate::model::Item::new("a", "d", "t", "a");
+                    let candidate = Candidate::new(item);
+                    let rank = Rank::new(0, Rating::NONE, 0, 0, 0);
+                    l.merge(
+                        vec![Ranked::new(candidate, rank)],
+                        false,
+                        Order::Stable,
+                        |_| {},
+                    );
+                    wake.notify_all();
+                }
+                while sent.lock().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                drop(Finish {
+                    list: &list,
+                    wake: &wake,
+                    finished: &finished,
+                });
+            });
+            let at = sent.lock().unwrap().unwrap();
+            slips.push(at.duration_since(started).saturating_sub(FIRST_SNAPSHOT));
+        }
+        let m = median(slips.clone());
+        assert!(
+            m < Duration::from_millis(3),
+            "median slip {m:?} of {slips:?}"
+        );
+        assert!(
+            slips.iter().all(|s| *s < Duration::from_millis(60)),
+            "{slips:?}"
+        );
     }
 }
