@@ -642,9 +642,24 @@ When roots overlap, every hit is still collected and merged before the cut:
 one file can be a hit under two roots, and the better of the two must win even
 if a heap had already dropped it. That is the 0.3.3 code, kept for the one case
 that needs it. Paths compare by component without building a =PathBuf=
-(=cmp_paths=, tested against =PathBuf::cmp= over 50,000 pairs and several roots).
+(=cmp_paths=, tested against =PathBuf::cmp= over some 300,000 pairs and five roots).
 Equivalence: =plugins/filesystem/tests/selection.rs= (an exhaustive model written
 the 0.3.3 way, against the provider through the engine in stable order, on five
 root configurations including nested and repeated roots, nine texts, seven cut
 sizes: the set of kept ids and the partial flag), checked to fail when the heap
 comparison or the path comparison is mutated; the golden test unchanged.
+
+** Step 3 result (sort once): dropped, no measurable effect
+Built and proven equivalent, then measured: shallow columns are within noise of
+step 2 (=c= 100.9 to 101.0, =co= 70.7 to 70.8, =conf= 21.0 to 20.9 ms); deep =c= and
+=co= each moved one 10 ms tick (131.1 to 121.3, 91.2 to 81.2), which is the size of
+the harness's own resolution until step 6 removes the 10 ms sender poll, and
+peak RSS did not move. It does what the review said it would: the sorts it
+removes are over at most 200 items per batch, against 488,000 entries scanned, so
+the cost is microseconds. By the rule of this patch it is not shipped. The work
+(unsorted provider offers, =Ranked.depth= and the per-comparison character count
+and domain clones removed, tests proving the old and new comparators order
+20,000 generated results identically and that offer order cannot show) is kept
+on the local branch =drop/step3-sort-once= (one commit). I will re-measure it
+once step 6 gives the timings a finer resolution, and say so if that changes
+the answer.
