@@ -563,34 +563,34 @@ KiB). One column is added after every step. Every query time is a multiple of
 10 ms in the baseline: the engine's 10 ms sender poll (step 6) is in each one.
 
 Shallow (488,000 entries):
-| measure              |  v0.3.3 |   step1 |   step2 |  step4a |
-|----------------------+---------+---------+---------+---------|
-| first batch          |    18.8 |    18.6 |    18.4 |    18.4 |
-| complete index       |   369.8 |   339.7 |   344.5 |   339.9 |
-| query c              |   151.1 |   141.5 |   100.9 |   100.9 |
-| query co             |   151.2 |   111.1 |    70.7 |    70.7 |
-| query conf           |   131.2 |    31.0 |    21.0 |    20.9 |
-| query config         |   131.1 |    20.8 |    20.8 |    20.8 |
-| query cfg            |   131.1 |    30.9 |    20.9 |    21.0 |
-| query zzzz           |   130.8 |    10.2 |    10.3 |    10.2 |
-| browse 20k           |    72.3 |    62.7 |    63.6 |    66.6 |
-| browse 20k, filtered |    54.3 |    43.5 |    43.7 |    53.6 |
-| peak RSS             |   81232 |   81632 |   77860 |   78048 |
+| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |
+|----------------------+---------+---------+---------+---------+---------|
+| first batch          |    18.8 |    18.6 |    18.4 |    18.4 |    18.3 |
+| complete index       |   369.8 |   339.7 |   344.5 |   339.9 |    71.0 |
+| query c              |   151.1 |   141.5 |   100.9 |   100.9 |   111.0 |
+| query co             |   151.2 |   111.1 |    70.7 |    70.7 |    80.8 |
+| query conf           |   131.2 |    31.0 |    21.0 |    20.9 |    31.1 |
+| query config         |   131.1 |    20.8 |    20.8 |    20.8 |    21.0 |
+| query cfg            |   131.1 |    30.9 |    20.9 |    21.0 |    30.9 |
+| query zzzz           |   130.8 |    10.2 |    10.3 |    10.2 |    20.3 |
+| browse 20k           |    72.3 |    62.7 |    63.6 |    66.6 |    61.9 |
+| browse 20k, filtered |    54.3 |    43.5 |    43.7 |    53.6 |    43.6 |
+| peak RSS             |   81232 |   81632 |   77860 |   78048 |   78716 |
 
 Deep (488,000 entries):
-| measure              |  v0.3.3 |   step1 |   step2 |  step4a |
-|----------------------+---------+---------+---------+---------|
-| first batch          |    39.2 |    38.8 |    39.2 |    39.3 |
-| complete index       |   284.7 |   267.0 |   267.2 |   268.6 |
-| query c              |   191.4 |   171.2 |   131.1 |   131.1 |
-| query co             |   181.4 |   131.1 |    91.2 |    90.9 |
-| query conf           |   171.3 |    41.0 |    31.1 |    31.2 |
-| query config         |   171.4 |    31.0 |    31.0 |    31.2 |
-| query cfg            |   171.3 |    41.0 |    31.0 |    31.2 |
-| query zzzz           |   171.2 |    20.3 |    20.3 |    20.4 |
-| browse 20k           |    78.5 |    66.8 |    64.4 |    69.1 |
-| browse 20k, filtered |    54.9 |    54.4 |    54.3 |    54.7 |
-| peak RSS             |   81432 |   81484 |   86976 |   86932 |
+| measure              |  v0.3.3 |   step1 |   step2 |  step4a |  step4b |
+|----------------------+---------+---------+---------+---------+---------|
+| first batch          |    39.2 |    38.8 |    39.2 |    39.3 |    28.5 |
+| complete index       |   284.7 |   267.0 |   267.2 |   268.6 |    78.4 |
+| query c              |   191.4 |   171.2 |   131.1 |   131.1 |   131.7 |
+| query co             |   181.4 |   131.1 |    91.2 |    90.9 |    90.8 |
+| query conf           |   171.3 |    41.0 |    31.1 |    31.2 |    31.0 |
+| query config         |   171.4 |    31.0 |    31.0 |    31.2 |    31.0 |
+| query cfg            |   171.3 |    41.0 |    31.0 |    31.2 |    31.0 |
+| query zzzz           |   171.2 |    20.3 |    20.3 |    20.4 |    20.3 |
+| browse 20k           |    78.5 |    66.8 |    64.4 |    69.1 |    61.7 |
+| browse 20k, filtered |    54.9 |    54.4 |    54.3 |    54.7 |    43.5 |
+| peak RSS             |   81432 |   81484 |   86976 |   86932 |   84748 |
 
 Step 0 also added =plugins/filesystem/tests/golden.rs= with
 =tests/golden/v0.3.3.txt= (464 queries, 12,081 lines, captured on the v0.3.3
@@ -677,3 +677,34 @@ not marked cut. Tests: =the_entry_limit_holds_for_the_last_short_chunk_too=,
 and in =walk.rs= the publish limit, eight publishers at once (2,400 offered, 500
 held), the end and the cut recorded together, and a walk stopped by dropping
 its index (it publishes nothing more and never claims to have finished).
+
+** Step 4b result (parallel walk)
+Helps a lot where it should: complete index 340 to 71 ms (shallow) and 268 to
+78 ms (deep), about 4.8x and 3.4x; first batch on deep 39 to 28 ms. Four
+workers, each directory read once (pass one to depth 4; pass two starts from
+the real folders met at depth 4; none, no pass two).
+*Query times on shallow moved up one 10 ms tick* (=c= 101 to 111, =zzzz= 10 to 20).
+Every query time is still quantised by the 10 ms sender poll, so I cannot tell
+a real change from a scan that now straddles a tick; the likely cause is
+entries allocated by four threads laid out less compactly. I will measure it
+at finer resolution after step 6 and fix it if it is real (candidates: copy
+each chunk's entries into one contiguous allocation before publishing).
+Deep did not move.
+
+Equivalence: =walk.rs= keeps the 0.3.3 serial two-pass walk as an oracle and
+compares the set of indexed paths (and that none is indexed twice) over a fixture
+built to break it: nested =.gitignore= and =.ignore= files at depths 1 to 7, a
+negation seven levels down, folders ignored by a file three levels above where
+pass two starts, symlinks (file, folder, broken, one at depth 4), a pipe and a
+socket, non-UTF-8 names, default-ignored names at depth 5 to 6, an extra
+pattern, and unreadable folders at depths 1, 4 and 5; for 1, 2, 4, 8 and 16
+workers and chunks of 1 to 2048. A mutation of where pass two starts is
+caught. The whole 488,000-entry shallow and deep trees match the oracle
+exactly (=cargo test --release -- --ignored whole_synthetic= with
+=BENCH_TREES=~/.cache/manifold-bench/trees=). The golden test passes with 1, 4
+and 8 workers. A tree that never reaches depth 4 needs one pass.
+
+*One difference, a fix:* an unreadable folder exactly at depth 4 is now counted
+for =doctor=. 0.3.3 took the error for one the first pass had already counted
+(the first pass stops at depth 4 and never reads that folder), so it was missed.
+The test asserts the new count is the old one plus exactly that folder.

@@ -65,6 +65,9 @@ impl Filesystem {
         let overlapping = distinct
             .iter()
             .any(|a| distinct.iter().any(|b| a != b && a.starts_with(b)));
+        // The walker threads are shared out over the roots.
+        let mut per_root = settings.limits.clone();
+        per_root.walk_workers = (settings.limits.walk_workers / distinct.len().max(1)).max(1);
         let roots = distinct
             .into_iter()
             .map(|root| {
@@ -73,7 +76,7 @@ impl Filesystem {
                 RootIndex::start(
                     root.clone(),
                     ignores,
-                    settings.limits.clone(),
+                    per_root.clone(),
                     Arc::clone(&walks_started),
                 )
             })

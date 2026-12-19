@@ -269,7 +269,7 @@ fn render(
     }
 }
 
-fn everything() -> String {
+fn everything(workers: usize) -> String {
     let dir = tempfile::tempdir().unwrap();
     // Resolve the temp dir, so ids and the root agree whatever /tmp is.
     let root: PathBuf = dir.path().canonicalize().unwrap();
@@ -295,6 +295,7 @@ fn everything() -> String {
     usage.record_at(root.join("gone/away.txt").to_str().unwrap(), FROZEN);
 
     let mut settings = Settings::new(Some(root.clone()));
+    settings.limits.walk_workers = workers;
     settings.extra_ignore = vec!["*.bin".into(), "tie9/".into()];
     let single = rig(settings, &usage);
     for by in [Order::Ranked, Order::Stable] {
@@ -344,6 +345,7 @@ fn everything() -> String {
 
     // The same file under overlapping and repeated roots is one result.
     let mut overlapping = Settings::new(Some(root.clone()));
+    overlapping.limits.walk_workers = workers;
     overlapping.roots = vec![
         root.clone(),
         root.join("d"),
@@ -370,6 +372,7 @@ fn everything() -> String {
 
     // Two disjoint roots, and a root list in the other order.
     let mut two = Settings::new(Some(root.clone()));
+    two.limits.walk_workers = workers;
     two.roots = vec![root.join("tie1"), root.join("a"), root.join("h")];
     let two_a = rig(two.clone(), &usage);
     two.roots.reverse();
@@ -392,6 +395,7 @@ fn everything() -> String {
     // A short cut and a small chunk, so partial and the cut are exercised
     // with many chunks.
     let mut small = Settings::new(Some(root.clone()));
+    small.limits.walk_workers = workers;
     small.limits.max_results = 7;
     small.limits.chunk_size = 5;
     let small = rig(small, &usage);
@@ -406,25 +410,29 @@ fn everything() -> String {
 
 #[test]
 fn the_answers_are_exactly_what_v0_3_3_gave() {
-    let got = everything();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v0.3.3.txt");
     if std::env::var_os("GOLDEN_UPDATE").is_some() {
-        std::fs::write(&path, &got).unwrap();
+        std::fs::write(&path, everything(4)).unwrap();
         return;
     }
     let want = std::fs::read_to_string(&path).expect("golden file is checked in");
-    if got != want {
-        // Say where, not only that.
-        let first = got
-            .lines()
-            .zip(want.lines())
-            .position(|(g, w)| g != w)
-            .unwrap_or_else(|| got.lines().count().min(want.lines().count()));
-        panic!(
-            "answers differ from v0.3.3 at line {}:\n  got:  {:?}\n  want: {:?}",
-            first + 1,
-            got.lines().nth(first),
-            want.lines().nth(first)
-        );
+    // The walk may run on any number of threads: chunks arrive in any order,
+    // and the answers must not show it.
+    for workers in [1, 4, 8] {
+        let got = everything(workers);
+        if got != want {
+            // Say where, not only that.
+            let first = got
+                .lines()
+                .zip(want.lines())
+                .position(|(g, w)| g != w)
+                .unwrap_or_else(|| got.lines().count().min(want.lines().count()));
+            panic!(
+                "{workers} workers: answers differ from v0.3.3 at line {}:\n  got:  {:?}\n  want: {:?}",
+                first + 1,
+                got.lines().nth(first),
+                want.lines().nth(first)
+            );
+        }
     }
 }
