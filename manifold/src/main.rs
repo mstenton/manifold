@@ -9,6 +9,7 @@ mod output;
 mod paths;
 mod rofi;
 mod signals;
+mod watch;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
@@ -83,6 +84,40 @@ enum Command {
         /// third: the characters `>echo hi`.)
         #[arg(long)]
         literal: bool,
+    },
+    /// Keep a question open and print what changes: item ids, or a query.
+    /// With `--json`, one line per change, each naming its id.
+    ///
+    /// The first lines are everything there is now; after that only what
+    /// changes (a value, an item appearing or going away). Ctrl-C ends it. If
+    /// the daemon restarts or hangs, it says so, reconnects and goes on.
+    Watch {
+        /// Item ids to watch (from `list` or `search`).
+        #[arg(conflicts_with_all = ["query", "domain", "scope"])]
+        ids: Vec<String>,
+        /// Watch a query instead: these words (none is fine with `--domain`).
+        #[arg(long, num_args = 0.., value_name = "WORDS")]
+        query: Option<Vec<String>>,
+        /// With a query: only providers of this domain (apps, files, metrics...).
+        #[arg(long)]
+        domain: Option<String>,
+        /// With a query: look inside this item.
+        #[arg(long, value_name = "ITEM")]
+        scope: Option<String>,
+        /// With a query: match the words exactly as typed (no prefix expansion).
+        #[arg(long)]
+        literal: bool,
+        /// With a query: `stable` (the default) or `ranked`.
+        #[arg(long, value_enum, default_value = "stable")]
+        order: OrderArg,
+        /// The slowest rate you need, for example 500ms or 2s (default 1s, at
+        /// least 100ms). Changes closer together than this are sent as one.
+        #[arg(long, value_name = "DURATION")]
+        interval: Option<String>,
+        /// How long without a word from the daemon counts as lost (default
+        /// 10s, at least 3s: the daemon says it is alive every 2s).
+        #[arg(long, value_name = "DURATION")]
+        silence: Option<String>,
     },
     /// One item by id, with its actions.
     Item {
@@ -203,6 +238,28 @@ fn run(cli: Cli) -> Result<(), String> {
             output::items(&result, cli.json, explain);
             Ok(())
         }
+        Command::Watch {
+            ids,
+            query,
+            domain,
+            scope,
+            literal,
+            order,
+            interval,
+            silence,
+        } => watch::run(
+            watch::Args {
+                ids,
+                query,
+                domain,
+                scope,
+                literal,
+                order: order.into(),
+                interval,
+                silence,
+            },
+            cli.json,
+        ),
         Command::Item { id } => {
             let item = connect::connect()?.item(&id).map_err(|e| e.to_string())?;
             output::item(&id, item.as_ref(), cli.json);

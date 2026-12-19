@@ -116,6 +116,12 @@ impl Client {
         }
     }
 
+    /// Whether a message is already here, read from the socket or kept aside:
+    /// then `recv` will not wait, and polling the socket would miss it.
+    pub fn buffered(&self) -> bool {
+        !self.backlog.is_empty() || !self.reader.buffer().is_empty()
+    }
+
     /// Change how long silence is tolerated by [`recv`](Self::recv) and every
     /// call built on it.
     pub fn set_silence(&mut self, silence: Duration) -> io::Result<()> {
