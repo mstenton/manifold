@@ -830,3 +830,43 @@ fn deliberate_exclusions_are_not_errors_or_counted() {
     assert!(outcome.error.is_none() && !outcome.partial);
     assert!(!items.iter().any(|i| i.label == "broken"));
 }
+
+#[test]
+fn the_entry_limit_holds_for_the_last_short_chunk_too() {
+    // Seven entries, limit five, chunk four: 0.3.3 kept all seven and did not
+    // say the walk was cut.
+    let only = Home {
+        dir: tempfile::tempdir().unwrap(),
+    };
+    for n in 0..7 {
+        only.write(&format!("x{n}"), "");
+    }
+    let mut settings = only.settings();
+    settings.limits.max_entries = 5;
+    settings.limits.chunk_size = 4;
+    let r = rig(settings);
+    r.ready();
+    let (items, outcome) = r.query(None, "x");
+    assert_eq!(items.len(), 5, "no more than the limit are indexed");
+    assert!(outcome.partial, "and the list says it was cut");
+}
+
+#[test]
+fn a_walk_that_ends_exactly_at_the_limit_was_not_cut() {
+    let only = Home {
+        dir: tempfile::tempdir().unwrap(),
+    };
+    for n in 0..5 {
+        only.write(&format!("x{n}"), "");
+    }
+    for chunk_size in [2, 4, 5, 6] {
+        let mut settings = only.settings();
+        settings.limits.max_entries = 5;
+        settings.limits.chunk_size = chunk_size;
+        let r = rig(settings);
+        r.ready();
+        let (items, outcome) = r.query(None, "x");
+        assert_eq!(items.len(), 5, "chunk {chunk_size}");
+        assert!(!outcome.partial, "chunk {chunk_size}: nothing was left out");
+    }
+}

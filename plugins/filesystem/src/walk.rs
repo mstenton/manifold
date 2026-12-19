@@ -63,24 +63,73 @@ pub struct Entry {
 }
 
 /// One walk, finished or in progress.
+///
+/// Everything a reader needs to agree on lives in one place, [`Progress`],
+/// behind one lock, and only [`Build::publish`] and [`Build::finish`] change
+/// it: the chunks found, how many entries that is, and (once, together) how the
+/// walk ended.
 #[derive(Default)]
 struct Build {
-    chunks: Mutex<Vec<Arc<Vec<Entry>>>>,
-    count: AtomicUsize,
-    finished: AtomicBool,
-    /// Stopped at `max_entries`.
-    truncated: AtomicBool,
+    progress: Mutex<Progress>,
     /// Entries the walk could not read (a folder it was not allowed into).
     unreadable: AtomicUsize,
-    took: Mutex<Option<Duration>>,
     /// Hashes of every relative path, made on first use (see
     /// [`RootIndex::has`]); only for a finished, untruncated walk.
     paths: std::sync::OnceLock<std::collections::HashSet<u64>>,
 }
 
+#[derive(Default)]
+struct Progress {
+    chunks: Vec<Arc<Vec<Entry>>>,
+    /// Entries in `chunks`.
+    count: usize,
+    /// Set once, when the walk is over.
+    ended: Option<Ended>,
+}
+
+struct Ended {
+    took: Duration,
+    /// Stopped at `max_entries`, with entries left out.
+    truncated: bool,
+}
+
+impl Build {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Add a chunk, never going past `max` entries in all. Returns `false` when
+    /// some of `chunk` did not fit (the rest is dropped, and the walk should
+    /// stop): the limit holds for every chunk, the short last one included, and
+    /// whoever else is publishing at the same moment.
+    fn publish(&self, mut chunk: Vec<Entry>, max: usize) -> bool {
+        let mut progress = self.lock();
+        let room = max.saturating_sub(progress.count);
+        let fits = chunk.len() <= room;
+        chunk.truncate(room);
+        if !chunk.is_empty() {
+            progress.count += chunk.len();
+            progress.chunks.push(Arc::new(chunk));
+        }
+        fits
+    }
+
+    /// Record how the walk ended. The list is complete only if it did not stop
+    /// at the limit; both are recorded in one step, so a reader never sees one
+    /// without the other.
+    fn finish(&self, took: Duration, truncated: bool) {
+        self.lock().ended = Some(Ended { took, truncated });
+    }
+}
+
+/// What the index holds: the build queries read, and a refresh in progress.
+/// The first build is visible from the start (a partial list while it walks);
+/// a refresh replaces it only when it is complete.
 struct State {
-    current: Option<(Arc<Build>, Instant)>,
-    building: Option<Arc<Build>>,
+    visible: Arc<Build>,
+    /// When the visible build finished (`None` while the first is walking).
+    done_at: Option<Instant>,
+    refresh: Option<Arc<Build>>,
 }
 
 struct Shared {
@@ -117,16 +166,16 @@ impl RootIndex {
             limits,
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
-                    current: None,
-                    building: None,
+                    visible: Arc::new(Build::default()),
+                    done_at: None,
+                    refresh: None,
                 }),
                 shutdown: AtomicBool::new(false),
             }),
             walks_started,
         };
-        let mut state = index.lock();
-        index.begin_walk(&mut state);
-        drop(state);
+        let first = Arc::clone(&index.lock().visible);
+        index.begin_walk(first);
         index
     }
 
@@ -134,9 +183,7 @@ impl RootIndex {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn begin_walk(&self, state: &mut State) {
-        let build = Arc::new(Build::default());
-        state.building = Some(Arc::clone(&build));
+    fn begin_walk(&self, build: Arc<Build>) {
         self.walks_started.fetch_add(1, Ordering::SeqCst);
         let job = WalkJob {
             root: self.root.clone(),
@@ -153,28 +200,17 @@ impl RootIndex {
     pub fn view(&self) -> View {
         let mut state = self.lock();
         let stale = state
-            .current
-            .as_ref()
-            .is_some_and(|(_, done)| done.elapsed() >= self.limits.refresh_after);
-        if stale && state.building.is_none() {
-            self.begin_walk(&mut state);
+            .done_at
+            .is_some_and(|done| done.elapsed() >= self.limits.refresh_after);
+        if stale && state.refresh.is_none() {
+            let build = Arc::new(Build::default());
+            state.refresh = Some(Arc::clone(&build));
+            self.begin_walk(build);
         }
-        let build = match &state.current {
-            Some((build, _)) => build,
-            None => state
-                .building
-                .as_ref()
-                .expect("a walk is always running or done"),
-        };
-        let complete =
-            build.finished.load(Ordering::SeqCst) && !build.truncated.load(Ordering::SeqCst);
+        let progress = state.visible.lock();
         View {
-            chunks: build
-                .chunks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
-            complete,
+            chunks: progress.chunks.clone(),
+            complete: progress.ended.as_ref().is_some_and(|e| !e.truncated),
         }
     }
 
@@ -186,15 +222,16 @@ impl RootIndex {
     pub fn has(&self, rel: &str) -> Option<bool> {
         let build = {
             let state = self.lock();
-            let (build, _) = state.current.as_ref()?;
-            Arc::clone(build)
+            state.done_at?;
+            Arc::clone(&state.visible)
         };
-        if build.truncated.load(Ordering::SeqCst) {
+        if build.lock().ended.as_ref().is_none_or(|e| e.truncated) {
             return None;
         }
         let paths = build.paths.get_or_init(|| {
-            let chunks = build.chunks.lock().unwrap_or_else(|e| e.into_inner());
-            chunks
+            let progress = build.lock();
+            progress
+                .chunks
                 .iter()
                 .flat_map(|c| c.iter())
                 .map(|e| hash_of(&e.rel))
@@ -206,28 +243,24 @@ impl RootIndex {
     /// For `doctor`: what the walk is doing.
     pub fn describe(&self) -> Described {
         let state = self.lock();
-        match (&state.current, &state.building) {
-            (Some((build, done)), building) => Described::Ready {
-                entries: build.count.load(Ordering::SeqCst),
-                took: build
-                    .took
-                    .lock()
-                    .map(|t| t.unwrap_or_default())
-                    .unwrap_or_default(),
+        let progress = state.visible.lock();
+        match (&progress.ended, state.done_at) {
+            (Some(ended), Some(done)) => Described::Ready {
+                entries: progress.count,
+                took: ended.took,
                 age: done.elapsed(),
-                truncated: build.truncated.load(Ordering::SeqCst),
-                refreshing: building.is_some(),
-                unreadable: build.unreadable.load(Ordering::SeqCst),
+                truncated: ended.truncated,
+                refreshing: state.refresh.is_some(),
+                unreadable: state.visible.unreadable.load(Ordering::SeqCst),
             },
-            (None, Some(build)) => Described::Walking {
-                entries: build.count.load(Ordering::SeqCst),
+            _ => Described::Walking {
+                entries: progress.count,
             },
-            (None, None) => Described::Walking { entries: 0 },
         }
     }
 
     pub fn is_ready(&self) -> bool {
-        self.lock().current.is_some()
+        self.lock().done_at.is_some()
     }
 }
 
@@ -270,6 +303,7 @@ impl WalkJob {
     fn run(self) {
         let started = Instant::now();
         let mut batch: Vec<Entry> = Vec::with_capacity(self.limits.chunk_size);
+        let mut truncated = false;
         'phases: for phase in [Phase::Shallow, Phase::Deep] {
             for entry in self.walker(phase).build() {
                 if self.shared.shutdown.load(Ordering::Relaxed) {
@@ -302,38 +336,33 @@ impl WalkJob {
                     continue;
                 };
                 batch.push(found);
-                if batch.len() >= self.limits.chunk_size {
-                    self.flush(&mut batch);
-                    if self.build.count.load(Ordering::SeqCst) >= self.limits.max_entries {
-                        self.build.truncated.store(true, Ordering::SeqCst);
-                        break 'phases;
-                    }
+                if batch.len() >= self.limits.chunk_size && !self.flush(&mut batch) {
+                    truncated = true;
+                    break 'phases;
                 }
             }
         }
-        self.flush(&mut batch);
-        *self.build.took.lock().unwrap_or_else(|e| e.into_inner()) = Some(started.elapsed());
-        self.build.finished.store(true, Ordering::SeqCst);
+        truncated |= !self.flush(&mut batch);
+        self.build.finish(started.elapsed(), truncated);
         // Promote: this walk is now the one queries use.
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.current = Some((Arc::clone(&self.build), Instant::now()));
-        state.building = None;
+        state.visible = Arc::clone(&self.build);
+        state.done_at = Some(Instant::now());
+        state.refresh = None;
     }
 
-    fn flush(&self, batch: &mut Vec<Entry>) {
+    /// Publish what has been found. `false`: the entry limit cut it short.
+    fn flush(&self, batch: &mut Vec<Entry>) -> bool {
         if batch.is_empty() {
-            return;
+            return true;
         }
-        let chunk = Arc::new(std::mem::take(batch));
-        self.build.count.fetch_add(chunk.len(), Ordering::SeqCst);
-        self.build
-            .chunks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(chunk);
+        let fits = self
+            .build
+            .publish(std::mem::take(batch), self.limits.max_entries);
         if !self.limits.chunk_pause.is_zero() {
             std::thread::sleep(self.limits.chunk_pause);
         }
+        fits
     }
 
     fn walker(&self, phase: Phase) -> WalkBuilder {
@@ -393,4 +422,114 @@ fn entry_for(root: &Path, entry: &ignore::DirEntry) -> Option<Entry> {
         rel: rel.into(),
         is_dir,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(n: usize) -> Vec<Entry> {
+        (0..n)
+            .map(|i| Entry {
+                rel: format!("e{i}").into(),
+                is_dir: false,
+            })
+            .collect()
+    }
+
+    fn held(build: &Build) -> (usize, usize) {
+        let progress = build.lock();
+        (
+            progress.count,
+            progress.chunks.iter().map(|c| c.len()).sum(),
+        )
+    }
+
+    #[test]
+    fn a_chunk_that_does_not_fit_is_cut_at_the_limit_and_says_so() {
+        // Seven entries, limit five, chunk four: the second chunk is cut.
+        let build = Build::default();
+        assert!(build.publish(entries(4), 5));
+        assert!(!build.publish(entries(3), 5));
+        assert_eq!(held(&build), (5, 5));
+        // A chunk that lands exactly on the limit lost nothing.
+        let build = Build::default();
+        assert!(build.publish(entries(4), 5));
+        assert!(build.publish(entries(1), 5));
+        assert_eq!(held(&build), (5, 5));
+        // Once full, anything more is dropped and reported.
+        assert!(!build.publish(entries(1), 5));
+        assert_eq!(held(&build), (5, 5));
+    }
+
+    #[test]
+    fn publishers_at_once_never_pass_the_limit() {
+        let build = Arc::new(Build::default());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (build, dropped) = (Arc::clone(&build), Arc::clone(&dropped));
+                std::thread::spawn(move || {
+                    for _ in 0..100 {
+                        if !build.publish(entries(3), 500) {
+                            dropped.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        // 2,400 offered, room for 500: exactly 500 held, in whole entries, and
+        // the chunk that straddled the limit was the only partial one.
+        assert_eq!(held(&build), (500, 500));
+        assert!(dropped.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn the_end_of_a_walk_and_whether_it_was_cut_are_recorded_together() {
+        let build = Build::default();
+        assert!(build.lock().ended.is_none());
+        build.finish(Duration::from_millis(5), true);
+        let progress = build.lock();
+        let ended = progress.ended.as_ref().unwrap();
+        assert!(ended.truncated);
+        assert_eq!(ended.took, Duration::from_millis(5));
+    }
+
+    #[test]
+    fn a_walk_stops_when_its_index_is_dropped_and_leaves_a_consistent_build() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..400 {
+            std::fs::write(dir.path().join(format!("f{n:03}")), "").unwrap();
+        }
+        let limits = Limits {
+            chunk_size: 10,
+            chunk_pause: Duration::from_millis(10),
+            ..Limits::default()
+        };
+        let (ignores, _) = crate::rules::build(dir.path(), &[]);
+        let index = RootIndex::start(
+            dir.path().to_path_buf(),
+            ignores,
+            limits,
+            Arc::new(AtomicUsize::new(0)),
+        );
+        while index.view().chunks.len() < 3 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let build = Arc::clone(&index.lock().visible);
+        drop(index);
+        std::thread::sleep(Duration::from_millis(150));
+        let (count, total) = held(&build);
+        assert_eq!(count, total, "what was published is whole");
+        assert!(count < 400, "stopped early, at {count}");
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(held(&build).0, count, "and published nothing more");
+        assert!(
+            build.lock().ended.is_none(),
+            "it never claims to have finished"
+        );
+    }
 }
