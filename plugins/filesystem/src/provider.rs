@@ -4,7 +4,9 @@ use crate::listing;
 use crate::rules;
 use crate::walk::{Described, Limits, RootIndex};
 use manifold_core::protocol::{Check, CheckState};
-use manifold_core::{Cancel, Candidate, Class, Item, Provider, Query, Rank, Scorer, Sink};
+use manifold_core::{
+    Cancel, Candidate, Class, Item, Live, Provider, Query, Rank, Scorer, Sink, Watching,
+};
 use manifold_domains::files;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -355,6 +357,27 @@ impl Provider for Filesystem {
             return None;
         }
         listing::item_for(path, meta.is_dir(), self.home.as_deref())
+    }
+
+    /// What is on disk changes under us, and nothing tells us: a folder that
+    /// is browsed, or a file that is watched, is read again at the watcher's
+    /// pace (no faster than once a second). A search of the index is not
+    /// re-asked: the index is built once.
+    fn live(&self, what: Watching<'_>) -> Live {
+        let on_disk = match what {
+            Watching::Item(id) => Path::new(id).is_absolute(),
+            Watching::Query(q) => q
+                .scope
+                .as_deref()
+                .is_some_and(|s| Path::new(s).is_absolute()),
+        };
+        if on_disk {
+            Live::Sampled {
+                every: std::time::Duration::from_secs(1),
+            }
+        } else {
+            Live::Static
+        }
     }
 
     fn parent(&self, id: &str) -> Option<String> {

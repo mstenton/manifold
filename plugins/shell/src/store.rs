@@ -7,10 +7,19 @@
 
 use crate::capture::Capture;
 use crate::history::History;
+use manifold_core::Bell;
 use manifold_domains::commands::state;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn ring(bell: &Mutex<Option<Bell>>) {
+    // Cloned out so nothing is rung with the lock held.
+    let bell = bell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(bell) = bell {
+        bell.ring();
+    }
+}
 
 /// How many ended invocations are remembered (running ones are always kept).
 pub const KEEP_ENDED: usize = 50;
@@ -40,6 +49,9 @@ pub struct Run {
 }
 
 pub struct Store {
+    /// Rung when a run starts, ends or lets go of its output pipe (what a
+    /// watcher of runs wants to hear); handed over by the provider.
+    bell: Arc<Mutex<Option<Bell>>>,
     /// Names this store, and so this daemon's runs: random, never reused by
     /// another store even when it starts in the same second. Part of every run
     /// id, which clients must treat as opaque.
@@ -150,7 +162,19 @@ impl Store {
             incarnation: incarnation(clock),
             inner: Mutex::default(),
             history,
+            bell: Arc::default(),
         }
+    }
+
+    /// Keep the bell the core handed over; the new provider after a reload
+    /// hands over the new one (the store outlives a reload).
+    pub fn set_bell(&self, bell: Bell) {
+        *self.bell.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell);
+    }
+
+    /// Tell the core that something about the runs changed.
+    fn ring(&self) {
+        ring(&self.bell);
     }
 
     /// The commands run so far, across restarts.
@@ -182,10 +206,17 @@ impl Store {
             holds_output: false,
             stopping: false,
         });
-        if let Some(capture) = capture {
-            inner.captures.push((id.clone(), capture));
+        if let Some(capture) = &capture {
+            inner.captures.push((id.clone(), Arc::clone(capture)));
         }
         inner.forget_old();
+        drop(inner);
+        if let Some(capture) = capture {
+            // The run's own text changes when the pipe it holds closes.
+            let bell = Arc::clone(&self.bell);
+            capture.when_complete(move || ring(&bell));
+        }
+        self.ring();
         id
     }
 
@@ -206,6 +237,8 @@ impl Store {
             }
         }
         inner.forget_old();
+        drop(inner);
+        self.ring();
     }
 
     /// The shell could not be waited for: the run is over, how it ended is not
@@ -225,6 +258,8 @@ impl Store {
             inner.note(format!("could not wait for `{line}`: {reason}"));
         }
         inner.forget_old();
+        drop(inner);
+        self.ring();
     }
 
     /// Remember something that went wrong, for `doctor`.

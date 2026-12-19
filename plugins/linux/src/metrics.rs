@@ -3,11 +3,13 @@
 use crate::cpu::Cpu;
 use crate::{parse, sensors};
 use manifold_core::protocol::Check;
-use manifold_core::{Cancel, Candidate, Item, Provider, Query, Sink};
+use manifold_core::{Cancel, Candidate, Item, Live, Provider, Query, Sink, Watching};
 use manifold_domains::metrics::{DOMAIN, metric, quantity, unit};
 use serde_json::{Number, Value};
 use std::path::{Path, PathBuf};
 
+/// The shortest time between two readings.
+pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 pub const CPU_USE: &str = "metric:cpu.use";
 pub const MEMORY_USED: &str = "metric:memory.used";
 pub const MEMORY_TOTAL: &str = "metric:memory.total";
@@ -143,6 +145,30 @@ impl Provider for Metrics {
     /// An explicit lookup may wait for a CPU window (see [`Cpu::value`]).
     fn resolve(&self, id: &str) -> Option<Item> {
         self.item(id, true)
+    }
+
+    /// Everything here is a reading of the machine now, so it is sampled at
+    /// the pace of the fastest watcher, no faster than every 250 ms.
+    fn live(&self, what: Watching<'_>) -> Live {
+        let ours = match what {
+            Watching::Item(id) => Self::IDS.contains(&id),
+            Watching::Query(q) => {
+                q.scope.is_none()
+                    && (q.domain.as_deref() == Some(DOMAIN)
+                        || q.domain.is_none() && !q.text.trim().is_empty())
+            }
+        };
+        if ours {
+            Live::Sampled {
+                every: SAMPLE_EVERY,
+            }
+        } else {
+            Live::Static
+        }
+    }
+
+    fn sample(&self) {
+        Metrics::sample(self);
     }
 
     fn claimed_ids(&self) -> Vec<String> {

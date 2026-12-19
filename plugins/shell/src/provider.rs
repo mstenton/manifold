@@ -5,7 +5,7 @@
 use crate::capture::Lines;
 use crate::store::{Run, Store, now};
 use manifold_core::protocol::Check;
-use manifold_core::{Cancel, Candidate, Item, Prefix, Provider, Query, Sink};
+use manifold_core::{Bell, Cancel, Candidate, Item, Live, Prefix, Provider, Query, Sink, Watching};
 use manifold_domains::commands::{self as cmd, prop, state};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -316,6 +316,30 @@ impl Provider for Commands {
             cmd::PREFIX_DEFAULT,
             cmd::PROMPT_ID,
         )]
+    }
+
+    /// What changes is the runs: one run (or a page of its output) and the
+    /// lists that hold runs. A typed command, the prompt and a search that is
+    /// not about commands never change by themselves.
+    fn live(&self, what: Watching<'_>) -> Live {
+        let runs = match what {
+            Watching::Item(id) => {
+                let run = id.split_once('#').map_or(id, |(run, _)| run);
+                self.store.get(run).is_some()
+            }
+            Watching::Query(q) => {
+                q.domain.as_deref() == Some(cmd::DOMAIN)
+                    || q.scope.as_deref() == Some(cmd::PROMPT_ID)
+                    || q.scope
+                        .as_deref()
+                        .is_some_and(|s| self.store.get(s).is_some())
+            }
+        };
+        if runs { Live::Pushed } else { Live::Static }
+    }
+
+    fn attach(&self, bell: Bell) {
+        self.store.set_bell(bell);
     }
 
     fn diagnose(&self) -> Vec<Check> {

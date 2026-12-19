@@ -211,3 +211,51 @@ fn a_lookup_does_not_wait_while_a_sampler_is_running_and_a_stale_value_is_not_sh
     );
     assert!(prop_of(&item, prop::VALUE).is_none());
 }
+
+#[test]
+fn watched_through_the_hub_cpu_use_arrives_without_a_value_and_then_with_one() {
+    use manifold_core::engine::Target;
+    use manifold_core::watch::{Event, Hub};
+    let dir = machine(false);
+    let m = provider(&dir);
+    let engine = Arc::new(Engine::new(Registry::new().provider(m.clone()).unwrap()));
+    let shared = Arc::clone(&engine);
+    let hub = Hub::new(move || Arc::clone(&shared));
+    hub.attach(&engine);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = hub
+        .watch(
+            Target::Items(vec!["metric:cpu.use".into(), "metric:memory.used".into()]),
+            Duration::from_millis(100),
+            move |e| tx.send(e).is_ok(),
+        )
+        .unwrap();
+    let Event::Update(first) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+        panic!()
+    };
+    let cpu = |u: &manifold_core::watch::Update| {
+        u.changed
+            .iter()
+            .find(|c| c.item.id == "metric:cpu.use")
+            .map(|c| c.item.clone())
+    };
+    assert_eq!(first.seq, 1);
+    assert!(
+        prop_of(&cpu(&first).unwrap(), prop::VALUE).is_none(),
+        "no made-up first number"
+    );
+    assert_eq!(first.changed.len(), 2, "memory is there at once");
+    // The machine does some work; the sampler's next reading completes a window.
+    stat(dir.path(), 200, 1100);
+    let Event::Update(second) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(second.changed.len(), 1, "only CPU use changed");
+    assert_eq!(prop_of(&cpu(&second).unwrap(), prop::VALUE).unwrap(), 33.3);
+    drop(handle);
+    let end = Instant::now() + Duration::from_secs(2);
+    while hub.threads() > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(hub.threads(), 0, "the sampler ends with its last watch");
+}

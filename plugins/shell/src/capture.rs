@@ -17,6 +17,8 @@ pub const MAX_LINES: usize = 2000;
 pub struct Capture {
     buf: Mutex<Buf>,
     eof: AtomicBool,
+    /// Called once when the pipe closes (see [`Capture::when_complete`]).
+    on_complete: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Default)]
@@ -58,7 +60,28 @@ impl Capture {
                 Err(_) => break,
             }
         }
-        self.eof.store(true, Ordering::SeqCst);
+        // The hook is taken under its lock after the flag is set, and
+        // `when_complete` checks the flag under the same lock: one of the two
+        // sees the other, so the hook runs exactly once.
+        let hook = {
+            let mut slot = self.on_complete.lock().unwrap_or_else(|e| e.into_inner());
+            self.eof.store(true, Ordering::SeqCst);
+            slot.take()
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run `hook` when the pipe closes: now, if it already has.
+    pub fn when_complete(&self, hook: impl FnOnce() + Send + 'static) {
+        let mut slot = self.on_complete.lock().unwrap_or_else(|e| e.into_inner());
+        if self.eof.load(Ordering::SeqCst) {
+            drop(slot);
+            hook();
+        } else {
+            *slot = Some(Box::new(hook));
+        }
     }
 
     /// Every writer has closed the pipe: nothing more will arrive.
