@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "manifold"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "clap",
  "libc",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-core"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "libc",
  "nucleo-matcher",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-domains"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "manifold-core",
  "serde_json",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-lua"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "manifold-core",
  "manifold-domains",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-plugin-filesystem"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "ignore",
  "manifold-core",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-plugin-freedesktop"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "libc",
  "manifold-core",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-plugin-linux"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "manifold-core",
  "manifold-domains",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-plugin-shell"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "libc",
  "manifold-core",
