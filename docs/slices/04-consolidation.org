@@ -624,8 +624,9 @@ worker timing (it did on walk speed before; the final list does not).
 Helps, and most where it should: a query that matches few paths fell from 131 to
 10 ms (=zzzz=), =config= to 21 ms and =conf=/=cfg= to 31 ms on the shallow tree;
 =c= (matches everything) barely moves, as the review predicted. Equivalence:
-=the_ascii_precheck_never_changes_what_the_scorer_returns= (all words of up to two
-characters over a 15-character alphabet with capitals, Unicode that lowercases to
-ASCII, and dots and slashes, against about 3,400 paths: skip implies the scorer
+=the_ascii_precheck_never_changes_what_the_scorer_returns= (246 words (every one- and
+two-character word over a 15-character alphabet with capitals, Unicode that
+lowercases to ASCII, dots and slashes, plus a few multi-word and path words)
+against 3,619 strings of up to three characters: skip implies the scorer
 returns none, and the survivors are rated identically, in order), and the golden
 test unchanged.
