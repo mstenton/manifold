@@ -1,0 +1,15 @@
+[package]
+name = "manifold-plugin-linux"
+description = "Manifold plugin for the Linux kernel's own interfaces: CPU, memory and temperature from /proc and /sys."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+manifold-core = { path = "../../core" }
+manifold-domains = { path = "../../domains" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

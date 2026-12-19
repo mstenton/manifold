@@ -10,6 +10,7 @@ use manifold_domains::files::FilesAdapter;
 use manifold_lua as lua;
 use manifold_plugin_filesystem as filesystem;
 use manifold_plugin_freedesktop as freedesktop;
+use manifold_plugin_linux as linux;
 use manifold_plugin_shell as shell;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::PathBuf;
@@ -128,6 +129,7 @@ fn assemble(
             store: Some(Arc::clone(runs)),
         },
     )?;
+    let registry = linux::register(registry)?;
     let mut files = filesystem::Settings::new(paths::home());
     if let Some(roots) = &settings.file_roots {
         files.roots = roots.iter().map(PathBuf::from).collect();

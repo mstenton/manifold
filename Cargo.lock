@@ -364,6 +364,7 @@ dependencies = [
  "manifold-lua",
  "manifold-plugin-filesystem",
  "manifold-plugin-freedesktop",
+ "manifold-plugin-linux",
  "manifold-plugin-shell",
  "serde_json",
  "tempfile",
@@ -418,6 +419,16 @@ dependencies = [
  "manifold-core",
  "manifold-domains",
  "notify",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "manifold-plugin-linux"
+version = "0.4.0-dev"
+dependencies = [
+ "manifold-core",
+ "manifold-domains",
  "serde_json",
  "tempfile",
 ]

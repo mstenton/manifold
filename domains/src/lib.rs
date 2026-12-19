@@ -10,3 +10,4 @@
 pub mod apps;
 pub mod commands;
 pub mod files;
+pub mod metrics;
