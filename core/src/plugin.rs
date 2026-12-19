@@ -12,6 +12,7 @@ use crate::protocol::Check;
 use crate::rank::Candidate;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// What a client typed. Empty text means "show me your default list".
 /// `domain`, when set, limits the question to one domain; the core only asks
@@ -155,6 +156,59 @@ impl<'a> Sink<'a> {
     }
 }
 
+/// How a provider's answer can change by itself, for something being watched
+/// (see [`Provider::live`]). The core reads the declaration and obeys it; it
+/// never asks *how* a provider knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Live {
+    /// The answer does not change by itself: it is asked once (and again after
+    /// a reload).
+    Static,
+    /// The answer changes with time. The core asks again as often as a watcher
+    /// wants, but never more often than `every`, and calls
+    /// [`Provider::sample`] once per period for all the watchers together.
+    Sampled { every: Duration },
+    /// The provider says when something may have changed, by ringing the
+    /// [`Bell`] it was given in [`Provider::attach`].
+    Pushed,
+}
+
+/// What is being watched, as a provider sees it.
+#[derive(Debug, Clone, Copy)]
+pub enum Watching<'a> {
+    /// One item, by id.
+    Item(&'a str),
+    /// A query (a list).
+    Query(&'a Query),
+}
+
+/// How a provider tells the core that something it answers may have changed.
+/// Cheap, any thread, any number of times: rings that arrive close together
+/// make one new answer. Spurious rings are harmless.
+#[derive(Clone)]
+pub struct Bell(Arc<dyn Fn() + Send + Sync>);
+
+impl Bell {
+    pub fn new(ring: impl Fn() + Send + Sync + 'static) -> Self {
+        Bell(Arc::new(ring))
+    }
+
+    /// A bell nobody hears (nothing is watching, or no hub).
+    pub fn silent() -> Self {
+        Bell::new(|| {})
+    }
+
+    pub fn ring(&self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for Bell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Bell")
+    }
+}
+
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     /// Whether this provider has anything to say about `domain`. The core
@@ -206,6 +260,23 @@ pub trait Provider: Send + Sync {
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
+    /// Whether the answer to what is being watched changes by itself, and how
+    /// the core finds out. Asked of every provider for every watched id and
+    /// query, so it must be cheap (no I/O worth the name) and must say
+    /// [`Live::Static`] for what is not this provider's. The default is
+    /// `Static`: a provider that never says otherwise is asked once.
+    fn live(&self, _what: Watching<'_>) -> Live {
+        Live::Static
+    }
+    /// Take one fresh reading. Called by the core for a [`Live::Sampled`]
+    /// provider, once per period for *all* its watchers together (never once per
+    /// watch), and only while someone is watching; `query` and `resolve` then
+    /// answer from the latest reading. A provider that re-reads the world on
+    /// each question leaves this empty.
+    fn sample(&self) {}
+    /// Called whenever the core installs a new engine (at start and on each
+    /// reload) with the bell to ring. A [`Live::Pushed`] provider keeps it.
+    fn attach(&self, _bell: Bell) {}
 }
 
 pub trait Adapter: Send + Sync {

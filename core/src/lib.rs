@@ -19,12 +19,13 @@ pub mod rank;
 pub mod server;
 pub mod signal;
 pub mod usage;
+pub mod watch;
 
 pub use client::Client;
 pub use model::{Action, Context, Item, Param};
 pub use plugin::{
-    Adapter, Cancel, DefaultOverride, Integrator, Outcome, Prefix, Provider, Query, Registry, Sink,
-    id_clash,
+    Adapter, Bell, Cancel, DefaultOverride, Integrator, Live, Outcome, Prefix, Provider, Query,
+    Registry, Sink, Watching, id_clash,
 };
 pub use rank::{Candidate, Class, Order, Rank, Ranked, Rating, Scorer};
 pub use usage::Usage;

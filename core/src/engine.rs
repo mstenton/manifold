@@ -3,11 +3,27 @@
 //! or integrator.
 
 use crate::model::{Action, Context, Item};
-use crate::plugin::{Cancel, Outcome, Query, Registry, Sink, id_clash};
+use crate::plugin::{
+    Bell, Cancel, Live, Outcome, Provider, Query, Registry, Sink, Watching, id_clash,
+};
 use crate::protocol::{Check, Component, ScopeRef};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::rank::{Candidate, Order, Rank, Ranked, Rating, Scorer, compare, use_points_f};
+
+/// Of two declarations, the one that makes the core look more often: a
+/// sampled one (the shorter `every` wins) beats a pushed one beats static.
+fn stronger(a: Live, b: Live) -> Live {
+    match (a, b) {
+        (Live::Sampled { every: x }, Live::Sampled { every: y }) => {
+            Live::Sampled { every: x.min(y) }
+        }
+        (s @ Live::Sampled { .. }, _) | (_, s @ Live::Sampled { .. }) => s,
+        (Live::Pushed, _) | (_, Live::Pushed) => Live::Pushed,
+        _ => Live::Static,
+    }
+}
 
 pub struct Engine {
     registry: Registry,
@@ -634,6 +650,80 @@ impl Engine {
             scope: scope_ref,
             error: failure,
         }
+    }
+
+    /// Give every provider the bell it rings when something it answers may have
+    /// changed (see [`Provider::attach`]); `bell_for` makes one per provider name.
+    pub fn attach_bells(&self, bell_for: &dyn Fn(&str) -> Bell) {
+        for p in &self.registry.providers {
+            p.attach(bell_for(p.name()));
+        }
+    }
+
+    /// Take one fresh reading from the provider called `name` (see
+    /// [`Provider::sample`]). A provider that is not registered is ignored.
+    pub fn sample(&self, name: &str) {
+        if let Some(p) = self.registry.providers.iter().find(|p| p.name() == name) {
+            p.sample();
+        }
+    }
+
+    /// The query a watch's fields mean once a prefix is expanded and a scope
+    /// gives its domain: what providers are asked about.
+    fn effective_query(&self, q: &WatchQuery) -> Query {
+        let (mut text, mut scope, mut domain) =
+            (q.text.as_str(), q.scope.clone(), q.domain.clone());
+        if scope.is_none()
+            && domain.is_none()
+            && !q.literal
+            && let Some((rest, bound_scope, _)) = self.strip_prefix(&q.text)
+        {
+            text = rest;
+            scope = Some(bound_scope.to_string());
+        }
+        if let Some(s) = &scope
+            && let Ok(Some(item)) = self.resolve(s)
+        {
+            domain = Some(item.domain);
+        }
+        Query {
+            text: text.into(),
+            domain,
+            scope,
+        }
+    }
+
+    /// How what `target` asks about can change by itself: each provider that
+    /// says anything but [`Live::Static`], with what it says. Nothing here reads
+    /// the world; it only asks providers to declare.
+    pub fn liveness(&self, target: &Target) -> Vec<(String, Live)> {
+        let mut out = Vec::new();
+        let mut add = |p: &Arc<dyn Provider>, live: Live| {
+            if live != Live::Static {
+                out.push((p.name().to_string(), live));
+            }
+        };
+        match target {
+            Target::Items(ids) => {
+                for p in &self.registry.providers {
+                    // The strongest thing it says about any of the ids.
+                    let mut best = Live::Static;
+                    for id in ids {
+                        best = stronger(best, p.live(Watching::Item(id)));
+                    }
+                    add(p, best);
+                }
+            }
+            Target::Query(q) => {
+                let query = self.effective_query(q);
+                for p in &self.registry.providers {
+                    if query.domain.as_deref().is_none_or(|d| p.serves(d)) {
+                        add(p, p.live(Watching::Query(&query)));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Ask `target` once and say what is there now. This is what a watch
