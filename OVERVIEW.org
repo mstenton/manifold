@@ -208,21 +208,31 @@ line counts the folders the walk could not read ("N folder(s) could not be
 read") and is degraded.
 
 *Searching: the shared walk.* Search matches the query (fuzzy, path-aware:
-=src/main= finds =src/main.rs=) against paths relative to each root. One
-background thread per root walks it once into an in-memory list (nothing is
-written to disk) which every query from every client filters.
+=src/main= finds =src/main.rs=) against paths relative to each root. Background
+threads walk each root once into an in-memory list (nothing is written to
+disk) which every query from every client filters. Four walker threads in all
+are shared out over the roots (=max(1, 4 / roots)= each, so five or more roots
+use one each). Each folder is read once: the first pass goes to depth 4, the
+second starts from the real folders it met at depth 4 and does not run when
+there are none. Chunks of the list arrive in whatever order the threads fill
+them; nothing depends on that order.
 - It uses the =ignore= crate: =.gitignore= files are honoured (even without a
   =.git=), plus a default list (=.git .cache .local/share/Trash .Trash
   .cargo/registry .rustup .npm node_modules target __pycache__=) and
   =settings.ignore=. Dotfiles are included. It walks depth 4 or less first, so
-  a partial list holds the places people look.
+  a partial list holds the places people look. (The ignore rules of folders
+  above where the second pass starts still apply.)
 - It starts with the daemon. A query during the first walk filters what exists
   and is marked =partial=. A finished walk is reused for 60 s; then the next
   query starts a fresh walk in the background and keeps answering from the old
   list. A file made after the walk can take up to a minute to be searchable.
-- A root over a million entries is cut short (always partial; =doctor= says so).
+- A root over a million entries is cut short at exactly a million (always
+  partial; =doctor= says so; a root of exactly a million is not cut).
   Per query: at most 200 results (the best by match, ties broken by path so the
-  set does not depend on walk order) and 1.5 s of filtering. *When more than 200
+  set does not depend on walk order; kept as they are found, so a broad query
+  does not hold every match) and 1.5 s of filtering. A path that cannot hold the
+  query's letters in order is skipped on its bytes before the scorer looks at it
+  (single ASCII word, ASCII path; anything else goes to the scorer). *When more than 200
   matched, or the time ran out, the result is =partial=*; exactly 200 is not. A file
   under two overlapping roots is one result (the better match). Memory is roughly 150 bytes per entry (73 MB for 459,000).
 

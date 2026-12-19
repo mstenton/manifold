@@ -44,6 +44,7 @@ pace he can follow and explain as you go.
 | ROADMAP.org             | Marcus                        | His notebook. Read it; don't edit it.                          |
 | docs/slices/NN-name.org | agent, one per slice          | Goal, what was built, walkthrough, what was learned            |
 | docs/PROTOCOL.org       | agent                         | The wire protocol, every message with a tested example         |
+| scripts/bench           | agent                         | Repeatable search timings on two 488,000-entry trees (0.4 reruns) |
 | CHANGELOG.org           | agent drafts, Marcus edits    | One entry per release                                          |
 | rustdoc                 | agent                         | Implementation detail, next to the code                        |
 

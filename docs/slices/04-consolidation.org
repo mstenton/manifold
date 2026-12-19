@@ -366,7 +366,7 @@ slow-reader disconnects; the run-id and partial changes of 0.3.2 are already in
 ** Friend test (0.3.3, 2026-12-19)
 =scripts/friend-test= (podman): Arch Linux passed, Debian GNU/Linux 13 (trixie) passed; =friend-test local= passed before each step's commit. =cargo test= three times, fmt, clippy and rustdoc clean. Built: signal.rs (step 1), replacement errors and "configured" (2), PATH rule (3), =literal= and protocol .4 (4), limits and write deadline (5), docs/PROTOCOL.org with tested examples (6). One test race (a child's pid written before it ignored SIGTERM) was found under load and fixed.
 
-* 0.3.4: speed (plan approved 2026-12-19; building)
+* 0.3.4: speed (built 2026-12-19; waiting for Marcus)
 Main is =0.3.4-dev= (=9714e2a=). The rule: *faster, never different.* Every step
 returns the same items, in the same order, with the same ranks and partial flags
 as v0.3.3, and a test proves it. A step that does not measurably help is dropped
@@ -739,3 +739,29 @@ median was about 5), a late-started sender returns at once, the first snapshot
 goes out at its due time (median slip under 3 ms; the poll's was about 5), and an
 end-to-end query adds under 3 ms (median) to its provider's time (0.3.3: 7.3 ms
 in every run; checked by running the test against the 0.3.3 engine).
+
+** Re-measured at the finer resolution (after step 6)
+- *Step 3 again* (cherry-picked onto the step 6 tree, column =s6+step3=): no
+  gain at 1 ms resolution either (=c= 99.1 vs 100.9, =zzzz= 10.1 vs 11.8 ms
+  shallow; deep within 1 ms). Dropped for good; the branch
+  =drop/step3-sort-once= still holds it.
+- *Does four workers lay the index out worse?* No: the same tree walked by one
+  worker (column =s6-w1=) answers slower (=c= 134 vs 99, =conf= 33 vs 21 ms), so
+  the step 4b tick on shallow queries was the timer, not the layout.
+  (Likely allocation locality; I did not chase it.)
+
+** Friend test (0.3.4, 2026-12-19)
+=scripts/friend-test local= passed before each commit. See the end of this
+section for the containers.
+
+** What 0.3.4 changed (summary)
+| step | what                                    | shipped | measured effect (shallow unless said)            |
+|------+-----------------------------------------+---------+--------------------------------------------------|
+|    0 | scripts/bench, golden test, baseline     | yes     | (tools)                                          |
+|    1 | ASCII pre-check                          | yes     | =zzzz= 131 to 10, =config= 131 to 21 ms          |
+|    2 | bounded selection                        | yes     | =c= 141 to 101, =co= 111 to 71 ms                |
+|    3 | sort once                                | no      | none; branch kept                                |
+|    4a | publication, exact entry limit          | yes     | none (correctness)                               |
+|    4b | parallel walk                           | yes     | complete index 340 to 71 ms; deep 267 to 78 ms   |
+|    5 | no stat per entry                        | yes     | browse 62 to 38 ms                               |
+|    6 | timing gaps                              | yes     | first batch 18 to 11 ms; ticks of 10 ms gone     |

@@ -5,6 +5,48 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.3.4 (draft)
+Speed, and nothing else: every search returns the same results, in the same
+order, with the same ranks and flags as 0.3.3 (a test holds 464 queries from
+0.3.3 and compares). Measured with =scripts/bench= on two synthetic trees of
+488,000 entries, on disk (btrfs), medians of five fresh daemons:
+
+| measure                  | 0.3.3 | 0.3.4 |
+|--------------------------+-------+-------|
+| index complete (shallow) |   370 |    73 |
+| index complete (deep)    |   285 |    79 |
+| search =conf= (shallow)  |   131 |    21 |
+| search =zzzz= (shallow)  |   131 |    10 |
+| search =co= (shallow)    |   151 |    71 |
+| search =conf= (deep)     |   171 |    28 |
+| browse 20,000 files      |    72 |    38 |
+
+** Changed
+- A path that cannot hold the typed letters in order is skipped on its bytes,
+  before the scorer copies it (single ASCII word against an ASCII path; anything
+  else goes to the scorer as before).
+- A file search keeps its best 200 hits as it finds them instead of every hit.
+- The index is walked by four threads shared over your roots, each folder read
+  once (to depth 4, then below the folders met at depth 4; no second pass when
+  there are none). The ignore rules, nested ignore files, links and special
+  files are exactly as before, tested against the 0.3.3 walk on both trees.
+- Browsing a folder reads each child's kind from the directory instead of a
+  system call each.
+- A query no longer waits for a 10 ms timer after its providers finish, and its
+  first snapshot goes out when it is due.
+
+** Fixed
+- The entry limit (a million per root) is exact: 0.3.3 could index up to a chunk
+  more, and the last short chunk was never checked; a root of exactly the limit
+  is not reported as cut short.
+- A query that finished before its heartbeat thread started could keep that
+  thread asleep for two seconds.
+- =doctor= counts an unreadable folder at depth 4, which 0.3.3 missed.
+
+** Tried and not shipped
+- Sorting once (dropping the provider's sort, no per-comparison character count
+  or domain clone): no measurable effect, so not included.
+
 * 0.3.3
 Contracts say what they do: what is offered is what runs, a shorthand has an
 explicit form, and the protocol is written down and tested.
