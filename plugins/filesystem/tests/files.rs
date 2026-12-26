@@ -128,7 +128,10 @@ fn the_top_level_lists_folders_first_and_hides_dotfiles_and_broken_links() {
     assert_eq!(items[1].kind, "folder");
     assert_eq!(items[3].kind, "file");
     assert_eq!(items[3].id, h.p("zeta.txt").to_str().unwrap());
-    assert_eq!(items[3].subtitle.as_deref(), Some("~"));
+    assert_eq!(
+        manifold_domains::files::location(&items[3], Some(&h.home())).as_deref(),
+        Some("~")
+    );
     let projects = &items[2];
     assert_eq!(
         projects.properties["path"],
@@ -171,8 +174,11 @@ fn browsing_inside_a_folder_filters_children_and_shows_dotfiles_only_when_asked(
     let (items, outcome) = r.query(Some(projects.to_str().unwrap()), "");
     assert_eq!(labels(&items), ["manifold", "web"]);
     assert_eq!(outcome.parent.as_deref(), Some(home));
-    // The detail says where we are, with ~.
-    assert_eq!(items[0].subtitle.as_deref(), Some("~/Projects"));
+    // Where the item is shows with ~, built from its path (rows carry no text).
+    assert_eq!(
+        manifold_domains::files::location(&items[0], Some(&h.home())).as_deref(),
+        Some("~/Projects")
+    );
 }
 
 #[test]
@@ -213,7 +219,10 @@ fn search_finds_nested_files_fuzzily_including_dotfiles() {
     assert!(r.search("zzzzqq").is_empty());
     // The folder's own path is shown, relative to home.
     let (items, _) = r.query(None, "todo.md");
-    assert_eq!(items[0].subtitle.as_deref(), Some("~/Documents/notes"));
+    assert_eq!(
+        manifold_domains::files::location(&items[0], Some(&h.home())).as_deref(),
+        Some("~/Documents/notes")
+    );
 }
 
 #[test]

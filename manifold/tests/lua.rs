@@ -137,6 +137,13 @@ fn ids(v: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Every action an item offers: a row of a list holds only the default one,
+/// so ask for the item itself.
+fn all_action_ids(w: &World, row: &Value) -> Vec<String> {
+    let full = w.json(&["item", row["id"].as_str().unwrap(), "--json"]);
+    action_ids(&full).into_iter().map(String::from).collect()
+}
+
 fn action_ids(item: &Value) -> Vec<&str> {
     item["actions"]
         .as_array()
@@ -162,7 +169,7 @@ fn a_folder_item_from_lua_is_listed_found_entered_and_opened() {
     let item = &list["items"][0];
     assert_eq!(item["type"], "folder");
     assert_eq!(
-        action_ids(item),
+        all_action_ids(&w, item),
         ["enter", "open"],
         "same actions as any folder"
     );
@@ -209,11 +216,12 @@ fn an_action_rule_runs_its_command_on_matching_items_only() {
     ]);
     let file = &top["items"][0];
     assert_eq!(
-        action_ids(file),
+        all_action_ids(&w, file),
         ["open", "edit"],
         "a rule never becomes the default"
     );
-    assert_eq!(file["actions"][1]["label"], "Edit");
+    let full = w.json(&["item", file["id"].as_str().unwrap(), "--json"]);
+    assert_eq!(full["actions"][1]["label"], "Edit");
 
     w.ok(&["act", report.to_str().unwrap(), "edit"]);
     assert_eq!(
@@ -265,7 +273,7 @@ fn a_rule_with_a_built_in_id_is_an_error_unless_it_says_it_replaces_it() {
         .iter()
         .find(|i| i["label"] == "Documents")
         .unwrap();
-    assert_eq!(action_ids(docs), ["enter", "open"]);
+    assert_eq!(all_action_ids(&w, docs), ["enter", "open"]);
 }
 
 #[test]

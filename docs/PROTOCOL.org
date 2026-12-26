@@ -134,6 +134,12 @@ held for this generation; show it as sent and never sort or merge.
   larger is looser; 0 when nothing was typed); compare it before =score=.
   =group= is an explicit section number and counts for a scoped query.
 
+*A row is not the whole item.* The items in a =results= carry only their default
+action, and =more_actions= says how many others the item has (absent when none);
+=item= (and a =watch=, which sends whole items) gives the full list. Rows of
+files carry no text for where the file is: =properties.path= is there, and a
+client shows the folder from it. =relations= on a row are names only.
+
 *A heartbeat* is a =results= with *no =items= and no =done=* (=done= false). The
 daemon sends one every 2 seconds while a query is still running, so a client can
 tell "still working" from "stuck". It changes nothing: keep the list you have. A

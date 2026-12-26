@@ -40,6 +40,23 @@ pub fn path_of(item: &Item) -> Option<&str> {
         .filter(|p| p.starts_with('/'))
 }
 
+/// A folder as people write it: `~/Projects` rather than `/home/me/Projects`.
+pub fn display(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Where a file or folder is, for a client to show under its name
+/// (`~/Projects`): the folder holding it, from its `path`. Rows do not carry
+/// this text, so clients build it with this one function.
+pub fn location(item: &Item, home: Option<&std::path::Path>) -> Option<String> {
+    let parent = std::path::Path::new(path_of(item)?).parent()?;
+    Some(display(parent, home))
+}
+
 pub fn is_folder(item: &Item) -> bool {
     item.domain == DOMAIN && item.kind == TYPE_FOLDER
 }

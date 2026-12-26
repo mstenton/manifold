@@ -118,7 +118,7 @@ impl Filesystem {
     /// Offer what is inside `dir`; say so if it cannot be read, and that the
     /// list is partial if some entry could not.
     fn list(&self, dir: &Path, text: &str, cancel: &Cancel, sink: &mut Sink) {
-        match listing::children(dir, text, self.home.as_deref(), cancel) {
+        match listing::children(dir, text, cancel) {
             Ok(found) => {
                 sink.offer(found.candidates);
                 if found.unreadable > 0 {
@@ -243,7 +243,7 @@ impl Filesystem {
             .filter_map(|(_, _, r, c, i)| {
                 let entry = &views[r as usize].chunks[c as usize][i as usize];
                 let path = self.roots[r as usize].root.join(&*entry.rel);
-                let item = listing::item_for(&path, entry.is_dir, self.home.as_deref())?;
+                let item = listing::item_for(&path, entry.is_dir)?;
                 Some(
                     Candidate::new(item)
                         .name(name_of(&entry.rel))
@@ -336,7 +336,7 @@ impl Provider for Filesystem {
         if !meta.is_dir() && !meta.is_file() {
             return None;
         }
-        let item = listing::item_for(path, meta.is_dir(), self.home.as_deref())?;
+        let item = listing::item_for(path, meta.is_dir())?;
         Some(
             Candidate::new(item)
                 .name(name_of(rel))
@@ -361,7 +361,7 @@ impl Provider for Filesystem {
         if !meta.is_dir() && !meta.is_file() {
             return None;
         }
-        listing::item_for(path, meta.is_dir(), self.home.as_deref())
+        listing::item_for(path, meta.is_dir())
     }
 
     /// What is on disk changes under us, and nothing tells us: a folder that
@@ -414,7 +414,7 @@ impl Provider for Filesystem {
             ));
         }
         for index in &self.roots {
-            let shown = listing::display(&index.root, self.home.as_deref());
+            let shown = manifold_domains::files::display(&index.root, self.home.as_deref());
             checks.push(match index.describe() {
                 Described::Walking { entries } => Check {
                     name: "file index".into(),

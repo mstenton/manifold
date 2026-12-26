@@ -133,7 +133,9 @@ fn list_files_shows_the_top_of_home_and_can_look_inside_a_folder() {
         .iter()
         .map(|a| a["id"].as_str().unwrap())
         .collect();
-    assert_eq!(actions, ["enter", "open"]);
+    // A row carries the default action and says how many more there are.
+    assert_eq!(actions, ["enter"]);
+    assert_eq!(top["items"][0]["more_actions"], 1);
 
     let docs = w.p("home/Documents");
     let inside = w.json(&["list", "files", "--in", docs.to_str().unwrap(), "--json"]);
@@ -142,9 +144,40 @@ fn list_files_shows_the_top_of_home_and_can_look_inside_a_folder() {
 
     let plain = String::from_utf8(w.manifold(&["list", "files"]).stdout).unwrap();
     assert!(
-        plain.contains("Documents") && plain.contains("enter, open"),
+        plain.contains("Documents") && plain.contains("enter (+1)"),
         "{plain}"
     );
+}
+
+#[test]
+fn a_row_carries_the_default_action_and_a_count_item_gives_the_rest_and_no_location_text() {
+    let w = World::new();
+    let file = w.p("home/Documents/report.txt");
+    let file = file.to_str().unwrap();
+    // A folder offers two actions: its row has one and says there is one more.
+    let rows = w.search_when_complete("notes");
+    let row = rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "folder")
+        .unwrap();
+    assert_eq!(row["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(row["actions"][0]["id"], "enter");
+    assert_eq!(row["more_actions"], 1);
+    assert!(row.get("subtitle").is_none(), "{row}");
+    let whole = w.json(&["item", row["id"].as_str().unwrap(), "--json"]);
+    let ids: Vec<&str> = whole["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["enter", "open"]);
+    assert!(whole.get("more_actions").is_none(), "{whole}");
+    // The human form of `item` says where the file is.
+    let plain = String::from_utf8(w.manifold(&["item", file]).stdout).unwrap();
+    assert!(plain.contains("in: ~/Documents"), "{plain}");
 }
 
 #[test]

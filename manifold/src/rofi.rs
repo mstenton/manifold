@@ -93,6 +93,9 @@ enum View {
         from: Box<View>,
         relations: Vec<RelationInfo>,
         asked: Option<u64>,
+        /// The request for the whole item (a row holds its default action
+        /// only), while it waits.
+        asked_item: Option<u64>,
     },
     /// What a relation of an item leads to: a list of items, as a search is,
     /// narrowed by what is typed.
@@ -262,28 +265,38 @@ impl Frontend {
             Event::Key(1, row) => match self.row(row) {
                 Some(Row::Item(i)) => {
                     let item = self.items[i].clone();
-                    if item.actions.is_empty() {
+                    if item.actions.is_empty() && item.more_actions == 0 {
                         self.message = Some(format!("{} has no actions", item.label));
                         return vec![Out::Page(self.page(None))];
                     }
                     let from = Box::new(self.view.clone());
                     // The page opens at once; the relations follow in a moment.
                     let asked = self.next_request;
-                    self.next_request += 1;
-                    let request = Request::Relations {
-                        id: asked,
-                        item: item.id.clone(),
-                    };
+                    let asked_item = asked + 1;
+                    self.next_request += 2;
+                    let requests = [
+                        Request::Relations {
+                            id: asked,
+                            item: item.id.clone(),
+                        },
+                        Request::Item {
+                            id: asked_item,
+                            item: item.id.clone(),
+                        },
+                    ];
                     self.view = View::Actions {
                         item: Box::new(item),
                         from,
                         relations: Vec::new(),
                         asked: Some(asked),
+                        asked_item: Some(asked_item),
                     };
                     self.message = None;
                     // A new page: its entry box starts empty too.
                     self.forget_text();
-                    vec![Out::Page(self.page(Some(""))), Out::Send(request)]
+                    let mut outs = vec![Out::Page(self.page(Some("")))];
+                    outs.extend(requests.into_iter().map(Out::Send));
+                    outs
                 }
                 _ => Vec::new(),
             },
@@ -405,6 +418,20 @@ impl Frontend {
                 } if *asked == Some(id) => {
                     *asked = None;
                     *shown = relations.unwrap_or_default();
+                    vec![Out::Page(self.page(None))]
+                }
+                _ => Vec::new(),
+            },
+            Response::Item { id, item } => match &mut self.view {
+                View::Actions {
+                    item: shown,
+                    asked_item,
+                    ..
+                } if *asked_item == Some(id) => {
+                    *asked_item = None;
+                    if let Some(full) = item {
+                        **shown = full;
+                    }
                     vec![Out::Page(self.page(None))]
                 }
                 _ => Vec::new(),
@@ -576,7 +603,11 @@ fn shown_detail(item: &Item, now: u64) -> Option<String> {
     {
         return Some(format!("run {}", ago(now.saturating_sub(last))));
     }
-    item.subtitle.clone()
+    // Rows of files do not carry where they are; it is built from the path.
+    item.subtitle.clone().or_else(|| {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        manifold_domains::files::location(item, home.as_deref())
+    })
 }
 
 /// An item's label as this frontend draws it: a page's status row reads

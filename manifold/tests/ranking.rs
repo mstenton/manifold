@@ -150,7 +150,16 @@ impl World {
                     .map(|i| Item {
                         kind: i["type"].as_str().unwrap().into(),
                         label: i["label"].as_str().unwrap().into(),
-                        detail: i["subtitle"].as_str().unwrap_or("").into(),
+                        // Rows of files carry no location text: clients build it.
+                        detail: match i["subtitle"].as_str() {
+                            Some(text) => text.to_string(),
+                            None => {
+                                let item: manifold_core::Item =
+                                    serde_json::from_value(i.clone()).unwrap();
+                                manifold_domains::files::location(&item, Some(&self.p("home")))
+                                    .unwrap_or_default()
+                            }
+                        },
                     })
                     .collect();
             }

@@ -31,8 +31,8 @@ pub fn dir_or_file(path: &Path, kind: Option<std::fs::FileType>) -> Option<bool>
     }
 }
 
-/// Build the item for a path. `home` is only used to show `~` in `detail`.
-pub fn item_for(path: &Path, is_dir: bool, home: Option<&Path>) -> Option<Item> {
+/// Build the item for a path.
+pub fn item_for(path: &Path, is_dir: bool) -> Option<Item> {
     let path_str = path.to_str()?;
     // `/` has no file name; it is called what everyone calls it.
     let label = match path.file_name() {
@@ -42,19 +42,9 @@ pub fn item_for(path: &Path, is_dir: bool, home: Option<&Path>) -> Option<Item> 
     };
     let parent = path.parent();
     let parent_str = parent.and_then(Path::to_str);
-    let detail = parent.map(|p| display(p, home));
     Some(files::item(
-        path_str, path_str, parent_str, label, detail, is_dir,
+        path_str, path_str, parent_str, label, None, is_dir,
     ))
-}
-
-/// A folder as people write it: `~/Projects` rather than `/home/me/Projects`.
-pub fn display(path: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
 }
 
 /// What is directly inside `dir`, for the core to match against `text`.
@@ -66,12 +56,7 @@ pub fn display(path: &Path, home: Option<&Path>) -> String {
 /// A folder that cannot be read is an error naming it, not an empty list. An
 /// entry in it that cannot be read is skipped and counted (`unreadable`); a
 /// broken link or a special file is skipped on purpose and not counted.
-pub fn children(
-    dir: &Path,
-    text: &str,
-    home: Option<&Path>,
-    cancel: &Cancel,
-) -> Result<Listing, String> {
+pub fn children(dir: &Path, text: &str, cancel: &Cancel) -> Result<Listing, String> {
     let read = std::fs::read_dir(dir)
         .map_err(|e| format!("cannot read {}: {}", dir.display(), reason(&e)))?;
     let show_hidden = text.starts_with('.');
@@ -95,7 +80,7 @@ pub fn children(
         let Some(is_dir) = dir_or_file(&path, entry.file_type().ok()) else {
             continue;
         };
-        if let Some(item) = item_for(&path, is_dir, home) {
+        if let Some(item) = item_for(&path, is_dir) {
             let group = if text.trim().is_empty() {
                 1 + u32::from(!is_dir)
             } else {

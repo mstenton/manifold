@@ -7,6 +7,7 @@
 //! reload swaps in a whole new one) and counters.
 
 use crate::engine::{Engine, Target};
+use crate::model::Item;
 use crate::plugin::{Cancel, Outcome, Registry};
 use crate::protocol::{
     ALIVE, Changed, Check, Frame, Hello, MAX_REQUEST, PROTOCOL, Request, Response, StatusInfo,
@@ -937,7 +938,7 @@ fn run_query(
                 if !cancel.is_cancelled()
                     && !writer.send(&Response::Results {
                         generation,
-                        items: Some(snapshot.items),
+                        items: Some(snapshot.items.into_iter().map(Item::into_row).collect()),
                         // Ranks only when ranking was asked for.
                         ranks: if ranked {
                             snapshot

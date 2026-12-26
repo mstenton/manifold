@@ -101,8 +101,14 @@ pub fn items(result: &QueryResult, json: bool, explain: bool) {
     let id_w = width(|i| i.id.chars().count());
     for (n, item) in result.items.iter().enumerate() {
         let actions: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
+        // A row carries its default action and the count of the rest.
+        let more = match item.more_actions {
+            0 => String::new(),
+            n if actions.is_empty() => format!("(+{n})"),
+            n => format!(" (+{n})"),
+        };
         println!(
-            "{:<label_w$}  {:<id_w$}  {}",
+            "{:<label_w$}  {:<id_w$}  {}{more}",
             item.label,
             item.id,
             actions.join(", ")
@@ -126,6 +132,10 @@ pub fn item(id: &str, item: Option<&manifold_core::Item>, json: bool) {
             println!("id: {}", item.id);
             if let Some(subtitle) = &item.subtitle {
                 println!("subtitle: {subtitle}");
+            }
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            if let Some(place) = manifold_domains::files::location(item, home.as_deref()) {
+                println!("in: {place}");
             }
             if !item.relations.is_empty() {
                 let names: Vec<&str> = item.relations.iter().map(|r| r.name.as_str()).collect();

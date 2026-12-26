@@ -251,10 +251,14 @@ fn showing_a_commands_output_empties_the_entry_box_and_is_not_filtered_by_it() {
         p["prompt"] == "Run a command" && texts(p).first().is_some_and(|t| t.starts_with("echo hi"))
     });
     rofi.send("custom key", "1", &row_of(&typed, "echo hi"));
-    let actions = rofi.page_where("the actions", |p| {
+    // The page opens with the row's default action; the rest follow in a moment.
+    let opened = rofi.page_where("the actions", |p| {
         texts(p).first().is_some_and(|t| t == "← back")
     });
-    assert_eq!(actions["input"], "", "the actions page empties the box");
+    assert_eq!(opened["input"], "", "the actions page empties the box");
+    let actions = rofi.page_where("the whole list of actions", |p| {
+        texts(p).iter().any(|t| t.starts_with("Run and show"))
+    });
     rofi.send(
         "select entry",
         "Run and show output",

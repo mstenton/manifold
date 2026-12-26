@@ -29,6 +29,14 @@ pub struct Item {
     pub relations: Vec<Relation>,
     #[serde(default)]
     pub actions: Vec<Action>,
+    /// On a row of a query's results: how many actions the row leaves out
+    /// (`actions` holds only the default one). `item` gives the whole list.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_actions: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A named link from an item to other items.
@@ -92,7 +100,20 @@ impl Item {
             properties: Map::new(),
             relations: Vec::new(),
             actions: Vec::new(),
+            more_actions: 0,
         }
+    }
+
+    /// This item as a row of a list: its default action and a count of the
+    /// others. A list of 200 rows is sent on every keystroke, and what an
+    /// item can do besides its default is asked for when someone looks
+    /// (`item`). An item with no default action keeps none and counts all.
+    pub fn into_row(mut self) -> Item {
+        let total = self.actions.len();
+        self.actions.retain(|a| a.default);
+        self.actions.truncate(1);
+        self.more_actions = (total - self.actions.len()) as u32;
+        self
     }
 
     /// Whether `other` says the same thing as this item: everything a provider
@@ -246,5 +267,60 @@ impl Context {
     /// The value of `name` in the client's environment, if it sent one.
     pub fn var(&self, name: &str) -> Option<&str> {
         self.env.as_ref()?.get(name).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_actions(ids: &[(&str, bool)]) -> Item {
+        let mut item = Item::new("x", "d", "t", "X");
+        item.actions = ids
+            .iter()
+            .map(|(id, default)| {
+                let a = Action::new(*id, *id);
+                if *default { a.as_default() } else { a }
+            })
+            .collect();
+        item
+    }
+
+    #[test]
+    fn a_row_keeps_the_default_action_wherever_it_is_and_counts_the_rest() {
+        let row = with_actions(&[("a", false), ("b", true), ("c", false)]).into_row();
+        let ids: Vec<&str> = row.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!((ids, row.more_actions), (vec!["b"], 2));
+    }
+
+    #[test]
+    fn a_row_without_a_default_keeps_none_and_counts_all() {
+        let row = with_actions(&[("a", false), ("c", false)]).into_row();
+        assert_eq!((row.actions.len(), row.more_actions), (0, 2));
+        let none = with_actions(&[]).into_row();
+        assert_eq!((none.actions.len(), none.more_actions), (0, 0));
+    }
+
+    #[test]
+    fn a_row_with_one_action_says_nothing_more_and_the_wire_omits_the_count() {
+        let row = with_actions(&[("a", true)]).into_row();
+        assert_eq!(row.more_actions, 0);
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json.get("more_actions").is_none(), "{json}");
+        let back: Item = serde_json::from_value(json).unwrap();
+        assert_eq!(back.more_actions, 0);
+    }
+
+    #[test]
+    fn a_relation_is_its_name_on_the_wire_and_loses_its_target_there() {
+        let mut item = Item::new("x", "d", "t", "X");
+        item.relations = vec![Relation::stored("folder", "/a"), Relation::queried("opens")];
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["relations"], serde_json::json!(["folder", "opens"]));
+        let back: Item = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            back.relations,
+            [Relation::queried("folder"), Relation::queried("opens")]
+        );
     }
 }
