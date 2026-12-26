@@ -10,13 +10,17 @@
 mod desktop_entry;
 mod env;
 mod exec;
+mod filetypes;
 mod index;
+mod mime;
 mod open;
 mod process;
 mod provider;
 mod terminal;
 
 pub use env::Env;
+pub use filetypes::FileTypes;
+pub use mime::{MimeDb, Mimes};
 pub use open::Open;
 pub use process::Process;
 pub use provider::DesktopEntries;
@@ -53,8 +57,10 @@ pub fn terminal_wrapper(env: &Env, configured: Option<&str>) -> Option<TerminalW
 /// Fails only if the provider's ids clash with another provider's already in
 /// `registry` (see [`Registry::provider`]).
 pub fn register(registry: Registry, env: Env, settings: &Settings) -> Result<Registry, String> {
+    let mimes = Arc::new(Mimes::new(MimeDb::load(&env.data_dirs())));
     Ok(registry
         .provider(Arc::new(DesktopEntries::new(env.clone())))?
+        .describer(Arc::new(FileTypes::new(mimes)))
         .integrator(Arc::new(Process::new(
             env.clone(),
             settings.terminal.as_deref(),

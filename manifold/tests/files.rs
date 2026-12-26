@@ -223,6 +223,27 @@ fn a_file_is_described_with_what_the_disk_says_on_rows_and_in_item() {
 }
 
 #[test]
+fn a_file_is_typed_from_its_name_by_the_systems_mime_data_and_doctor_says_where_from() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("data/mime")).unwrap();
+    std::fs::write(w.p("data/mime/globs2"), "50:text/markdown:*.md\n").unwrap();
+    let md = w.p("home/Documents/notes/todo.md");
+    let said = w.json(&["item", md.to_str().unwrap(), "--json"]);
+    assert_eq!(said["properties"]["mime"], "text/markdown");
+    assert_eq!(said["icon"], "text-markdown");
+    // A name the data says nothing about has no type; a folder has an icon only.
+    let txt = w.json(&["item", w.p("home/zeta.txt").to_str().unwrap(), "--json"]);
+    assert!(txt["properties"].get("mime").is_none(), "{txt}");
+    let folder = w.json(&["item", w.p("home/Documents").to_str().unwrap(), "--json"]);
+    assert_eq!(folder["icon"], "folder");
+    let doctor = String::from_utf8(w.manifold(&["doctor"]).stdout).unwrap();
+    assert!(
+        doctor.contains("file types: 1 name patterns from 1 directory"),
+        "{doctor}"
+    );
+}
+
+#[test]
 fn a_file_leads_to_its_folder_through_related_with_no_frontend() {
     let w = World::new();
     let file = w.p("home/Documents/notes/todo.md");
