@@ -5,12 +5,14 @@
 //! walk (see [`walk`]). Also carries out `enter` ([`Navigate`]). The walk is
 //! not specific to Linux; opening files is another plugin's job.
 
+mod facts;
 mod listing;
 mod navigate;
 mod provider;
 mod rules;
 pub mod walk;
 
+pub use facts::FileFacts;
 pub use navigate::Navigate;
 pub use provider::{Filesystem, Settings};
 pub use rules::DEFAULT_IGNORES;
@@ -26,5 +28,6 @@ use std::sync::Arc;
 pub fn register(registry: Registry, settings: Settings) -> Result<Registry, String> {
     Ok(registry
         .provider(Arc::new(Filesystem::new(settings)))?
+        .describer(Arc::new(FileFacts))
         .integrator(Arc::new(Navigate)))
 }

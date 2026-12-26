@@ -181,6 +181,48 @@ fn a_row_carries_the_default_action_and_a_count_item_gives_the_rest_and_no_locat
 }
 
 #[test]
+fn a_file_is_described_with_what_the_disk_says_on_rows_and_in_item() {
+    let w = World::new();
+    let file = w.p("home/Documents/report.txt");
+    std::fs::write(&file, "twelve bytes").unwrap();
+    let id = file.to_str().unwrap();
+    let want = |p: &Value| {
+        assert_eq!(p["ext"], "txt");
+        assert_eq!(p["size"], 12);
+        assert!(p["mtime"].as_i64().unwrap() > 1_600_000_000, "{p}");
+        assert_eq!(p["mode"].as_u64().unwrap() & 0o600, 0o600, "{p}");
+        assert!(
+            p.get("hidden").is_none() && p.get("symlink").is_none(),
+            "{p}"
+        );
+    };
+    want(&w.json(&["item", id, "--json"])["properties"]);
+    let rows = w.search_when_complete("report");
+    want(&rows["items"][0]["properties"]);
+    let inside = w.json(&[
+        "list",
+        "files",
+        "--in",
+        w.p("home/Documents").to_str().unwrap(),
+        "--json",
+    ]);
+    let row = inside["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["label"] == "report.txt")
+        .unwrap();
+    want(&row["properties"]);
+    // A dotfile says so.
+    let hidden = w.p("home/.config/hypr/hyprland.conf");
+    let said = w.json(&["item", hidden.to_str().unwrap(), "--json"]);
+    assert_eq!(said["properties"]["ext"], "conf");
+    let dot = w.json(&["item", w.p("home/.config").to_str().unwrap(), "--json"]);
+    assert_eq!(dot["properties"]["hidden"], true);
+    assert!(dot["properties"].get("size").is_none(), "{dot}");
+}
+
+#[test]
 fn a_file_leads_to_its_folder_through_related_with_no_frontend() {
     let w = World::new();
     let file = w.p("home/Documents/notes/todo.md");

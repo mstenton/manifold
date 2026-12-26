@@ -25,8 +25,24 @@ pub const ACTION_ENTER: &str = "enter";
 /// The relation from a file or folder to the folder containing it.
 pub const RELATION_FOLDER: &str = "folder";
 
+/// The properties of a file or folder item. `path` comes from whoever made
+/// the item; the rest are described on (listed tier) by whoever knows them.
 pub mod prop {
     pub const PATH: &str = "path";
+    /// Extension of a file's name, lowercase, without the dot (when it has one).
+    pub const EXT: &str = "ext";
+    /// `true` for a name that starts with a dot (absent otherwise).
+    pub const HIDDEN: &str = "hidden";
+    /// Bytes, for a file.
+    pub const SIZE: &str = "size";
+    /// Last modified, seconds since the epoch.
+    pub const MTIME: &str = "mtime";
+    /// Unix permission bits (`mode & 0o7777`, as a number).
+    pub const MODE: &str = "mode";
+    /// `true` for a symbolic link (absent otherwise); the other values are of its target.
+    pub const SYMLINK: &str = "symlink";
+    /// The MIME type the file's name says (`text/x-shellscript`), when it says one.
+    pub const MIME: &str = "mime";
 }
 
 /// The absolute path of a file or folder item, if it has one.
