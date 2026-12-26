@@ -409,6 +409,19 @@ pub trait Integrator: Send + Sync {
     /// integrator uses what it needs and falls back to the daemon's own
     /// environment for what is absent.
     fn run(&self, item: &Item, action: &Action, context: &Context) -> Result<Outcome, String>;
+    /// Carry out an action that is on a pair (`action.with` names the
+    /// relation `with` came from; the core has checked it is one of the
+    /// relation's answers). Only an integrator that can run such an action
+    /// implements it.
+    fn run_with(
+        &self,
+        _item: &Item,
+        action: &Action,
+        _with: &Item,
+        _context: &Context,
+    ) -> Result<Outcome, String> {
+        Err(format!("'{}' cannot be carried out on a pair", action.id))
+    }
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }

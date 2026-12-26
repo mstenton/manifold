@@ -201,6 +201,17 @@ runs the action, for that one action, and never stores it.
 {"type":"act","id":11,"item":"command:echo hi","action":"run","context":{"env":{"PATH":"/usr/bin:/bin","HOME":"/home/u"},"cwd":"/home/u/src"}}
 #+end_src
 
+*An action on a pair.* An action that carries =with= (the name of a relation)
+needs a second item: =act= takes =with=, the id of one of what that relation
+gives for the item. The daemon refuses a =with= it does not give, a missing
+=with=, and a =with= for an action without one, each with an =error= that says why.
+Only a relation some provider answers can be named by an action.
+
+#+name: request-act-with
+#+begin_src json
+{"type":"act","id":6,"item":"/home/u/notes/todo.md","action":"open-with","with":"emacs.desktop"}
+#+end_src
+
 #+name: response-act-ok
 #+begin_src json
 {"type":"act_result","id":11,"ok":true}

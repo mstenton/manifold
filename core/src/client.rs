@@ -313,11 +313,23 @@ impl Client {
         action: Option<&str>,
         context: Option<Context>,
     ) -> io::Result<Result<Option<String>, String>> {
+        self.act_with(item, action, None, context)
+    }
+
+    /// [`act_in`](Self::act_in) on a pair: `with` is the second item.
+    pub fn act_with(
+        &mut self,
+        item: &str,
+        action: Option<&str>,
+        with: Option<&str>,
+        context: Option<Context>,
+    ) -> io::Result<Result<Option<String>, String>> {
         let id = self.id();
         self.send(&Request::Act {
             id,
             item: item.into(),
             action: action.map(Into::into),
+            with: with.map(Into::into),
             context,
         })?;
         match self.reply(id)? {

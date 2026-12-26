@@ -179,6 +179,10 @@ enum Command {
         item: String,
         /// An action id, for example launch.
         action: Option<String>,
+        /// For an action on a pair (`open-with`): the second item, one of
+        /// what `manifold related ITEM RELATION` lists.
+        #[arg(long, value_name = "ITEM")]
+        with: Option<String>,
     },
 }
 
@@ -355,11 +359,12 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Command::Shutdown => connect::stop_daemon(),
-        Command::Act { item, action } => {
+        Command::Act { item, action, with } => {
             let outcome = connect::connect()?
-                .act_in(
+                .act_with(
                     &item,
                     action.as_deref(),
+                    with.as_deref(),
                     Some(manifold_core::Context::from_process()),
                 )
                 .map_err(|e| e.to_string())?;

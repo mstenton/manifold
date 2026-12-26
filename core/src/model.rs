@@ -153,6 +153,11 @@ pub struct Action {
     /// two adapters offering the same id is an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// The relation this action takes its second item from: the action is on
+    /// a pair (a file and an app to open it with). `act` must be given a
+    /// second item, and the core checks it is one the relation gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
     /// Whether carrying this action out is a use of the item, so the item
     /// ranks higher next time. True unless the action says otherwise (an
     /// invocation's `stop` is not a use of the invocation). On the wire it
@@ -190,8 +195,16 @@ impl Action {
             params: BTreeMap::new(),
             default: false,
             replaces: None,
+            with: None,
             counts_as_use: true,
         }
+    }
+
+    /// Declare that this action is on a pair: its second item comes from the
+    /// relation `relation` of the first.
+    pub fn with_relation(mut self, relation: impl Into<String>) -> Self {
+        self.with = Some(relation.into());
+        self
     }
 
     /// Mark this as the item's default action.

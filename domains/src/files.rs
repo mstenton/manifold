@@ -21,6 +21,9 @@ pub const TYPE_FOLDER: &str = "folder";
 
 pub const ACTION_OPEN: &str = "open";
 pub const ACTION_ENTER: &str = "enter";
+/// Open a file with an app the user picks: an action on a pair (the file and
+/// an app from the file's `open-with` relation).
+pub const ACTION_OPEN_WITH: &str = "open-with";
 
 /// The relation from a file or folder to the folder containing it.
 pub const RELATION_FOLDER: &str = "folder";
@@ -103,8 +106,9 @@ pub fn item(
     item
 }
 
-/// Offers `enter` (folders only) and `open` for files and folders that have a
-/// path, whoever provided them.
+/// Offers `enter` (folders only), `open` for files and folders that have a
+/// path, whoever provided them, and `open-with` for a file that has the
+/// `open-with` relation.
 pub struct FilesAdapter;
 
 impl Adapter for FilesAdapter {
@@ -122,6 +126,13 @@ impl Adapter for FilesAdapter {
             actions.push(Action::new(ACTION_OPEN, "Open"));
         } else {
             actions.push(Action::new(ACTION_OPEN, "Open").as_default());
+            // Only where there is something to choose from: the file has the
+            // relation (a describer put it there because some app opens it).
+            if item.relations.iter().any(|r| r.name == RELATION_OPEN_WITH) {
+                actions.push(
+                    Action::new(ACTION_OPEN_WITH, "Open with…").with_relation(RELATION_OPEN_WITH),
+                );
+            }
         }
         actions
     }
@@ -130,6 +141,21 @@ impl Adapter for FilesAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_with_is_offered_to_a_file_that_has_the_relation_and_names_it() {
+        let mut file = item("/a/x.md", "/a/x.md", None, "x.md", None, false);
+        assert_eq!(ids(&file), ["open"]);
+        file.relations.push(Relation::queried(RELATION_OPEN_WITH));
+        assert_eq!(ids(&file), ["open", "open-with"]);
+        let pair = FilesAdapter.actions(&file).pop().unwrap();
+        assert_eq!(pair.with.as_deref(), Some("open-with"));
+        assert!(!pair.default, "plain open stays the default");
+        // A folder is not opened with an app of the user's choosing.
+        let mut folder = item("/a", "/a", None, "a", None, true);
+        folder.relations.push(Relation::queried(RELATION_OPEN_WITH));
+        assert_eq!(ids(&folder), ["enter", "open"]);
+    }
 
     fn ids(item: &Item) -> Vec<String> {
         FilesAdapter

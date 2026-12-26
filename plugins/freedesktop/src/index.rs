@@ -20,6 +20,8 @@ pub struct Indexed {
     pub names: Vec<String>,
     /// The types the entry says it opens (`MimeType=`), as written.
     pub mimes: Vec<String>,
+    /// Where a file goes in the command, for "open with".
+    pub template: exec::Template,
 }
 
 #[derive(Default)]
@@ -50,7 +52,7 @@ pub fn scan(env: &Env) -> Index {
                 continue;
             };
             let file = desktop_entry::parse(&text);
-            let Some(app) = build_app(&id, &path, &file, env) else {
+            let Some((app, template)) = build_app(&id, &path, &file, env) else {
                 continue;
             };
             let mimes = file.entry.list("MimeType");
@@ -62,6 +64,7 @@ pub fn scan(env: &Env) -> Index {
             index.apps.push(Indexed {
                 names,
                 mimes,
+                template,
                 item: app.into_item(),
             });
         }
@@ -98,7 +101,12 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf
 /// Apply the visibility rules and build the app, or `None` if it should not
 /// be shown (not an application, `Hidden`, `NoDisplay`, wrong desktop,
 /// `TryExec` missing, no usable `Exec`).
-pub fn build_app(id: &str, path: &Path, file: &DesktopFile, env: &Env) -> Option<App> {
+pub fn build_app(
+    id: &str,
+    path: &Path,
+    file: &DesktopFile,
+    env: &Env,
+) -> Option<(App, exec::Template)> {
     let e = &file.entry;
     if e.get("Type") != Some("Application") || e.bool("Hidden") || e.bool("NoDisplay") {
         return None;
@@ -131,9 +139,10 @@ pub fn build_app(id: &str, path: &Path, file: &DesktopFile, env: &Env) -> Option
             desktop_file: path,
         }
     }
-    // `launch` has no file: the slots go. (A file for "open with" is a later
-    // call to `Template::expand`; the template is not kept on the item yet.)
-    let argv = exec::parse(e.get("Exec")?, &fixed(e, &name, path))?.expand(&[]);
+    // `launch` has no file: the slots go. "Open with" expands the same
+    // template with a file, from the index (the item does not carry it).
+    let template = exec::parse(e.get("Exec")?, &fixed(e, &name, path))?;
+    let argv = template.expand(&[]);
 
     let extra_actions = e
         .list("Actions")
@@ -148,7 +157,7 @@ pub fn build_app(id: &str, path: &Path, file: &DesktopFile, env: &Env) -> Option
         })
         .collect();
 
-    Some(App {
+    let app = App {
         id: id.to_string(),
         name,
         subtitle: e
@@ -159,5 +168,6 @@ pub fn build_app(id: &str, path: &Path, file: &DesktopFile, env: &Env) -> Option
         argv,
         terminal: e.bool("Terminal"),
         extra_actions,
-    })
+    };
+    Some((app, template))
 }

@@ -46,6 +46,9 @@ impl Setup {
         Env {
             home: Some(self.p("")),
             path: Some(self.p("bin").display().to_string()),
+            // No system data: these tests are about the opener, not the machine's apps.
+            xdg_data_home: Some(self.p("no-data").display().to_string()),
+            xdg_data_dirs: Some(self.p("no-data").display().to_string()),
             ..Default::default()
         }
     }

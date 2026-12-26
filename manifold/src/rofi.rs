@@ -102,6 +102,9 @@ enum View {
     Related {
         item: Box<Item>,
         relation: RelationInfo,
+        /// For an action on a pair: its id. Choosing an item then acts on
+        /// `item` with this action and the choice as the second item.
+        action: Option<String>,
         from: Box<View>,
     },
 }
@@ -227,7 +230,21 @@ impl Frontend {
                 Vec::new()
             }
             Event::Select(row) => match self.row(row) {
-                Some(Row::Item(i)) => self.act(self.items[i].clone(), None),
+                Some(Row::Item(i)) => {
+                    let picked = self.items[i].clone();
+                    match &self.view {
+                        // Choosing the second item of an action on a pair.
+                        View::Related {
+                            item,
+                            action: Some(action),
+                            ..
+                        } => {
+                            let (first, action) = ((**item).clone(), action.clone());
+                            self.act_with(first, Some(action), Some(picked.id))
+                        }
+                        _ => self.act(picked, None),
+                    }
+                }
                 Some(Row::Relation(n)) => match &self.view {
                     View::Actions {
                         item, relations, ..
@@ -237,6 +254,7 @@ impl Frontend {
                         self.view = View::Related {
                             item: Box::new(item),
                             relation,
+                            action: None,
                             from,
                         };
                         self.reset_text()
@@ -245,8 +263,26 @@ impl Frontend {
                 },
                 Some(Row::Action(a)) => match &self.view {
                     View::Actions { item, .. } => {
-                        let (item, action) = ((**item).clone(), item.actions[a].id.clone());
-                        self.act(item, Some(action))
+                        let chosen = item.actions[a].clone();
+                        let first = (**item).clone();
+                        match chosen.with {
+                            // On a pair: choose the second item first.
+                            Some(relation) => {
+                                let from = Box::new(self.view.clone());
+                                self.view = View::Related {
+                                    item: Box::new(first),
+                                    relation: RelationInfo {
+                                        name: relation,
+                                        label: chosen.label.clone(),
+                                        kind: "queried".into(),
+                                    },
+                                    action: Some(chosen.id),
+                                    from,
+                                };
+                                self.reset_text()
+                            }
+                            None => self.act(first, Some(chosen.id)),
+                        }
                     }
                     _ => Vec::new(),
                 },
@@ -338,12 +374,17 @@ impl Frontend {
     }
 
     fn act(&mut self, item: Item, action: Option<String>) -> Vec<Out> {
+        self.act_with(item, action, None)
+    }
+
+    fn act_with(&mut self, item: Item, action: Option<String>, with: Option<String>) -> Vec<Out> {
         let id = self.next_request;
         self.next_request += 1;
         let request = Request::Act {
             id,
             item: item.id.clone(),
             action,
+            with,
             // A launcher has no working directory worth passing on: rofi's is
             // wherever the compositor started it. Its environment is the
             // session's, which is what launched programs should get.
@@ -504,6 +545,15 @@ impl Frontend {
                     self.rows.push((key, Row::Action(n)));
                 }
                 for (n, relation) in relations.iter().enumerate() {
+                    // An action that takes its second item from a relation is
+                    // already a row of its own (and choosing it follows it).
+                    if item
+                        .actions
+                        .iter()
+                        .any(|a| a.with.as_deref() == Some(&relation.name))
+                    {
+                        continue;
+                    }
                     let key = format!("relation:{n}");
                     lines.push(line(&format!("→ {}", relation.label), None, &key));
                     self.rows.push((key, Row::Relation(n)));
@@ -1421,6 +1471,66 @@ mod tests {
         // Back goes to the actions page of the item we started from.
         let outs = f.event(Event::Select(Some("back".into())));
         assert_eq!(page(&outs)["prompt"], "Beta");
+    }
+
+    #[test]
+    fn an_action_on_a_pair_opens_the_choices_and_the_pick_acts_on_the_pair() {
+        let mut f = Frontend::new();
+        f.start();
+        let mut doc = Item::new("/d/a.md", "files", "file", "a.md");
+        doc.actions = vec![
+            Action::new("open", "Open").as_default(),
+            Action::new("open-with", "Open with…").with_relation("open-with"),
+        ];
+        f.daemon(results(1, vec![doc], true, None));
+        let outs = f.event(Event::Key(1, Some(key(&f, 0))));
+        let Some(Out::Send(Request::Relations { id, .. })) = outs.get(1).cloned() else {
+            panic!("no request");
+        };
+        // The relation is already the action's row: it is not listed twice.
+        let info = RelationInfo {
+            name: "open-with".into(),
+            label: "Open with".into(),
+            kind: "queried".into(),
+        };
+        let outs = f.daemon(Response::Relations {
+            id,
+            relations: Some(vec![info]),
+        });
+        assert_eq!(texts(page(&outs)), ["← back", "Open", "Open with…"]);
+
+        // Choosing the action lists the apps, asked of the daemon as a relation.
+        let outs = f.event(Event::Select(Some(key(&f, 2))));
+        let asked = outs.iter().find_map(|o| match o {
+            Out::Send(Request::Query {
+                scope, relation, ..
+            }) => Some((scope.clone(), relation.clone())),
+            _ => None,
+        });
+        assert_eq!(
+            asked,
+            Some((Some("/d/a.md".into()), Some("open-with".into())))
+        );
+        assert_eq!(page(&outs)["prompt"], "a.md → Open with…");
+        let g = f.generation;
+        f.daemon(results(g, vec![item("zed.desktop", "Zed")], true, None));
+
+        // Picking one acts on the file with the action and the app as `with`.
+        let outs = f.event(Event::Select(Some(key(&f, 0))));
+        let sent = outs.iter().find_map(|o| match o {
+            Out::Send(Request::Act {
+                item, action, with, ..
+            }) => Some((item.clone(), action.clone(), with.clone())),
+            _ => None,
+        });
+        assert_eq!(
+            sent,
+            Some((
+                "/d/a.md".into(),
+                Some("open-with".into()),
+                Some("zed.desktop".into())
+            ))
+        );
     }
 
     #[test]

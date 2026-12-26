@@ -56,8 +56,6 @@ pub struct Template {
 impl Template {
     /// The slot the command takes files in, if it has one (the first, if the
     /// entry wrongly has several).
-    // Used by "open with" (0.5), which has to know what to pass; tested here.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn slot(&self) -> Option<Slot> {
         self.args
             .iter()

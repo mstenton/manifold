@@ -128,6 +128,10 @@ pub enum Request {
         item: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,
+        /// The second item, for an action that is on a pair (its `with` names
+        /// the relation the choices come from). The core checks it is one of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<String>,
         /// What the client knew when it acted: its environment and working
         /// directory. Absent: the daemon uses its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]

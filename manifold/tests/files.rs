@@ -305,6 +305,102 @@ fn a_file_lists_the_apps_that_open_it_from_the_cli_defaults_first() {
 }
 
 #[test]
+fn open_with_runs_the_chosen_app_on_the_file_and_refuses_what_the_relation_does_not_give() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("data/mime")).unwrap();
+    std::fs::write(
+        w.p("data/mime/globs2"),
+        "50:text/markdown:*.md\n50:image/png:*.png\n",
+    )
+    .unwrap();
+    for (id, name, exec, mimes) in [
+        (
+            "pathy.desktop",
+            "Pathy",
+            "pathy --flag %f",
+            "text/markdown;",
+        ),
+        ("urly.desktop", "Urly", "urly %u", "text/markdown;"),
+        ("images.desktop", "Images", "images %f", "image/png;"),
+    ] {
+        std::fs::write(
+            w.p("data/applications").join(id),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nMimeType={mimes}\n"
+            ),
+        )
+        .unwrap();
+    }
+    for program in ["pathy", "urly", "images"] {
+        let path = w.p("bin").join(program);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n{{ echo {program}; printf '%s\\n' \"$@\"; }} >> {}\n",
+                w.p("ran").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let md = w.p("home/Documents/notes/todo.md");
+    let md = md.to_str().unwrap();
+
+    // The file offers it as an action on a pair.
+    let item = w.json(&["item", md, "--json"]);
+    let open_with = item["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "open-with")
+        .unwrap();
+    assert_eq!(open_with["with"], "open-with");
+
+    // Without --with it says what it needs and how to see the choices.
+    let bare = w.manifold(&["act", md, "open-with"]);
+    assert!(!bare.status.success());
+    let err = String::from_utf8_lossy(&bare.stderr);
+    assert!(
+        err.contains("needs a second item") && err.contains("manifold related"),
+        "{err}"
+    );
+
+    // An app that does not open markdown is refused, and nothing runs.
+    let wrong = w.manifold(&["act", md, "open-with", "--with", "images.desktop"]);
+    assert!(!wrong.status.success());
+    let err = String::from_utf8_lossy(&wrong.stderr);
+    assert!(
+        err.contains("is not one of what 'open-with' gives"),
+        "{err}"
+    );
+    assert!(!w.p("ran").exists());
+
+    // A chosen app gets the file as a path, or as a URL when its line says %u.
+    let ok = w.manifold(&["act", md, "open-with", "--with", "pathy.desktop"]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let ok = w.manifold(&["act", md, "open-with", "--with", "urly.desktop"]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let ran = loop {
+        let text = std::fs::read_to_string(w.p("ran")).unwrap_or_default();
+        if text.contains("urly") || Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(ran.contains(&format!("pathy\n--flag\n{md}\n")), "{ran}");
+    assert!(ran.contains(&format!("urly\nfile://{md}\n")), "{ran}");
+}
+
+#[test]
 fn a_file_leads_to_its_folder_through_related_with_no_frontend() {
     let w = World::new();
     let file = w.p("home/Documents/notes/todo.md");

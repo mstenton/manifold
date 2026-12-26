@@ -16,6 +16,7 @@ mod index;
 mod mime;
 mod mimeapps;
 mod open;
+mod open_with;
 mod process;
 mod provider;
 mod terminal;
@@ -25,6 +26,7 @@ pub use env::Env;
 pub use filetypes::FileTypes;
 pub use mime::{MimeDb, Mimes};
 pub use open::Open;
+pub use open_with::OpenWith;
 pub use process::Process;
 pub use provider::DesktopEntries;
 pub use terminal::FALLBACKS as TERMINAL_FALLBACKS;
@@ -63,8 +65,13 @@ pub fn register(registry: Registry, env: Env, settings: &Settings) -> Result<Reg
     let desktop = Desktop::new(env.clone());
     Ok(registry
         .provider(Arc::new(DesktopEntries::over(Arc::clone(&desktop))))?
-        .describer(Arc::new(FileTypes::new(desktop)))
+        .describer(Arc::new(FileTypes::new(Arc::clone(&desktop))))
         .integrator(Arc::new(Process::new(
+            env.clone(),
+            settings.terminal.as_deref(),
+        )))
+        .integrator(Arc::new(OpenWith::new(
+            desktop,
             env.clone(),
             settings.terminal.as_deref(),
         )))

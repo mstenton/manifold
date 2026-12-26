@@ -428,6 +428,33 @@ impl Engine {
                 ));
             }
         }
+        // An action on a pair takes its second item from a relation some
+        // provider answers: the core checks a pair by asking that provider.
+        for (adapter, action) in &actions {
+            let Some(relation) = &action.with else {
+                continue;
+            };
+            match self
+                .registry
+                .relations
+                .iter()
+                .find(|(_, r)| r.name == *relation)
+            {
+                Some((_, spec)) if spec.answer == Answer::Provider => {}
+                Some(_) => {
+                    return Err(format!(
+                        "item {}: action '{}' (adapter '{adapter}') takes its second item from relation '{relation}', which no provider answers",
+                        item.id, action.id
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "item {}: action '{}' (adapter '{adapter}') takes its second item from relation '{relation}', which nothing declares",
+                        item.id, action.id
+                    ));
+                }
+            }
+        }
         item.actions = actions.into_iter().map(|(_, a)| a).collect();
         Ok(())
     }
@@ -1221,6 +1248,21 @@ impl Engine {
         action: Option<&str>,
         context: &Context,
     ) -> Result<Outcome, String> {
+        self.act_with(id, action, None, context)
+    }
+
+    /// [`act`](Self::act) on a pair: `with` is the id of the second item, for
+    /// an action that names a relation (`Action::with`). The action must be
+    /// given one, and it must be one the relation gives for this item (an
+    /// action may not be pointed at an arbitrary item); a plain action takes
+    /// none.
+    pub fn act_with(
+        &self,
+        id: &str,
+        action: Option<&str>,
+        with: Option<&str>,
+        context: &Context,
+    ) -> Result<Outcome, String> {
         let mut item = self
             .resolve(id)?
             .ok_or_else(|| format!("no such item: {id}"))?;
@@ -1243,13 +1285,17 @@ impl Engine {
                 }
             })?,
         };
+        let second = self.second_item(&item, action, with)?;
         let integrator = self
             .registry
             .integrators
             .iter()
             .find(|i| i.can_run(&item, action))
             .ok_or_else(|| format!("nothing can carry out '{}' right now", action.id))?;
-        let outcome = integrator.run(&item, action, context)?;
+        let outcome = match &second {
+            Some(second) => integrator.run_with(&item, action, second, context)?,
+            None => integrator.run(&item, action, context)?,
+        };
         // Use is the action's say, not the outcome's: entering a folder or
         // showing a command's output is a use; an invocation's own `show`,
         // `stop` and `rerun` are not (their ids are transient).
@@ -1257,6 +1303,61 @@ impl Engine {
             self.registry.usage.record(&item.id);
         }
         Ok(outcome)
+    }
+
+    /// The second item of an action on a pair, checked: given exactly when the
+    /// action names a relation, and one of what that relation gives for `item`.
+    fn second_item(
+        &self,
+        item: &Item,
+        action: &Action,
+        with: Option<&str>,
+    ) -> Result<Option<Item>, String> {
+        let (relation, with) = match (&action.with, with) {
+            (None, None) => return Ok(None),
+            (None, Some(with)) => {
+                return Err(format!(
+                    "action '{}' takes no second item (it was given '{with}')",
+                    action.id
+                ));
+            }
+            (Some(relation), None) => {
+                return Err(format!(
+                    "action '{}' needs a second item from the relation '{relation}': name one with --with (manifold related {} {relation} lists the choices)",
+                    action.id, item.id
+                ));
+            }
+            (Some(relation), Some(with)) => (relation, with),
+        };
+        let given = std::sync::Mutex::new(Vec::new());
+        let outcome = self.query_relation(
+            "",
+            None,
+            Some(&item.id),
+            Some(relation),
+            Order::Stable,
+            false,
+            &Cancel::new(),
+            &|s| {
+                *given.lock().unwrap_or_else(|e| e.into_inner()) =
+                    s.items.into_iter().map(|i| i.id).collect::<Vec<_>>()
+            },
+        );
+        if let Some(error) = outcome.error {
+            return Err(error);
+        }
+        let given = given.into_inner().unwrap_or_else(|e| e.into_inner());
+        if !given.iter().any(|id| id == with) {
+            return Err(format!(
+                "'{with}' is not one of what '{relation}' gives for {} (manifold related {} {relation} lists them)",
+                item.id, item.id
+            ));
+        }
+        let mut second = self
+            .resolve(with)?
+            .ok_or_else(|| format!("no such item: {with}"))?;
+        self.decorate_noted(&mut second)?;
+        Ok(Some(second))
     }
 
     pub fn components(&self) -> Vec<Component> {

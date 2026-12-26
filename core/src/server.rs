@@ -595,6 +595,7 @@ fn handle_request(
             id,
             item,
             action,
+            with,
             context,
         } => {
             let Some(admitted) = shared.actions.admit() else {
@@ -608,10 +609,12 @@ fn handle_request(
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
                 let _admitted = admitted;
-                let result =
-                    shared
-                        .engine()
-                        .act(&item, action.as_deref(), &context.unwrap_or_default());
+                let result = shared.engine().act_with(
+                    &item,
+                    action.as_deref(),
+                    with.as_deref(),
+                    &context.unwrap_or_default(),
+                );
                 let (browse, error) = match result {
                     Ok(Outcome::Browse(target)) => (Some(target), None),
                     Ok(Outcome::Done) => (None, None),

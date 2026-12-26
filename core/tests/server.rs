@@ -851,6 +851,7 @@ fn shutdown_waits_for_an_action_that_was_already_started_and_refuses_new_ones() 
             id: 7,
             item: "a".into(),
             action: None,
+            with: None,
             context: None,
         })
         .unwrap();
