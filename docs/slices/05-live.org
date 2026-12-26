@@ -385,3 +385,78 @@ small, and I report it rather than call it noise.
 of 1,000 files; medians of 3 fresh daemons, 20 s window): 18.5 ms of CPU per
 second for the daemon (about 1.2 ms per watch per second; 4.4 messages a
 second, so about 4 ms per message, most of it the folder re-reads). Idle: 0.
+
+* 0.4.1 (plan, not built)
+Patch release before 0.5.0. It takes the bugs from "Must fix before 0.5.0" in
+=docs/reviews/0.4-code-review.org= plus a few small safety items. The design
+questions in that review stay out.
+
+** Checked against the code
+Read the review, then each item in the code myself. I did not run the
+restart repro; the reviewer did (exit 1 after 3.03 s) and I confirmed the
+numbers behind it.
+- Confirmed: M1 (=Request::Item=, =Doctor=, =Prefixes=, =Scopes= all run inline
+  on the reader thread, server.rs); M4 both parse bugs (the =%= arm's
+  =chars.next()= eats a following quote; a code inside an argument is dropped,
+  leaving =--url==); M6 (daemon.rs lock wait 2 s; ACTIONS_GRACE 5 s;
+  stop GRACE 3 s; client WAIT 3 s); M7 (provider.rs:114 and :270 put a clock
+  in item text); D8 (store.rs =request_stop= allows an ended run that still
+  holds output, stop.rs signals =-pid=); L3 (=File::create= in persist.rs);
+  L5 all five (rules.rs:37 falls back to =Gitignore::empty()= and drops the
+  default ignores; filesystem provider.rs:77 overwrites; protocol.rs:119;
+  OVERVIEW lines 9 and 249 are stale; process.rs:136 uses the client's env).
+- Not confirmed by running: T1 and T2 (read, not run; T2 needs root).
+- No finding was found wrong.
+
+*One caveat on D8.* A /proc check for a member of the group narrows the
+window but cannot tell the old group from a new one that reused the number.
+I will also compare that process's start time with the run's, and refuse if
+it started after the run did. If you'd rather keep it to the plain /proc
+check, say so.
+
+** Order of work, one commit each, =scripts/friend-test local= before each
+1. *M6, the restart race.* Repro as an integration test in a throwaway HOME
+   first. The daemon's lock wait is made longer than ACTIONS_GRACE plus the
+   stop grace, with a test that ties the three together. The client waits for
+   the old daemon's pid (from the handshake) to exit, not only for the socket.
+   A new daemon that still can't get the lock says so. Check =watch --json=
+   reconnects through it.
+2. *Exec template.* Literal arguments plus a typed file slot (which code; one
+   or many; path or URL). =%i=, =%c=, =%k= expand per the spec. Fix the lone =%=
+   before a quote and the stub left by a code inside an argument (with no
+   file the whole argument goes). =launch= with no file drops the slot. No
+   "open with". Tests for each code, =%%=, trailing and pre-quote =%=, in-argument
+   codes, and real lines from /usr/share/applications.
+3. *M1.* =item= on its own thread with a Cancel, as =act= does, passed down to
+   the provider call. Doctor, prefixes and scopes too if it is the same small
+   change (I will say if not). Socket tests: a blocking provider does not stop
+   =unwatch= or a new =query= on the connection, and closing it cancels.
+4. *M7.* Shell items carry =started= and =last= as numbers; clients format.
+   Rofi formats them itself and must read the same as now. Test: a watched
+   item does not change with time alone (fake clock, ring, no =changed=).
+   Proposed FOUNDATION line under "Items keep their meaning" (for you to
+   edit): "No item's text holds a clock. A value that changes with time alone
+   is a number the client formats."
+5. *D8.* Before signalling an ended run, look in /proc for a live process whose
+   pgrp is that pid; if none, report nothing left to stop. Through core's
+   signal module. Test with the private reaper.
+6. *Small items.* State files 0600, existing ones tightened on load; the L5
+   slips; T1 with a run the test ends itself; T2 skips the assertion when
+   euid is 0; event shapes in =watch --help=; README note on =~/.local/bin= and
+   GUI apps.
+
+** Contracts
+- Step 4 changes the shell item's properties, so the protocol string bumps. I
+  will name the exact fields before building that step.
+- Step 1 changes no wire shape; the Cancel is internal.
+
+** Left out
+The rest of "Fix during 0.5.0", the M5 renames, and "Later" items other than
+state file permissions. A D-item goes in only if it touches code already
+open, and I will say which.
+
+** Done means
+fmt, clippy =-D warnings=, rustdoc clean; tests pass three runs with nothing
+left running; friend-test local per commit and both containers at the end;
+OVERVIEW updated; CHANGELOG 0.4.1 draft saying plainly what was wrong. You
+bump the version and tag.

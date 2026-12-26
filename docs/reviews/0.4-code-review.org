@@ -1,0 +1,347 @@
+#+title: 0.4 code review, before 0.5.0
+#+date: [2026-12-19 Sat]
+#+startup: showall
+
+Reviewed: =main= at b7f2f1c (tag v0.4.0), every crate (core, domains,
+plugins filesystem/freedesktop/linux/shell, lua, the binary incl. daemon,
+connect, watch and the rofi frontend), FOUNDATION, OVERVIEW, PROTOCOL, the
+slice docs and docs/reviews/0.3-consolidation.org.
+
+* Read this first
+- *No 0.5.0 plan exists yet.* There is no slice doc for it on =main=, and
+  the =research/item-detail= branch is not on GitHub (only =main= is
+  published), so =docs/reviews/item-detail.org= was not available to me.
+  I reviewed against the intended direction: listed/indexed/detail tiers, an
+  own globs2 reader with alias/subclass walk, a mime→apps index, the first
+  relationship (file → apps, "open with"), detail through =manifold item=, and
+  cutting the path repeated four times per item. If the branch exists
+  locally, pushing it would let the next pass check the numbers against it.
+- *The code is in good shape.* The core has kept its promise (one literal
+  slip, D6), the signal code is guarded, honesty about partial results and
+  missing readings is real, and the protocol is tested against its doc.
+  What follows is mostly about the *shape* meeting 0.5, plus a handful of
+  real bugs.
+- *The headline:* 0.5 needs two contracts the core does not have. One plugin
+  cannot add properties to another plugin's items (M2), and nothing can
+  relate two items or act on a pair (M3). Decide both before the plan is
+  written; everything else in 0.5 hangs off them.
+
+** What I ran
+- =cargo build --all-targets=: clean.
+- =cargo clippy --workspace --all-targets -- -D warnings=: clean.
+- =cargo test --workspace --no-fail-fast=: 453 passed, 1 failed. The failure
+  is =walk.rs:821=, which only fails as root (T2). A first full run also
+  failed =manifold/tests/watch.rs:208= once (T1, flaky); it passed 3 of 3
+  alone and in the second full run.
+- A release build in a throwaway HOME, to measure a big browse (D1) and to
+  reproduce the restart race (M6).
+- Not run: the friend-test container, rofi itself, the Stream Deck plugin,
+  =scripts/bench= (no realistic home in my container).
+
+* What will fight 0.5.0
+The question was: what in the current shape fights richer items, detail and
+the first relationship. In order of how hard it fights.
+
+1. *Properties have exactly one author: the provider that made the item.*
+   =Provider= makes items, =Adapter= adds actions, =Integrator= carries them
+   out (=core/src/plugin.rs:443-533=). Mime by name is shared-mime-info, which
+   is freedesktop knowledge; tags and image size are library knowledge. The
+   filesystem plugin says it is not specific to Linux, and plugins may not
+   depend on each other (=manifold/tests/layout.rs=). Today the only way to
+   put =mime= on a file item is to teach the filesystem plugin freedesktop,
+   or move files into the freedesktop plugin. Both break a rule. → M2.
+2. *Nothing relates two items.* Adapters see one item and nothing else;
+   integrators see one item and one action; =Engine::act= resolves one id
+   (=core/src/engine.rs:953-995=). "Open with" needs (a) the list of apps for
+   a file, reachable from the CLI (FOUNDATION: no frontend is privileged), and
+   (b) an act that names a second item. → M3.
+3. *The app item has lost what "open with" needs.* Field codes are dropped
+   when Exec is split (=plugins/freedesktop/src/exec.rs:29-36=), so the app
+   item cannot say where a file goes, or whether it takes one file or many,
+   paths or URLs. → M4.
+4. *Detail would block the connection.* =item= is answered on the
+   connection's reader thread with no cancel (=core/src/server.rs:626-629=).
+   It already sleeps 150 ms there for a cold CPU reading
+   (=plugins/linux/src/cpu.rs:108-126=). → M1.
+5. *Every listed item carries everything, every snapshot.* A query answer is
+   the whole list, each item with all properties and all actions
+   (=core/src/engine.rs:270-290=). Open-with actions per file and more
+   listed properties multiply that. There is no =limit= on a query
+   (=core/src/protocol.rs:95-118=). → D1, D2.
+6. *Names already taken.* =Item.detail= is the subtitle
+   (=core/src/model.rs:51-52=) and =Provider::describe= is the rescue of a
+   used item (=core/src/plugin.rs:482=). "Detail" and "describe" are the
+   natural words for the new tier. → M5.
+7. *How detail arrives live is almost free, if detail is a cache.* The watch
+   compares whole items by id and sends a =changed= when anything differs
+   (=core/src/watch.rs:93-149=). So: answer with the listed item now, compute
+   detail in the background into a cache keyed by id plus a validator
+   (mtime, size), ring the =Bell=, and the next look sends the richer item as
+   =changed=. No new message type. What is missing is a tier on the request
+   (=Target::Items= has none) and a provider or describer that is =Pushed=
+   for detail. → D4.
+8. *Where indexes live.* Keep the walk's =Entry= as it is (=rel=, =is_dir=;
+   =plugins/filesystem/src/walk.rs:68-71=): mime by name is cheap enough to
+   compute per kept hit, and only the 200 kept hits need a stat. The
+   mime→apps index belongs beside the desktop index in the freedesktop
+   plugin, rebuilt with it, and then its watcher must also cover
+   =mimeapps.list= in the config dirs and the =mime/= data dirs; today it
+   watches only =applications/= (=plugins/freedesktop/src/provider.rs:48-93=).
+   Lookups by app id are a linear scan (=provider.rs:126-133=). → D3.
+
+* Must fix before 0.5.0
+** M1. =item= runs on the reader thread with no cancel
+=core/src/server.rs:626-629=. Every other slow request (query, act, reload)
+gets its own thread. =item= does not, and neither do =doctor= (=:592=),
+=prefixes= and =scopes=. While an =item= runs, that connection cannot unwatch,
+start a newer query or say anything else. It already waits 150 ms for a cold
+CPU window (=plugins/linux/src/cpu.rs:108-126=). Detail (content reads,
+aimed under 50 ms, unbounded on a slow or network mount) makes it worse.
+- Fix: run =item= on its own thread with a =Cancel=, like =act=; pass the
+  cancel down to whatever computes detail. Small.
+
+** M2. Decide who may add properties to an item
+=core/src/plugin.rs:443-533=. See "What will fight", point 1.
+- Proposal: a fourth role beside adapters, say a *describer*: "given this
+  item's domain, type and properties, here are more properties". Decided from
+  what the item is, never from who made it (the same rule as adapters).
+  Registered by the binary like the others; the core merges what describers
+  add, and two describers setting one property is a named error, as two
+  adapters offering one action are. Mime-by-name and the open-with
+  relationship then live in the freedesktop plugin; lofty/imagesize detail
+  can live wherever the plugin that owns them lives.
+- Alternative (smaller, worse): put a shared-mime-info reader in the
+  filesystem plugin. It works for one release and makes the filesystem
+  plugin Linux-desktop specific.
+- This is a contract change, so it is Marcus's call and a FOUNDATION line.
+
+** M3. Give relationships a contract before building the first one
+See "What will fight", point 2.
+- Proposal: a relationship is a *scoped query*: =scope = <file id>= plus a
+  =relation= name ("open-with") lists the related items (apps), so ranking,
+  =--json=, watches and the CLI all work with no new machinery
+  (=manifold search --scope <file> --relation open-with=). Acting on a pair is
+  =act= with an optional second id (=with: <app id>=), resolved by the core
+  and handed to the integrator (=Integrator::run= gains the related item).
+  The open-with action itself then needs no per-app argv params on every file
+  row.
+- Without this, "open with" ends up as N actions per file, each carrying an
+  app's argv in =params= (allowed by =Param::List=, =core/src/model.rs:136-143=),
+  built by an adapter that secretly holds the freedesktop index. It works,
+  is invisible to the CLI as a relationship, and bloats every row (D1).
+
+** M4. Keep Exec field codes
+=plugins/freedesktop/src/exec.rs:29-36= drops every =%x= code. Open-with
+needs =%f/%F/%u/%U= (where the file goes, one or many, path or URL); =%i=,
+=%c= and =%k= should expand per the spec rather than vanish. Two bugs in the
+same branch:
+- =chars.next()= after =%= always consumes the next character, so a lone
+  =%= before a closing quote eats the quote and the rest of the line merges
+  into one argument (="echo 100%"=).
+- A code inside an argument leaves a stub: =--url=%u= becomes =--url==, which
+  some apps read as "open an empty URL".
+- Fix: split into a template (literal args plus a marked file slot) and
+  expand at launch; =launch= with no file drops the slot as today.
+
+** M5. Rename before 0.5 spreads the words
+- =Item.detail= (=core/src/model.rs:51-52=) is a subtitle; the new tier is
+  also "detail". Pick one: rename the field (=subtitle=) or call the tier
+  something else (=full=). The wire is unstable, so now is cheap.
+- =Provider::describe= (=core/src/plugin.rs:482=) means "rescue a used item
+  as a candidate". Rename it (=rescue_candidate=) so "describe" is free for
+  M2.
+
+** M6. Restart race: the new daemon gives up before the old one lets go
+Reproduced. =daemon.rs:157-175= waits 2 s for =daemon.lock=. The old daemon
+removes its socket first (=core/src/server.rs:235=), then holds the lock
+through up to 5 s for actions in flight (=server.rs:95,238=) and up to 3 s
+stopping =show= runs (=manifold/src/daemon.rs:67=,
+=plugins/shell/src/stop.rs:11=). =connect()= sees the socket gone, starts a
+daemon, which times out on the lock and exits silently, and the client waits
+its 3 s (=manifold/src/connect.rs:24=) and fails.
+- Repro (release build, throwaway HOME): =manifold act 'command:trap "" TERM;
+  sleep 60' show=, then =manifold shutdown=, then =manifold status= → exit 1
+  after 3.03 s, "the daemon did not start in time". The next call works.
+- Who hits it: a reinstall while a =show= run is open, and the Stream Deck
+  plugin's reconnect (=manifold/src/watch.rs:270= reconnects through
+  =connect()=).
+- Fix: make the lock wait longer than both graces (≥ 9 s), and have the
+  client wait for the old daemon's pid to exit (it has the pid from the
+  handshake) rather than only for the socket. Small.
+
+** M7. Clocks inside pushed items
+The 0.4 rule ("text that holds a clock is stale the moment it is sent",
+OVERVIEW, Live items) is broken in two places, both in a provider that
+declares =Live::Pushed= (=plugins/shell/src/provider.rs:324-338=):
+- The output page's status row says =running for N s=
+  (=plugins/shell/src/provider.rs:108-118=). A watch of a running =show= page
+  shows a frozen number.
+- History rows say =run N min ago= (=provider.rs:264-270=). A watch of the
+  commands domain holds "just now" for ever, and any other ring (a run
+  ending) reports every history row as =changed= once the minute ticks over.
+- Fix: carry =started=/=last= as numbers and let clients format, as the
+  invocation item already does (=provider.rs:48-58=). Add a test that a
+  watched item's value does not change with time alone. 0.5 adds mtime and
+  similar, so the rule needs a guard now.
+
+* Fix during 0.5.0
+** D1. Wire size and the four paths
+=plugins/filesystem/src/listing.rs:35-48= with =domains/src/files.rs:45-62=:
+the path is the id, =properties.path=, =properties.parent= and (as =~/…=) the
+detail.
+- Measured (release, warm, 20,000 empty files in one folder): a scoped
+  browse answers in about 95 ms (3 runs: 90–101 ms) with one 1.29 MB
+  snapshot, cut at 5,000 items (=partial=), 229 bytes per item. That is
+  with *no* actions: my container has no =xdg-open=. Typing in that scope
+  repeats it per keystroke.
+- =parent= is read by nothing in Rust (grep); =Provider::parent= already
+  answers "back". Drop it.
+- Keep =path=: init.lua rules use ={path}= and =has = { "path" }=
+  (=README.org:89=, =OVERVIEW.org:605=), and =files::path_of= gates every
+  file action. The id being the path is the provider's choice; =path= is the
+  domain's meaning.
+- Add =limit= to =query= (=core/src/protocol.rs:95-118=) so decoration and
+  serialisation stop at what the client shows; rofi shows a screenful.
+- Listed rows should carry their default action and the count of the rest;
+  the full action list comes with =item=. Otherwise open-with puts N actions
+  on every file row.
+
+** D2. Decoration and snapshot cost
+- Every query decorates every row that enters the top 5,000
+  (=core/src/engine.rs:239-244=, =313-430=); 0.5 makes decoration do index
+  lookups. Cache by (id, value) across a query's snapshots is already done
+  (=:225-232=); across queries it is not. Decide whether D1's
+  "default action only" makes a cache unnecessary (likely).
+- =send_now= deep-compares and clones the whole list on every snapshot
+  (=engine.rs:271-290=). Track a changed flag per merge instead.
+- =order_stable= clones the domain =String= per comparison
+  (=core/src/rank.rs:614-615=). Borrow it.
+
+** D3. Apps never go live, and lookup is linear
+- =DesktopEntries= rescans on change but declares nothing, so it is
+  =Live::Static= (=plugins/freedesktop/src/provider.rs:96-168=): a watch of
+  apps never updates. Ring a bell after a rescan.
+- =resolve= scans every app (=provider.rs:126-133=). Fine at 969 apps once;
+  not as the target of a relationship. Index by id.
+- The watcher covers only =applications/= (=provider.rs:66-77=). The
+  mime→apps index also depends on =mimeapps.list= (=$XDG_CONFIG_HOME=,
+  =$XDG_CONFIG_DIRS=) and the =mime/= data dirs.
+
+** D4. Searches never go live; detail as a cache
+- A watch of a file search is =Static= (=plugins/filesystem/src/provider.rs:366-382=)
+  and keeps the list from its first look even though the walk refreshes
+  every 60 s. Documented, but it is a watch that looks live and is not.
+  Ring the bell when a walk is promoted (=walk.rs:337=).
+- Detail pattern for 0.5 (see "What will fight", point 7): listed now, detail
+  computed off the request path into a bounded cache keyed by id + (mtime,
+  size), bell when ready. Add a tier to =Target::Items= /
+  the =watch= and =item= requests.
+
+** D5. The rescue index is built on a keystroke
+=walk.rs:231-247=: the hash set behind =has()= is built lazily, on the first
+ranked search after each walk is promoted, on the query thread. That is a
+pass over the whole index once a minute, in someone's keystroke. Build it on
+the walk thread before promoting.
+
+** D6. The core cannot list domains, and names three
+- =Provider::serves(domain)= is the only way to ask (=core/src/plugin.rs:447=),
+  so the core cannot enumerate domains for an error, a =domains= request or
+  future groups.
+- Because of that, the weights error names "apps, files or commands" in the
+  core (=plugin.rs:489=), the one literal breach of "the core knows nothing
+  below it" I found. Add =Provider::domains()= and list what is served.
+- While there: the doc comment of =Registry::usage= sits on =weights=
+  (=plugin.rs:474-476=).
+
+** D7. Work before the match
+The metrics provider reads =/proc/meminfo= twice and scans hwmon on every
+unscoped keystroke, before the core decides whether "CPU use" matches
+(=plugins/linux/src/metrics.rs:126-144=). Harmless today; it is the pattern
+0.5 must avoid. =Candidate= needs a whole =Item= to be rated
+(=core/src/rank.rs:22=). For 0.5's listed properties: rate the name first,
+build properties for survivors (the filesystem provider already does this
+for its 200 hits).
+
+** D8. "Stop what it left running" signals a group whose leader is gone
+=plugins/shell/src/store.rs:280-295= allows stopping an ended run that still
+holds output; =stop.rs:25-34= signals =-pid=. The leader (the shell) is
+reaped. If every process in its group has exited but a child that made its
+own session still holds the pipe, the group is empty and its number can be
+reused, and SIGTERM goes to an unrelated group. Unlikely, but it is the same
+class as the =kill(-1)= that ended the session twice in 0.3.2.
+- Fix: before signalling an ended run, check =/proc= for a live process
+  whose pgrp is that pid; if none, there is nothing to stop.
+
+* Later
+** L1. Two installed builds replace each other
+=manifold/src/connect.rs:137-166=: any mismatch is "stale", and the client
+replaces the daemon. If a GUI app's PATH finds a different =manifold= (the
+known =~/.local/bin= issue), the Stream Deck plugin and the CLI take turns
+killing each other's daemon, with its watches and =show= runs. Suggest:
+never replace a daemon whose version is newer; record replacements for
+=doctor=. Do it with the README PATH note.
+
+** L2. Usage grows for ever and fsyncs on every act
+=core/src/usage.rs:169-195=: each use rewrites and fsyncs the whole file on
+the act's thread; ids of moved or deleted files stay. Prune entries whose
+frecency fell below a floor when loading.
+
+** L3. State files are world-readable
+=core/src/persist.rs:19-41= creates files with the default umask; =commands.json=
+can hold secrets typed into the prompt. Create them 0600.
+
+** L4. CPU lookup race
+=plugins/linux/src/cpu.rs:108-126=: two lookups at once with no sampler both
+clear =prev= and sample, so one window can be microseconds long and give a
+noisy 0 or 100 % that counts as fresh. Hold one window per lookup at a time.
+
+** L5. Small correctness slips
+- =plugins/filesystem/src/provider.rs:77=: =bad_patterns= is overwritten per
+  root; only the last root's invalid patterns reach =doctor=.
+- =plugins/filesystem/src/rules.rs:37=: if the ignore set fails to build, every
+  default ignore silently disappears.
+- =core/src/protocol.rs:119=: "=action= defaults to the item's first action"
+  is wrong; it is the declared default.
+- =OVERVIEW.org:9= still says 0.4.0-dev pending, last release 0.3.4.
+- =OVERVIEW.org:249= says apps start in the daemon's environment;
+  =plugins/freedesktop/src/process.rs:136-138= uses the client's when sent.
+
+** L6. Duplication
+=plugins/freedesktop/src/process.rs:91-162= and =plugins/shell/src/spawn.rs=
+both resolve programs, pick a directory and =setsid=. Plugins cannot share
+code, so the natural home is a small helper in core (it is generic) or
+accept the copy. Decide when a third copy appears.
+
+** L7. Protocol tidiness
+=unwatch=, =reload= and =shutdown= answer with =act_result=. Harmless; worth
+a proper =ok= reply before anything is frozen.
+
+* Tests
+- *T1, flaky:* =manifold/tests/watch.rs:186-208= starts =sleep 1; exit 3=
+  and expects =running= after several CLI start-ups. Under a parallel run it
+  saw =failed=. Use a run the test ends itself (a fifo, or =sleep 30= then
+  =stop=).
+- *T2, root-only failure:* =plugins/filesystem/src/walk.rs:783,821= relies on
+  =chmod 000= making folders unreadable, which is not true as root. Skip
+  that assertion when the effective uid is 0 (the friend-test container may
+  run as root).
+- *Missing:* a watched value must not change with time alone (M7); the
+  daemon lock wait must outlast the shutdown graces (M6); two concurrent
+  =item= lookups (L4); a big scoped browse's size and time, so D1's change
+  is measured.
+- *Good:* =core/tests/protocol_spec.rs= keeps PROTOCOL.org honest;
+  =manifold/tests/layout.rs= enforces the dependency rules; the signal
+  guard and its source test (=core/src/signal.rs=) close the =kill(-1)= class.
+
+* Decisions for Marcus
+- M2: a describer role (or another name) so any plugin can add properties
+  to items it did not make, with the same no-clash rule as actions?
+- M3: relationships as a scoped query plus =act ... with <id>=?
+- M5: which word for the new tier, and rename =Item.detail= or not?
+- D1: listed rows carry only the default action; full actions via =item=?
+
+* Proposed FOUNDATION.org lines only
+- Concepts: "*Describer*: adds properties to an item from what it is (its
+  type and properties), never from which provider made it." (if M2 is yes)
+- Under "Items keep their meaning": "No item's text holds a clock. A value
+  that changes with time alone is a number the client formats."
