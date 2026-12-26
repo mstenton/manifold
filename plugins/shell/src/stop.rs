@@ -13,17 +13,18 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// Whether anything is still in the process group `pid` led, whether or not
 /// the leader is: a shell can leave on SIGTERM while a child ignores it.
-/// (A group that has no members cannot be signalled, and its id is not reused
-/// while it has any.)
-fn group_alive(pid: u32) -> bool {
-    manifold_core::signal::group_exists(pid)
+/// `started` is when the leader started: once the group is empty its number
+/// may belong to an unrelated process (or group), and that is not "alive".
+fn group_alive(pid: u32, started: u64) -> bool {
+    manifold_core::signal::group_has_member(pid, started)
 }
 
-/// Signal the process group `pid` led. A group that is already gone is not a
-/// failure (that is what was wanted); anything else (permission, a pid that is
-/// not a process group, see [`manifold_core::signal`]) is.
-fn signal_group(pid: u32, signal: i32) -> Result<(), String> {
-    let Err(error) = manifold_core::signal::kill_group(pid, signal) else {
+/// Signal the process group `pid` led, if it still has a member that belongs
+/// to it (see [`manifold_core::signal::kill_group_of`]). A group that is
+/// already gone is not a failure (that is what was wanted); anything else
+/// (permission, a pid that is not a process group) is.
+fn signal_group(pid: u32, started: u64, signal: i32) -> Result<(), String> {
+    let Err(error) = manifold_core::signal::kill_group_of(pid, started, signal) else {
         return Ok(());
     };
     if error.raw_os_error() == Some(libc::ESRCH) {
@@ -35,22 +36,25 @@ fn signal_group(pid: u32, signal: i32) -> Result<(), String> {
 
 /// Ask a running run to stop. Returns at once; a watcher thread escalates to
 /// SIGKILL if anything in its process group is still there after [`GRACE`],
-/// even when the shell itself has already gone.
+/// even when the shell itself has already gone. A run that has ended and left
+/// nothing running (what held its output has gone, or lives in another
+/// session) has nothing to stop, and the answer says so; nothing is signalled.
 pub fn stop(store: &Arc<Store>, id: &str) -> Result<(), String> {
-    let pid = store.request_stop(id)?;
-    signal_group(pid, libc::SIGTERM)?;
+    let (pid, started) = store.request_stop(id)?;
+    if !group_alive(pid, started) {
+        return Err("nothing is left to stop: the processes it started have ended".into());
+    }
+    signal_group(pid, started, libc::SIGTERM)?;
     let store = Arc::clone(store);
     std::thread::spawn(move || {
         let deadline = Instant::now() + GRACE;
         while Instant::now() < deadline {
-            if !group_alive(pid) {
+            if !group_alive(pid, started) {
                 return;
             }
             std::thread::sleep(POLL);
         }
-        if group_alive(pid)
-            && let Err(problem) = signal_group(pid, libc::SIGKILL)
-        {
+        if let Err(problem) = signal_group(pid, started, libc::SIGKILL) {
             store.note_problem(problem);
         }
     });
@@ -67,21 +71,23 @@ pub fn stop_captured(store: &Arc<Store>) -> Vec<String> {
     let mut pids = Vec::new();
     let mut problems = Vec::new();
     for id in &ids {
-        if let Ok(pid) = store.request_stop(id) {
-            match signal_group(pid, libc::SIGTERM) {
-                Ok(()) => pids.push((id.clone(), pid)),
+        if let Ok((pid, started)) = store.request_stop(id) {
+            match signal_group(pid, started, libc::SIGTERM) {
+                Ok(()) => pids.push((id.clone(), pid, started)),
                 Err(problem) => problems.push(problem),
             }
         }
     }
     let deadline = Instant::now() + GRACE;
-    while Instant::now() < deadline && pids.iter().any(|(_, pid)| group_alive(*pid)) {
+    while Instant::now() < deadline
+        && pids
+            .iter()
+            .any(|(_, pid, started)| group_alive(*pid, *started))
+    {
         std::thread::sleep(POLL);
     }
-    for (_, pid) in pids {
-        if group_alive(pid)
-            && let Err(problem) = signal_group(pid, libc::SIGKILL)
-        {
+    for (_, pid, started) in pids {
+        if let Err(problem) = signal_group(pid, started, libc::SIGKILL) {
             problems.push(problem);
         }
     }

@@ -34,6 +34,11 @@ pub struct Run {
     /// The action that started it (`run`, `terminal`).
     pub via: String,
     pub pid: u32,
+    /// When the leader started (clock ticks since boot, read from `/proc` as
+    /// the run was recorded). The group `pid` led is only signalled while a
+    /// process that could belong to it is alive (see [`manifold_core::signal`]):
+    /// once it is empty the number may belong to a stranger.
+    pub leader_start: Option<u64>,
     pub state: &'static str,
     pub exit_code: Option<i32>,
     pub started: u64,
@@ -198,6 +203,7 @@ impl Store {
             line: line.into(),
             via: via.into(),
             pid,
+            leader_start: manifold_core::signal::start_ticks(pid),
             state: state::RUNNING,
             exit_code: None,
             started: now(),
@@ -277,7 +283,7 @@ impl Store {
     /// is returned. A run whose shell has ended but whose output pipe is still
     /// held can be stopped too (what it left running is the group's), and keeps
     /// the state it ended in. An error says why it cannot be stopped.
-    pub fn request_stop(&self, id: &str) -> Result<u32, String> {
+    pub fn request_stop(&self, id: &str) -> Result<(u32, u64), String> {
         let mut inner = self.lock();
         let holds = inner.holds(id);
         let run = inner
@@ -288,10 +294,16 @@ impl Store {
         if run.ended.is_some() && !holds {
             return Err(format!("that run already ended ({})", run.state));
         }
+        let started = run.leader_start.ok_or_else(|| {
+            format!(
+                "cannot tell which processes belong to the run (pid {}), so none is signalled",
+                run.pid
+            )
+        })?;
         if run.ended.is_none() {
             run.stopping = true;
         }
-        Ok(run.pid)
+        Ok((run.pid, started))
     }
 
     pub fn is_running(&self, id: &str) -> bool {

@@ -355,7 +355,11 @@ command.
   group (the shell and what it started), and SIGKILL follows after 3 s if *anything
   in the group* is still there (even when the shell left on SIGTERM and a child
   ignored it); the run ends as =stopped= when the shell does. A child that makes its own session
-  escapes.
+  escapes. A group is signalled only while a live process that could belong to
+  it exists (read from =/proc=: the leader's start time, recorded when the run
+  began, in clock ticks since boot, against each process's): once the group is
+  empty its number may be a stranger's, so nothing is sent and stopping says
+  "nothing is left to stop".
 - *When the daemon exits* (a reinstall, SIGTERM or SIGINT), runs that show output
   are stopped the same way, because their pipe cannot outlive it. Runs started
   with =run= or =terminal= have no pipe and keep running; only the daemon's

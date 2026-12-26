@@ -428,6 +428,47 @@ fn a_run_is_owned_until_its_pipe_closes_and_stop_can_still_reach_it() {
     assert!(w.act_on(&run, "stop").is_err(), "nothing left to stop");
 }
 
+/// Ends the process on drop, so a failing test leaves nothing running.
+struct KillOnDrop(i64);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = manifold_core::signal::kill_process(self.0, libc::SIGKILL);
+    }
+}
+
+#[test]
+fn an_ended_run_whose_group_is_empty_has_nothing_to_stop_and_nothing_is_signalled() {
+    // The shell ends, and what holds the pipe left the group (its own
+    // session). The run still "holds output" and offers `stop`, but the group
+    // the run led has no member: its number must not be signalled, because by
+    // now it could belong to anyone.
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("c.pid");
+    let run = w.show(&format!(
+        "setsid sleep 30 & echo $! > {}; echo done",
+        pidfile.display()
+    ));
+    wait_for("the shell to end", || w.state(&run) == "exited");
+    let child: i64 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+    wait_for("the child to hold the pipe", || {
+        w.store.owned_captured() == [run.clone()]
+    });
+    let error = w.act_on(&run, "stop").unwrap_err();
+    assert!(error.contains("nothing is left to stop"), "{error}");
+    assert!(
+        alive(child),
+        "it was never in the group, and was not signalled"
+    );
+    assert!(w.store.problems().is_empty(), "{:?}", w.store.problems());
+}
+
 #[test]
 fn shutdown_kills_what_a_finished_shell_left_holding_the_pipe() {
     let w = World::new();

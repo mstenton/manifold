@@ -52,6 +52,82 @@ pub fn group_exists(pid: impl Into<i64>) -> bool {
     kill_group(pid, 0).is_ok()
 }
 
+/// What `/proc/<pid>/stat` says about one process.
+struct Stat {
+    zombie: bool,
+    pgrp: i64,
+    /// When it started, in clock ticks since boot (field 22): the same kind of
+    /// number for every process, so two can be compared with no wall clock.
+    start_ticks: u64,
+}
+
+fn stat_of(pid: i64) -> Option<Stat> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may hold spaces and parentheses:
+    // everything after the *last* `)` is plain fields, starting at field 3.
+    let rest = text.get(text.rfind(')')? + 1..)?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?; // 3
+    let _ppid = fields.next()?; // 4
+    let pgrp = fields.next()?.parse().ok()?; // 5
+    let start_ticks = fields.nth(22 - 6)?.parse().ok()?; // 22
+    Some(Stat {
+        zombie: state == "Z" || state == "X",
+        pgrp,
+        start_ticks,
+    })
+}
+
+/// When the process `pid` started, in clock ticks since boot, or `None` if
+/// there is no such process (or `/proc` cannot say). Record it when a run's
+/// leader is spawned and pass it to [`kill_group_of`] later.
+pub fn start_ticks(pid: impl Into<i64>) -> Option<u64> {
+    stat_of(pid.into()).map(|s| s.start_ticks)
+}
+
+/// Whether a live process belongs to the group `pgid`, which was led by a
+/// process that started at `leader_started` ticks (see [`start_ticks`]).
+///
+/// A group's id is not reused while the group has members, but once it is
+/// empty the number can become some unrelated process, which may lead a group
+/// of its own: signalling `-pgid` would hit a stranger. So a member counts
+/// only if it could have belonged to *this* group: the leader itself (same
+/// start time) or a descendant (started no earlier than the leader). A
+/// process that merely has the same number, started some other time, is not.
+pub fn group_has_member(pgid: impl Into<i64>, leader_started: u64) -> bool {
+    let pgid = pgid.into();
+    if checked(pgid).is_err() {
+        return false;
+    }
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i64>().ok())
+        .filter_map(|pid| Some((pid, stat_of(pid)?)))
+        .any(|(pid, stat)| {
+            stat.pgrp == pgid
+                && !stat.zombie
+                && if pid == pgid {
+                    stat.start_ticks == leader_started
+                } else {
+                    stat.start_ticks >= leader_started
+                }
+        })
+}
+
+/// [`kill_group`], but only if [`group_has_member`] says the group is still
+/// the one a run's leader started. With no member left it sends nothing and
+/// fails with `ESRCH`, as a group that is gone does.
+pub fn kill_group_of(pgid: impl Into<i64>, leader_started: u64, signal: i32) -> io::Result<()> {
+    let pgid = pgid.into();
+    if !group_has_member(pgid, leader_started) {
+        // A pid that may not be signalled is still refused as such.
+        checked(pgid)?;
+        return Err(io::Error::from_raw_os_error(libc::ESRCH));
+    }
+    kill_group(pgid, signal)
+}
+
 /// Whether the process `pid` exists (signal 0; a process we may not signal
 /// still exists).
 pub fn process_exists(pid: impl Into<i64>) -> bool {
@@ -119,6 +195,78 @@ mod tests {
         let gone = kill_process(pid, libc::SIGTERM).expect_err("reaped");
         assert_eq!(gone.raw_os_error(), Some(libc::ESRCH));
         assert!(!process_exists(pid));
+    }
+
+    /// A child that leads its own group, started like a run's leader.
+    fn leader(script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_group_with_a_live_member_is_found_and_signalled() {
+        let mut child = leader("sleep 30");
+        let pid = child.id();
+        let started = start_ticks(pid).expect("a live process has a start time");
+        assert!(group_has_member(pid, started));
+        kill_group_of(pid, started, libc::SIGKILL).unwrap();
+        child.wait().unwrap();
+        assert!(!group_has_member(pid, started), "reaped and gone");
+        let gone = kill_group_of(pid, started, libc::SIGTERM).expect_err("nothing to signal");
+        assert_eq!(gone.raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    fn a_process_that_only_has_the_same_number_is_not_the_group() {
+        // The number of a live leader, with a start time that is not its own:
+        // as if the old leader were gone and this process had taken its pid.
+        let mut stranger = leader("sleep 30");
+        let pid = stranger.id();
+        let real = start_ticks(pid).unwrap();
+        assert!(!group_has_member(pid, real + 1_000));
+        let refused = kill_group_of(pid, real + 1_000, libc::SIGKILL).expect_err("not ours");
+        assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
+        // And it was left alone.
+        assert!(stranger.try_wait().unwrap().is_none(), "it was signalled");
+        assert!(process_exists(pid));
+        kill_group(pid, libc::SIGKILL).unwrap();
+        stranger.wait().unwrap();
+    }
+
+    #[test]
+    fn a_descendant_keeps_the_group_alive_after_its_leader_is_reaped() {
+        // The leader leaves; what it started stays in the group.
+        let mut child = leader("sleep 30 & exit 0");
+        let pid = child.id();
+        let started = start_ticks(pid).unwrap();
+        child.wait().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !group_has_member(pid, started) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(group_has_member(pid, started), "the sleep is still there");
+        kill_group_of(pid, started, libc::SIGKILL).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while group_has_member(pid, started) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!group_has_member(pid, started));
+    }
+
+    #[test]
+    fn pids_that_are_not_processes_have_no_group() {
+        for bad in [-1_i64, 0, 1] {
+            assert!(!group_has_member(bad, 0), "{bad}");
+            let error = kill_group_of(bad, 0, 0).expect_err("refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{bad}");
+        }
+        assert!(start_ticks(2_000_000_000_i64).is_none());
     }
 
     #[test]
