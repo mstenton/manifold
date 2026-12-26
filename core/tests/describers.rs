@@ -129,7 +129,7 @@ fn engine_with(describers: Vec<Arc<dyn Describer>>, usage: Arc<Usage>) -> Engine
         .adapter(Arc::new(BigOnly))
         .integrator(Arc::new(Runs));
     for d in describers {
-        registry = registry.describer(d);
+        registry = registry.describer(d).unwrap();
     }
     Engine::new(registry)
 }

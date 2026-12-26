@@ -28,6 +28,6 @@ use std::sync::Arc;
 pub fn register(registry: Registry, settings: Settings) -> Result<Registry, String> {
     Ok(registry
         .provider(Arc::new(Filesystem::new(settings)))?
-        .describer(Arc::new(FileFacts))
+        .describer(Arc::new(FileFacts))?
         .integrator(Arc::new(Navigate)))
 }

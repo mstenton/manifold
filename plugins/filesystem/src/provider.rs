@@ -5,7 +5,7 @@ use crate::rules;
 use crate::walk::{Described, Limits, RootIndex};
 use manifold_core::protocol::{Check, CheckState};
 use manifold_core::{
-    Cancel, Candidate, Class, Item, Live, Provider, Query, Rank, Scorer, Sink, Watching,
+    Cancel, Candidate, Class, Item, Live, Provider, Query, Rank, Scorer, Sink, Sketch, Watching,
 };
 use manifold_domains::files;
 use std::path::{Path, PathBuf};
@@ -185,6 +185,19 @@ impl Filesystem {
                         continue;
                     }
                     let name = name_of(&entry.rel);
+                    // A relation's test, before anything is ranked or built.
+                    if let Some(filter) = &query.filter
+                        && !filter.allows(&Sketch {
+                            name,
+                            kind: if entry.is_dir {
+                                files::TYPE_FOLDER
+                            } else {
+                                files::TYPE_FILE
+                            },
+                        })
+                    {
+                        continue;
+                    }
                     if let Some(rating) = scorer.rate(name, [], Some(&entry.rel)) {
                         let rank = Rank::new(0, rating, depth_of(&entry.rel), 0, 0);
                         let hit: Hit = (
@@ -307,7 +320,10 @@ impl Provider for Filesystem {
     }
 
     fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink) {
-        if let Some(scope) = &query.scope {
+        if query.filter.is_some() {
+            // Everything that passes, ranked: a search, with or without text.
+            self.search(query, cancel, sink);
+        } else if let Some(scope) = &query.scope {
             let dir = Path::new(scope);
             if dir.is_absolute() {
                 self.list(dir, &query.text, cancel, sink);

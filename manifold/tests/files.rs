@@ -305,6 +305,41 @@ fn a_file_lists_the_apps_that_open_it_from_the_cli_defaults_first() {
 }
 
 #[test]
+fn an_app_lists_the_files_it_opens_from_the_cli() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("data/mime")).unwrap();
+    std::fs::write(
+        w.p("data/mime/globs2"),
+        "50:text/markdown:*.md\n50:image/png:*.png\n",
+    )
+    .unwrap();
+    std::fs::write(
+        w.p("data/applications/md.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Mdview\nExec=mdview %f\nMimeType=text/markdown;\n",
+    )
+    .unwrap();
+    std::fs::write(w.p("home/Documents/notes/pic.png"), "").unwrap();
+    let listed = w.json(&["related", "md.desktop", "opens", "--json"]);
+    let ids: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert!(ids[0].ends_with("/Documents/notes/todo.md"), "{ids:?}");
+    let relations = w.json(&["related", "md.desktop", "--json"]);
+    assert!(
+        relations
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "opens" && r["kind"] == "queried"),
+        "{relations}"
+    );
+}
+
+#[test]
 fn open_with_runs_the_chosen_app_on_the_file_and_refuses_what_the_relation_does_not_give() {
     let w = World::new();
     std::fs::create_dir_all(w.p("data/mime")).unwrap();

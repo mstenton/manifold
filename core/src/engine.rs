@@ -4,8 +4,8 @@
 
 use crate::model::{Action, Context, Item, Relation};
 use crate::plugin::{
-    Answer, Bell, Cancel, Live, Outcome, Provider, Query, Registry, RelationSpec, Sink, Watching,
-    id_clash,
+    Answer, Bell, Cancel, Filter, Live, Outcome, Provider, Query, Registry, RelationSpec, Sink,
+    Sketch, Watching, id_clash,
 };
 use crate::protocol::{Check, Component, ScopeRef};
 use std::sync::Arc;
@@ -746,6 +746,40 @@ impl Engine {
         {
             return self.follow_stored(rel, scope_ref, by, cancel, emit);
         }
+        // A relation answered by a filter: ask the providers of its domain
+        // for everything, with the describer's test attached.
+        let mut filter: Option<Filter> = None;
+        let mut asked_scope = scope;
+        if let Some((spec, _)) = &followed
+            && let Answer::Filter { domain: target } = &spec.answer
+        {
+            let Some(origin_item) = origin.as_ref() else {
+                return QueryOutcome {
+                    error: Some("a relation starts from an item: give the scope".into()),
+                    ..Default::default()
+                };
+            };
+            let made = self
+                .registry
+                .relations
+                .iter()
+                .find(|(_, r)| r.name == spec.name)
+                .and_then(|(owner, _)| self.registry.describers.iter().find(|d| d.name() == owner))
+                .and_then(|d| d.filter(origin_item, &spec.name));
+            let Some(made) = made else {
+                return QueryOutcome {
+                    error: Some(format!(
+                        "relation '{}' has nothing to follow from {}",
+                        spec.name, origin_item.id
+                    )),
+                    ..Default::default()
+                };
+            };
+            filter = Some(made);
+            domain = Some(target.clone());
+            asked_scope = None;
+            followed = None;
+        }
         let answerers: Vec<&str> = match &followed {
             Some((spec, _)) => self
                 .registry
@@ -759,9 +793,10 @@ impl Engine {
         let query = Query {
             text: text.into(),
             domain: domain.clone(),
-            scope: scope.map(Into::into),
-            relation: relation.map(Into::into),
+            scope: asked_scope.map(Into::into),
+            relation: followed.as_ref().and(relation).map(Into::into),
             origin,
+            filter: filter.clone(),
         };
         let mut partial = false;
         let mut failure: Option<String> = None;
@@ -788,7 +823,8 @@ impl Engine {
                 } else if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
                     continue;
                 }
-                let mut take = |offered: Vec<Candidate>| {
+                let mut take = |mut offered: Vec<Candidate>| {
+                    keep_passing(&mut offered, filter.as_ref());
                     let ranked = self.rank(&mut scorer, offered, by);
                     let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
                     list.merge(ranked, scoped, by, |item| self.decorate_or_note(item));
@@ -810,7 +846,8 @@ impl Engine {
                 && !query.text.trim().is_empty()
                 && !cancel.is_cancelled()
             {
-                let found = self.rescue(&query, &list);
+                let mut found = self.rescue(&query, &list);
+                keep_passing(&mut found, filter.as_ref());
                 if !found.is_empty() {
                     let ranked = self.rank(&mut scorer, found, by);
                     let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
@@ -956,12 +993,27 @@ impl Engine {
         {
             domain = Some(item.domain);
         }
+        // A relation answered by a filter asks the providers of its domain.
+        let mut relation = q.relation.clone();
+        if let Some(name) = &relation
+            && let Some((_, spec)) = self
+                .registry
+                .relations
+                .iter()
+                .find(|(_, r)| r.name == *name)
+            && let Answer::Filter { domain: target } = &spec.answer
+        {
+            domain = Some(target.clone());
+            scope = None;
+            relation = None;
+        }
         Query {
             text: text.into(),
             domain,
             scope,
-            relation: q.relation.clone(),
+            relation,
             origin: None,
+            filter: None,
         }
     }
 
@@ -1466,6 +1518,19 @@ impl Engine {
             checks.extend(i.diagnose());
         }
         checks
+    }
+}
+
+/// Drop the candidates a relation's filter does not pass. Providers may have
+/// applied it already (see [`Query::filter`]); this makes ignoring it correct.
+fn keep_passing(candidates: &mut Vec<Candidate>, filter: Option<&Filter>) {
+    if let Some(filter) = filter {
+        candidates.retain(|c| {
+            filter.allows(&Sketch {
+                name: &c.name,
+                kind: &c.item.kind,
+            })
+        });
     }
 }
 

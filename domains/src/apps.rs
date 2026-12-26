@@ -21,6 +21,10 @@ pub const ACTION_LAUNCH: &str = "launch";
 /// with `launch`.
 pub const EXTRA_ACTION_PREFIX: &str = "action:";
 
+/// The relation from an app to the files it opens: the other direction of
+/// `open-with` (see [`crate::files::RELATION_OPEN_WITH`]).
+pub const RELATION_OPENS: &str = "opens";
+
 pub mod prop {
     pub const ARGV: &str = "argv";
     pub const TERMINAL: &str = "terminal";

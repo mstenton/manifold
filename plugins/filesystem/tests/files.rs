@@ -885,3 +885,148 @@ fn a_walk_that_ends_exactly_at_the_limit_was_not_cut() {
         assert!(!outcome.partial, "chunk {chunk_size}: nothing was left out");
     }
 }
+
+/// A stand-in app (`app:x`) with the relation `opens`, whose filter is the
+/// one given: what a describer would make.
+struct Opens(manifold_core::Filter);
+
+impl manifold_core::Provider for Opens {
+    fn name(&self) -> &str {
+        "stand-in"
+    }
+    fn serves(&self, domain: &str) -> bool {
+        domain == "apps"
+    }
+    fn query(&self, _: &manifold_core::Query, _: &Cancel, _: &mut manifold_core::Sink) {}
+    fn resolve(&self, id: &str) -> Option<Item> {
+        (id == "app:x").then(|| Item::new(id, "apps", "app", "x"))
+    }
+}
+
+impl manifold_core::Describer for Opens {
+    fn name(&self) -> &str {
+        "stand-in describer"
+    }
+    fn listed(&self, item: &Item) -> manifold_core::Described {
+        let mut said = manifold_core::Described::default();
+        if item.domain == "apps" {
+            said.relations
+                .push(manifold_core::Relation::queried("opens"));
+        }
+        said
+    }
+    fn relations(&self) -> Vec<manifold_core::RelationSpec> {
+        vec![manifold_core::RelationSpec::new(
+            "opens",
+            "Opens",
+            manifold_core::Answer::Filter {
+                domain: "files".into(),
+            },
+        )]
+    }
+    fn filter(&self, _: &Item, _: &str) -> Option<manifold_core::Filter> {
+        Some(self.0.clone())
+    }
+}
+
+/// What `app:x` opens under `test`, asked of the real filesystem provider
+/// through the engine: the items, and whether it says the list was cut.
+fn filtered(
+    r: &Rig,
+    text: &str,
+    cancel: &Cancel,
+    test: manifold_core::Filter,
+) -> (Vec<Item>, bool) {
+    let opens = Arc::new(Opens(test));
+    let engine = Engine::new(
+        Registry::new()
+            .provider(r.fs.clone())
+            .unwrap()
+            .provider(opens.clone())
+            .unwrap()
+            .describer(opens)
+            .unwrap(),
+    );
+    let items = std::sync::Mutex::new(Vec::new());
+    let outcome = engine.query_relation(
+        text,
+        None,
+        Some("app:x"),
+        Some("opens"),
+        manifold_core::Order::Stable,
+        false,
+        cancel,
+        &|s| *items.lock().unwrap() = s.items,
+    );
+    assert_eq!(outcome.error, None);
+    (items.into_inner().unwrap(), outcome.partial)
+}
+
+#[test]
+fn a_filter_is_applied_to_every_entry_before_anything_is_built_and_empty_text_still_searches() {
+    let h = Home::new();
+    for n in 0..300 {
+        h.write(&format!("bulk/a{n:03}.txt"), "");
+        h.write(&format!("bulk/b{n:03}.rs"), "");
+    }
+    let r = rig(h.settings());
+    r.ready();
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&seen);
+    let only_rust = manifold_core::Filter::new(move |s| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        s.kind == "file" && s.name.ends_with(".rs")
+    });
+    let (items, partial) = filtered(&r, "", &Cancel::new(), only_rust);
+    // 300 pass, 200 are kept (the cap), and it says it cut.
+    assert_eq!(items.len(), 200);
+    assert!(partial);
+    assert!(
+        items.iter().all(|i| i.label.ends_with(".rs")),
+        "{:?}",
+        labels(&items)
+    );
+    // Every entry of the walk was tested (the walk holds more than the bulk).
+    assert!(seen.load(std::sync::atomic::Ordering::SeqCst) >= 600);
+    // Text narrows what passes.
+    let only_rust = manifold_core::Filter::new(|s| s.name.ends_with(".rs"));
+    let (items, partial) = filtered(&r, "b007", &Cancel::new(), only_rust);
+    assert_eq!(labels(&items), ["b007.rs"]);
+    assert!(!partial);
+}
+
+#[test]
+fn a_cancel_stops_a_filtered_search_within_a_chunk_of_it() {
+    let h = Home::new();
+    for d in 0..20 {
+        for n in 0..500 {
+            h.write(&format!("many/d{d:02}/f{n:03}.txt"), "");
+        }
+    }
+    let r = rig(h.settings());
+    r.ready();
+    let cancel = Cancel::new();
+    let stop = cancel.clone();
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&seen);
+    let started = Instant::now();
+    let (items, _) = filtered(
+        &r,
+        "",
+        &cancel,
+        manifold_core::Filter::new(move |_| {
+            if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 100 {
+                stop.cancel();
+            }
+            true
+        }),
+    );
+    let seen = seen.load(std::sync::atomic::Ordering::SeqCst);
+    // A chunk is 2048 entries; the pass notices at the next one, and offers nothing.
+    assert!(
+        seen <= 100 + 2048 + 1,
+        "{seen} entries tested after the cancel"
+    );
+    assert!(items.is_empty());
+    assert!(started.elapsed() < Duration::from_secs(1));
+}

@@ -34,6 +34,44 @@ pub struct Query {
     /// `mime`). A provider that answers a relation reads it here and never
     /// has to find the item itself, which it may know nothing of.
     pub origin: Option<std::sync::Arc<Item>>,
+    /// Only what passes is wanted (a relation answered by a [`Filter`]: the
+    /// files an app opens). A provider that can test cheaply, before it
+    /// ranks or builds anything, uses it to skip most of what it holds; the
+    /// core applies it to whatever comes back anyway, so ignoring it is
+    /// correct and only slower.
+    pub filter: Option<Filter>,
+}
+
+/// What a [`Filter`] sees of a candidate before it is an item: enough to
+/// decide cheaply, with no stat and no read.
+#[derive(Debug, Clone, Copy)]
+pub struct Sketch<'a> {
+    /// What a person would call it (a file's name).
+    pub name: &'a str,
+    /// The item's `kind` (`file`, `folder`).
+    pub kind: &'a str,
+}
+
+/// A predicate over [`Sketch`]es, made by a describer for a relation of the
+/// [`Answer::Filter`] kind. Cheap to call, since a provider may call it for
+/// every entry it holds, and cheap to clone.
+#[derive(Clone)]
+pub struct Filter(Arc<dyn Fn(&Sketch) -> bool + Send + Sync>);
+
+impl Filter {
+    pub fn new(test: impl Fn(&Sketch) -> bool + Send + Sync + 'static) -> Self {
+        Filter(Arc::new(test))
+    }
+
+    pub fn allows(&self, sketch: &Sketch) -> bool {
+        (self.0)(sketch)
+    }
+}
+
+impl std::fmt::Debug for Filter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Filter(..)")
+    }
 }
 
 /// A relation a provider gives or answers, or a describer declares.
@@ -64,6 +102,10 @@ pub enum Answer {
     /// A provider that declared the name answers a scoped query
     /// (`Query::relation`). One provider per name: two is an error.
     Provider,
+    /// A describer answers with a [`Filter`] over the items of `domain`: the
+    /// relation leads to everything in that domain that passes (the files an
+    /// app opens). The providers of the domain are asked, with the filter.
+    Filter { domain: String },
 }
 
 impl Answer {
@@ -71,7 +113,7 @@ impl Answer {
     pub fn kind(&self) -> &'static str {
         match self {
             Answer::Stored => "stored",
-            Answer::Provider => "queried",
+            Answer::Provider | Answer::Filter { .. } => "queried",
         }
     }
 }
@@ -387,6 +429,17 @@ pub trait Describer: Send + Sync {
     fn listed(&self, _item: &Item) -> Described {
         Described::default()
     }
+    /// Relations this describer answers itself, each a [`Answer::Filter`]. One
+    /// answerer per name, as for providers.
+    fn relations(&self) -> Vec<RelationSpec> {
+        Vec::new()
+    }
+    /// The filter for `relation` (one of [`relations`](Self::relations)) from
+    /// `item`, the item as a client sees it. `None`: nothing to follow from
+    /// this item.
+    fn filter(&self, _item: &Item, _relation: &str) -> Option<Filter> {
+        None
+    }
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
@@ -626,9 +679,12 @@ impl Registry {
 
     /// Add a describer. Registration order is the order its additions are
     /// listed in; nothing else depends on it.
-    pub fn describer(mut self, d: Arc<dyn Describer>) -> Self {
+    pub fn describer(mut self, d: Arc<dyn Describer>) -> Result<Self, String> {
+        for spec in d.relations() {
+            self.declare_relation(d.name(), spec)?;
+        }
         self.describers.push(d);
-        self
+        Ok(self)
     }
 
     pub fn adapter(mut self, a: Arc<dyn Adapter>) -> Self {

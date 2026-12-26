@@ -7,10 +7,12 @@
 //! provider made is described the same way.
 
 use crate::desktop::Desktop;
-use manifold_core::{Described, Describer, Item, Relation};
+use manifold_core::{Answer, Described, Describer, Filter, Item, Relation, RelationSpec, Sketch};
+use manifold_domains::apps;
 use manifold_domains::files::{self, prop};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct FileTypes {
     desktop: Arc<Desktop>,
@@ -49,7 +51,62 @@ impl Describer for FileTypes {
         }]
     }
 
+    fn relations(&self) -> Vec<RelationSpec> {
+        vec![RelationSpec::new(
+            apps::RELATION_OPENS,
+            "Opens",
+            Answer::Filter {
+                domain: files::DOMAIN.into(),
+            },
+        )]
+    }
+
+    /// The files an app opens: the other direction of `open-with`, by the same
+    /// rule (`State::handlers`), so the two always agree. A file's type comes
+    /// from its name; each distinct type is decided once.
+    fn filter(&self, item: &Item, relation: &str) -> Option<Filter> {
+        if relation != apps::RELATION_OPENS {
+            return None;
+        }
+        let state = self.desktop.state();
+        let app = *state.by_id.get(&item.id)?;
+        let db = self.desktop.mimes.get();
+        let decided: Mutex<HashMap<String, bool>> = Mutex::default();
+        Some(Filter::new(move |sketch: &Sketch| {
+            if sketch.kind != files::TYPE_FILE {
+                return false;
+            }
+            let Some(mime) = db.guess(sketch.name) else {
+                return false;
+            };
+            if let Some(&known) = decided.lock().unwrap_or_else(|e| e.into_inner()).get(mime) {
+                return known;
+            }
+            let opens = state.handlers(&db, mime).iter().any(|h| h.app == app);
+            decided
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(mime.to_string(), opens);
+            opens
+        }))
+    }
+
     fn listed(&self, item: &Item) -> Described {
+        if item.domain == apps::DOMAIN {
+            // An app that says what it opens has the relation.
+            let state = self.desktop.state();
+            let mut said = Described::default();
+            if let Some(&n) = state.by_id.get(&item.id)
+                && !state.index.apps[n].mimes.is_empty()
+                && !item
+                    .relations
+                    .iter()
+                    .any(|r| r.name == apps::RELATION_OPENS)
+            {
+                said.relations.push(Relation::queried(apps::RELATION_OPENS));
+            }
+            return said;
+        }
         let Some(path) = files::path_of(item) else {
             return Described::default();
         };

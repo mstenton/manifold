@@ -19,7 +19,22 @@ impl Provider for Disk {
     fn serves(&self, domain: &str) -> bool {
         domain == files::DOMAIN
     }
-    fn query(&self, _: &Query, _: &Cancel, _: &mut Sink) {}
+    /// A fixed set of files: what a search of the disk would find.
+    fn query(&self, q: &Query, _: &Cancel, sink: &mut Sink) {
+        if q.relation.is_some() {
+            return;
+        }
+        let names = ["a.rs", "b.txt", "c.png", "d.pdf", "e.unknown", "f.rs.txt"];
+        sink.offer(
+            names
+                .iter()
+                .filter_map(|n| {
+                    let id = format!("/w/{n}");
+                    Some(Candidate::new(self.resolve(&id)?).name(*n))
+                })
+                .collect(),
+        );
+    }
     fn resolve(&self, id: &str) -> Option<Item> {
         id.starts_with('/').then(|| {
             let name = id.rsplit('/').next().unwrap();
@@ -245,6 +260,44 @@ fn installing_an_app_or_choosing_a_default_is_noticed_and_rings_the_bell() {
     )
     .unwrap();
     wait(|| follow(&e, "/work/a.pngx", "open-with", "").1.is_none());
+}
+
+#[test]
+fn an_app_lists_the_files_it_opens_and_the_two_directions_agree() {
+    let w = World::new();
+    std::fs::write(
+        w.p("config/mimeapps.list"),
+        "[Default Applications]\nimage/png=editor.desktop;\n[Removed Associations]\ntext/plain=also.desktop;\n",
+    )
+    .unwrap();
+    let e = w.engine();
+    let files = [
+        "/w/a.rs",
+        "/w/b.txt",
+        "/w/c.png",
+        "/w/d.pdf",
+        "/w/e.unknown",
+        "/w/f.rs.txt",
+    ];
+    // Every app: open-with of each file says exactly what opens of each app says.
+    for app in ["viewer", "editor", "rusty", "also"] {
+        let id = format!("{app}.desktop");
+        let item = e.item(&id).unwrap().unwrap();
+        assert!(item.relations.iter().any(|r| r.name == "opens"), "{id}");
+        let (opened, error) = follow(&e, &id, "opens", "");
+        assert_eq!(error, None);
+        if app == "viewer" {
+            assert_eq!(opened, ["/w/c.png", "/w/d.pdf"], "not vacuous");
+        }
+        for f in files {
+            let apps = follow(&e, f, "open-with", "").0;
+            assert_eq!(
+                opened.iter().any(|o| o == f),
+                apps.contains(&id),
+                "{id} and {f}: opens says {opened:?}, open-with says {apps:?}"
+            );
+        }
+    }
 }
 
 fn wait(mut done: impl FnMut() -> bool) {

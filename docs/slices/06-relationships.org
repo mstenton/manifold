@@ -201,6 +201,39 @@ here.
   order (shallower first, then name). Decide the rule at build; the cap says
   =partial=, as any capped answer does.
 
+*Built (step 10), and measured.* The shape above is what was built, with two
+small differences. The filter decides by asking the same =State::handlers= that
+answers =open-with= (so "opens" and "open with" cannot disagree; a test checks
+every app against every file), memoised per distinct mime inside the filter.
+And core turns the relation into a plain domain query (scope dropped, domain
+=files=, =filter= set) so the filesystem plugin's =search= is the only code that
+runs: empty text with a filter searches, it does not list the roots.
+
+A newer query on the connection cancels the running pass: the server cancels
+the old query's =Cancel=, the filesystem scan checks it every chunk (2048
+entries), and a test on each layer shows it (core: 20,000 candidates, a 100 µs
+predicate, the pass stops within a few hundred tests of the newer query;
+filesystem: the real provider over 10,000 files stops within one chunk of the
+cancel and offers nothing).
+
+Timings, release build, real daemon over =$HOME= (485,000 entries, walk
+finished), through the CLI (about 8 ms of that is the call itself; medians of
+three, an app with many types, 200 kept, =partial= true):
+
+| query                   | ms |
+|-------------------------+----|
+| =related emacs opens=   | 65 |
+| same, for the Neovim app| 65 |
+| with text =re=          | 152 |
+| with text =conf=        | 175 |
+| with text =zzzz= (61 hits) | 57 |
+
+The text queries cost more than the empty one because every entry that passes
+is then rated against the text; that is the ranking work the plan said
+dominates. Under =~/Projects= and in the Dwarf Fortress folder the predicate
+measured 1 ms (see the table above); they are not separate roots in the real
+daemon, so they were not re-timed through it.
+
 ** Detail, and whether it can arrive live (answers Q6 and D4)
 - *Yes, for a watched item; not for every row of a list.* Detail is a cache
   keyed by =(id, mtime, size)=, filled by a background worker, and ringing the

@@ -65,7 +65,7 @@ pub fn register(registry: Registry, env: Env, settings: &Settings) -> Result<Reg
     let desktop = Desktop::new(env.clone());
     Ok(registry
         .provider(Arc::new(DesktopEntries::over(Arc::clone(&desktop))))?
-        .describer(Arc::new(FileTypes::new(Arc::clone(&desktop))))
+        .describer(Arc::new(FileTypes::new(Arc::clone(&desktop))))?
         .integrator(Arc::new(Process::new(
             env.clone(),
             settings.terminal.as_deref(),
