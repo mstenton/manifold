@@ -281,6 +281,18 @@ what that removes) or =degraded=.
 {"type":"item","id":3,"item":"firefox.desktop"}
 #+end_src
 
+=detail= (default false) also reads what costs a read to find out: for a file,
+its content type, an image's size, and whether an executable is a program or a
+script (properties =content_type=, =width=, =height=, =runs=). The answer waits
+for the read. The daemon runs at most 4 such reads at once and keeps 8 waiting;
+one more is refused with an =error= saying it is busy. A =detail= read never
+happens for the rows of a =results= message or for a plain =item=.
+
+#+name: request-item-detail
+#+begin_src json
+{"type":"item","id":4,"item":"/home/u/Pictures/a.png","detail":true}
+#+end_src
+
 #+name: response-item
 #+begin_src json
 {"type":"item","id":3,"item":{"id":"firefox.desktop","domain":"apps","type":"app","label":"Firefox","properties":{},"actions":[{"id":"launch","label":"Launch","default":true}]}}
@@ -367,6 +379,17 @@ a =query= request, repeated). Exactly one of them.
 #+name: request-watch-query
 #+begin_src json
 {"type":"watch","id":11,"watch":2,"query":{"text":"","domain":"commands","order":"stable"},"interval_ms":2000}
+#+end_src
+
+=detail= on a watch of /one/ item asks for its detail as well. The first
+=update= is the item as listed; the daemon reads the detail in the background
+(within the limits above, and once per item) and the next =update= carries the
+item again with the detail properties, as a =changed=. No other message is
+involved. It is refused for a query or for several ids.
+
+#+name: request-watch-detail
+#+begin_src json
+{"type":"watch","id":12,"watch":3,"items":["/home/u/Pictures/a.png"],"detail":true}
 #+end_src
 
 | field         | meaning                                                              |

@@ -50,6 +50,15 @@ pub mod prop {
     pub const SYMLINK: &str = "symlink";
     /// The MIME type the file's name says (`text/x-shellscript`), when it says one.
     pub const MIME: &str = "mime";
+    // The detail tier: what costs a read to find out.
+    /// The type the file's first bytes say (`image/png`), whatever its name says.
+    pub const CONTENT_TYPE: &str = "content_type";
+    /// Pixels, for an image.
+    pub const WIDTH: &str = "width";
+    pub const HEIGHT: &str = "height";
+    /// `native` for an executable program, `script` for one that starts `#!`
+    /// (absent otherwise): what running it would do.
+    pub const RUNS: &str = "runs";
 }
 
 /// The absolute path of a file or folder item, if it has one.

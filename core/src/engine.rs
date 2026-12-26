@@ -4,8 +4,8 @@
 
 use crate::model::{Action, Context, Item, Relation};
 use crate::plugin::{
-    Answer, Bell, Cancel, Filter, Live, Outcome, Provider, Query, Registry, RelationSpec, Sink,
-    Sketch, Watching, id_clash,
+    Answer, Bell, Cached, Cancel, Describer, Filter, Live, Outcome, Provider, Query, Registry,
+    RelationSpec, Sink, Sketch, Watching, id_clash,
 };
 use crate::protocol::{Check, Component, ScopeRef};
 use std::sync::Arc;
@@ -30,6 +30,78 @@ pub struct Engine {
     registry: Registry,
     /// Action conflicts met while answering queries, for `doctor`.
     problems: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The detail tier's jobs: how many run, how many wait, which are under way.
+    detail: Arc<DetailJobs>,
+}
+
+/// At most this many detail jobs run at once...
+pub const DETAIL_RUNNING: usize = 4;
+/// ...and this many wait; one more is refused ("busy"), not queued without end.
+pub const DETAIL_QUEUED: usize = 8;
+/// The name detail's bell is rung under (not a provider's name): a watch on
+/// an item's detail depends on it.
+pub const DETAIL_BELL: &str = "detail";
+
+#[derive(Default)]
+struct DetailJobs {
+    counts: std::sync::Mutex<(usize, usize)>,
+    changed: std::sync::Condvar,
+    /// Items whose detail is being read now: one job per item.
+    under_way: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Rung when a job has read something: the watches on detail look again.
+    bell: std::sync::Mutex<Option<Bell>>,
+}
+
+/// A running slot; freed when dropped.
+struct Slot<'a>(&'a DetailJobs);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut counts = self.0.counts.lock().unwrap_or_else(|e| e.into_inner());
+        counts.0 -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+impl DetailJobs {
+    /// Wait for a running slot: at once if one is free, in the queue if it has
+    /// room, else an error. A cancel while waiting leaves the queue.
+    fn enter(&self, cancel: &Cancel) -> Result<Slot<'_>, String> {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if counts.0 < DETAIL_RUNNING {
+            counts.0 += 1;
+            return Ok(Slot(self));
+        }
+        if counts.1 >= DETAIL_QUEUED {
+            return Err(format!(
+                "detail is busy ({DETAIL_RUNNING} reading, {DETAIL_QUEUED} waiting): try again"
+            ));
+        }
+        counts.1 += 1;
+        loop {
+            counts = self
+                .changed
+                .wait_timeout(counts, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            if cancel.is_cancelled() {
+                counts.1 -= 1;
+                return Err("cancelled".into());
+            }
+            if counts.0 < DETAIL_RUNNING {
+                counts.1 -= 1;
+                counts.0 += 1;
+                return Ok(Slot(self));
+            }
+        }
+    }
+
+    fn ring(&self) {
+        let bell = self.bell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(bell) = bell {
+            bell.ring();
+        }
+    }
 }
 
 /// How a query ended.
@@ -64,6 +136,9 @@ pub enum Target {
     Items(Vec<String>),
     /// A query: the same fields as a `query` request.
     Query(WatchQuery),
+    /// One item with its detail, as it becomes known: the listed item at
+    /// once, then again when the detail has been read.
+    Detail(String),
 }
 
 /// The fields of a query that a watch repeats.
@@ -297,6 +372,94 @@ impl Engine {
         Engine {
             registry,
             problems: Default::default(),
+            detail: Default::default(),
+        }
+    }
+
+    /// The bell rung when a background detail read finishes (see
+    /// [`item_with_known_detail`](Self::item_with_known_detail)).
+    pub fn attach_detail_bell(&self, bell: Bell) {
+        *self.detail.bell.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell);
+    }
+
+    /// [`item_cancellable`](Self::item_cancellable) with the detail tier read
+    /// now: waits for a free slot (see [`DETAIL_RUNNING`]), reads, and returns
+    /// the item with what describers found in content.
+    pub fn item_detailed(&self, id: &str, cancel: &Cancel) -> Result<Option<Item>, String> {
+        let Some(mut item) = self.item_cancellable(id, cancel)? else {
+            return Ok(None);
+        };
+        let _slot = self.detail.enter(cancel)?;
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        self.add_detail(&mut item, Some(cancel))?;
+        Ok(Some(item))
+    }
+
+    /// The item with whatever detail is already known, never waiting for a
+    /// read. What is not known starts to be read in the background (once per
+    /// item, within the job limits) and the detail bell rings when it lands, so
+    /// a watch asks again and finds it.
+    pub fn item_with_known_detail(
+        &self,
+        id: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<Item>, String> {
+        let Some(mut item) = self.item_cancellable(id, cancel)? else {
+            return Ok(None);
+        };
+        if self.add_detail(&mut item, None)? {
+            self.read_detail_later(&item, cancel);
+        }
+        Ok(Some(item))
+    }
+
+    fn read_detail_later(&self, item: &Item, cancel: &Cancel) {
+        let wanting: Vec<Arc<dyn Describer>> = self
+            .registry
+            .describers
+            .iter()
+            .filter(|d| matches!(d.cached_detail(item), Cached::Missing))
+            .cloned()
+            .collect();
+        {
+            let mut busy = self
+                .detail
+                .under_way
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !busy.insert(item.id.clone()) {
+                return;
+            }
+        }
+        let (jobs, item, cancel) = (Arc::clone(&self.detail), item.clone(), cancel.clone());
+        let started = std::thread::Builder::new()
+            .name("manifold-detail".into())
+            .spawn({
+                let (jobs, item, cancel) = (Arc::clone(&jobs), item.clone(), cancel.clone());
+                move || {
+                    if let Ok(slot) = jobs.enter(&cancel) {
+                        for d in &wanting {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            d.detail(&item, &cancel);
+                        }
+                        drop(slot);
+                    }
+                    jobs.under_way
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&item.id);
+                    jobs.ring();
+                }
+            });
+        if started.is_err() {
+            jobs.under_way
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&item.id);
         }
     }
 
@@ -479,55 +642,32 @@ impl Engine {
                 added.push((d.name(), said));
             }
         }
-        let mut props: std::collections::HashMap<&str, &str> = Default::default();
-        let mut icon: Option<&str> = item.icon.as_ref().map(|_| "the provider");
-        let mut rels: std::collections::HashMap<&str, &str> = item
-            .relations
-            .iter()
-            .map(|r| (r.name.as_str(), "the provider"))
-            .collect();
-        let clash = |what: &str, name: &str, first: &str, second: &str| {
-            Err(format!(
-                "item {}: {what} '{name}' is claimed by both {first} and {second}; a {what} has one author",
-                item.id
-            ))
-        };
-        let label = |who: &str| {
-            if who == "the provider" {
-                who.to_string()
-            } else {
-                format!("describer '{who}'")
-            }
-        };
-        for (who, said) in &added {
-            for key in said.properties.keys() {
-                if item.properties.contains_key(key) {
-                    return clash("property", key, "the provider", &label(who));
+        apply_described(item, added, "the provider")
+    }
+
+    /// Add the detail tier to an item already described: what describers
+    /// know without reading (`Compute(None)`), or read now (`Compute(Some)`).
+    /// Returns whether some describer has detail that has not been read yet.
+    /// The same one-author rule holds against everything on the item.
+    fn add_detail(&self, item: &mut Item, compute: Option<&Cancel>) -> Result<bool, String> {
+        let mut missing = false;
+        let mut added = Vec::new();
+        for d in &self.registry.describers {
+            let said = match (d.cached_detail(item), compute) {
+                (Cached::NotApplicable, _) => continue,
+                (Cached::Ready(said), _) => said,
+                (Cached::Missing, None) => {
+                    missing = true;
+                    continue;
                 }
-                if let Some(first) = props.insert(key, who) {
-                    return clash("property", key, &label(first), &label(who));
-                }
-            }
-            if said.icon.is_some() {
-                if let Some(first) = icon {
-                    return clash("icon", "icon", &label(first), &label(who));
-                }
-                icon = Some(who);
-            }
-            for r in &said.relations {
-                if let Some(first) = rels.insert(&r.name, who) {
-                    return clash("relation", &r.name, &label(first), &label(who));
-                }
+                (Cached::Missing, Some(cancel)) => d.detail(item, cancel),
+            };
+            if !said.is_empty() {
+                added.push((d.name(), said));
             }
         }
-        for (_, said) in added {
-            item.properties.extend(said.properties);
-            if said.icon.is_some() {
-                item.icon = said.icon;
-            }
-            item.relations.extend(said.relations);
-        }
-        Ok(())
+        apply_described(item, added, "what the item already had")?;
+        Ok(missing)
     }
 
     /// Like [`decorate`](Self::decorate) for results going to a client: a
@@ -1028,7 +1168,12 @@ impl Engine {
             }
         };
         match target {
-            Target::Items(ids) => {
+            Target::Items(_) | Target::Detail(_) => {
+                let ids: &[String] = match target {
+                    Target::Items(ids) => ids,
+                    Target::Detail(id) => std::slice::from_ref(id),
+                    Target::Query(_) => &[],
+                };
                 for p in &self.registry.providers {
                     // The strongest thing it says about any of the ids.
                     let mut best = Live::Static;
@@ -1036,6 +1181,10 @@ impl Engine {
                         best = stronger(best, p.live(Watching::Item(id)));
                     }
                     add(p, best);
+                }
+                if matches!(target, Target::Detail(_)) {
+                    // Detail lands in the background and rings this.
+                    out.push((DETAIL_BELL.to_string(), Live::Pushed));
                 }
             }
             Target::Query(q) => {
@@ -1064,6 +1213,15 @@ impl Engine {
                             reading.error.get_or_insert(e);
                         }
                     }
+                }
+                reading
+            }
+            Target::Detail(id) => {
+                let mut reading = Reading::default();
+                match self.item_with_known_detail(id, cancel) {
+                    Ok(Some(item)) => reading.items.push(item),
+                    Ok(None) => reading.missing.push(id.clone()),
+                    Err(e) => reading.error = Some(e),
                 }
                 reading
             }
@@ -1519,6 +1677,65 @@ impl Engine {
         }
         checks
     }
+}
+
+/// Add what describers said to `item`, or say why not. A property, the icon or a
+/// relation claimed twice is an error naming both claimants and nothing is
+/// added. What the item had already counts as one claimant, called `first`.
+fn apply_described(
+    item: &mut Item,
+    added: Vec<(&str, crate::plugin::Described)>,
+    first: &str,
+) -> Result<(), String> {
+    let mut props: std::collections::HashMap<&str, &str> = Default::default();
+    let mut icon: Option<&str> = item.icon.as_ref().map(|_| first);
+    let mut rels: std::collections::HashMap<&str, &str> = item
+        .relations
+        .iter()
+        .map(|r| (r.name.as_str(), first))
+        .collect();
+    let clash = |what: &str, name: &str, first: &str, second: &str| {
+        Err(format!(
+            "item {}: {what} '{name}' is claimed by both {first} and {second}; a {what} has one author",
+            item.id
+        ))
+    };
+    let label = |who: &str| {
+        if who == first {
+            who.to_string()
+        } else {
+            format!("describer '{who}'")
+        }
+    };
+    for (who, said) in &added {
+        for key in said.properties.keys() {
+            if item.properties.contains_key(key) {
+                return clash("property", key, first, &label(who));
+            }
+            if let Some(first) = props.insert(key, who) {
+                return clash("property", key, &label(first), &label(who));
+            }
+        }
+        if said.icon.is_some() {
+            if let Some(first) = icon {
+                return clash("icon", "icon", &label(first), &label(who));
+            }
+            icon = Some(who);
+        }
+        for r in &said.relations {
+            if let Some(first) = rels.insert(&r.name, who) {
+                return clash("relation", &r.name, &label(first), &label(who));
+            }
+        }
+    }
+    for (_, said) in added {
+        item.properties.extend(said.properties);
+        if said.icon.is_some() {
+            item.icon = said.icon;
+        }
+        item.relations.extend(said.relations);
+    }
+    Ok(())
 }
 
 /// Drop the candidates a relation's filter does not pass. Providers may have

@@ -206,6 +206,7 @@ fn what_the_daemon_refuses_it_says_with_the_watch_number() {
         "watch 1 is already open on this connection"
     );
     c.send(&Request::Watch {
+        detail: false,
         id: 99,
         watch: 7,
         items: None,

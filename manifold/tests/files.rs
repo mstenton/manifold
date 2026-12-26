@@ -305,6 +305,48 @@ fn a_file_lists_the_apps_that_open_it_from_the_cli_defaults_first() {
 }
 
 #[test]
+fn item_detail_reads_what_the_name_cannot_say_and_a_plain_item_does_not() {
+    let w = World::new();
+    // A PNG header (3 x 2) under a name that says nothing, and a script.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend([0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let size = png.len();
+    std::fs::write(w.p("home/Documents/mystery"), png).unwrap();
+    std::fs::write(w.p("home/Documents/tool"), "#!/bin/sh\necho hi\n").unwrap();
+    std::fs::set_permissions(
+        w.p("home/Documents/tool"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let id = w.p("home/Documents/mystery");
+    let id = id.to_str().unwrap();
+
+    let plain = w.json(&["item", id, "--json"]);
+    assert!(plain["properties"].get("content_type").is_none(), "{plain}");
+    assert_eq!(plain["properties"]["size"], size);
+
+    let detailed = w.json(&["item", id, "--detail", "--json"]);
+    assert_eq!(detailed["properties"]["content_type"], "image/png");
+    assert_eq!(detailed["properties"]["width"], 3);
+    assert_eq!(detailed["properties"]["height"], 2);
+    assert_eq!(
+        detailed["properties"]["size"], size,
+        "the listed tier is still there"
+    );
+
+    let tool = w.p("home/Documents/tool");
+    let tool = w.json(&["item", tool.to_str().unwrap(), "--detail", "--json"]);
+    assert_eq!(tool["properties"]["runs"], "script");
+
+    // Rows never carry it, even for a file already read.
+    let rows = w.json(&["search", "mystery", "--json"]);
+    assert!(
+        rows["items"][0]["properties"].get("content_type").is_none(),
+        "{rows}"
+    );
+}
+
+#[test]
 fn an_app_lists_the_files_it_opens_from_the_cli() {
     let w = World::new();
     std::fs::create_dir_all(w.p("data/mime")).unwrap();

@@ -24,8 +24,9 @@ pub mod watch;
 pub use client::{Client, Watch};
 pub use model::{Action, Context, Item, Param, Relation};
 pub use plugin::{
-    Adapter, Answer, Bell, Cancel, DefaultOverride, Described, Describer, Filter, Integrator, Live,
-    Outcome, Prefix, Provider, Query, Registry, RelationSpec, Sink, Sketch, Watching, id_clash,
+    Adapter, Answer, Bell, Cached, Cancel, DefaultOverride, Described, Describer, Filter,
+    Integrator, Live, Outcome, Prefix, Provider, Query, Registry, RelationSpec, Sink, Sketch,
+    Watching, id_clash,
 };
 pub use rank::{Candidate, Class, Order, Rank, Ranked, Rating, Scorer};
 pub use usage::Usage;

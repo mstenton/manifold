@@ -145,11 +145,20 @@ enum Command {
         /// 10s, at least 3s: the daemon says it is alive every 2s).
         #[arg(long, value_name = "DURATION")]
         silence: Option<String>,
+        /// With one item id: also its detail (content type, image size, ...).
+        /// The listed item comes first; the detail arrives as a change once it
+        /// has been read.
+        #[arg(long)]
+        detail: bool,
     },
     /// One item by id, with its actions.
     Item {
         /// An item id from `list` or `search`.
         id: String,
+        /// Also read what costs a read to find out (a file's content type,
+        /// an image's size). Waits for it.
+        #[arg(long)]
+        detail: bool,
     },
     /// What an item leads to. With no name, lists the item's relations (name,
     /// label, stored or queried); with one, follows it and lists the items.
@@ -297,6 +306,7 @@ fn run(cli: Cli) -> Result<(), String> {
             order,
             interval,
             silence,
+            detail,
         } => watch::run(
             watch::Args {
                 ids,
@@ -308,11 +318,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 order: order.into(),
                 interval,
                 silence,
+                detail,
             },
             cli.json,
         ),
-        Command::Item { id } => {
-            let item = connect::connect()?.item(&id).map_err(|e| e.to_string())?;
+        Command::Item { id, detail } => {
+            let item = connect::connect()?
+                .item_with(&id, detail)
+                .map_err(|e| e.to_string())?;
             output::item(&id, item.as_ref(), cli.json);
             if item.is_some() {
                 Ok(())

@@ -421,6 +421,16 @@ impl Described {
 /// a relation name, or one claiming what the provider set, is an error for that
 /// item (it is left as the provider made it, with no actions) and `doctor`
 /// says so.
+/// What a describer knows of an item's detail without reading anything.
+#[derive(Debug, Clone)]
+pub enum Cached {
+    /// This describer has no detail for the item.
+    NotApplicable,
+    /// It has some, and has not read it yet (or what it read is out of date).
+    Missing,
+    Ready(Described),
+}
+
 pub trait Describer: Send + Sync {
     fn name(&self) -> &str;
     /// The listed tier: cheap, no content reads (a stat is fine, a file read
@@ -428,6 +438,19 @@ pub trait Describer: Send + Sync {
     /// else an item leaves the core (`item`, `related`, a watch, `act`).
     fn listed(&self, _item: &Item) -> Described {
         Described::default()
+    }
+    /// The detail tier: what costs a read to find out (a file's content type,
+    /// an image's size). Never run for a list of rows: only for `item` asked
+    /// with detail and for one watched item. It may be slow, so it checks
+    /// `cancel`, and it keeps what it found (see [`cached_detail`](Self::cached_detail)).
+    fn detail(&self, _item: &Item, _cancel: &Cancel) -> Described {
+        Described::default()
+    }
+    /// What [`detail`](Self::detail) would say, if it already knows: never reads
+    /// content. [`Cached::NotApplicable`] when this describer has no detail for
+    /// the item at all.
+    fn cached_detail(&self, _item: &Item) -> Cached {
+        Cached::NotApplicable
     }
     /// Relations this describer answers itself, each a [`Answer::Filter`]. One
     /// answerer per name, as for providers.

@@ -674,16 +674,20 @@ fn handle_request(
             });
             true
         }
-        Request::Item { id, item } => lookup_thread(
-            shared,
-            writer,
-            state,
-            id,
-            move |shared, cancel| match shared.engine().item_cancellable(&item, cancel) {
-                Ok(item) => Response::Item { id, item },
-                Err(message) => error(Some(id), None, message),
-            },
-        ),
+        Request::Item { id, item, detail } => {
+            lookup_thread(shared, writer, state, id, move |shared, cancel| {
+                let engine = shared.engine();
+                let found = if detail {
+                    engine.item_detailed(&item, cancel)
+                } else {
+                    engine.item_cancellable(&item, cancel)
+                };
+                match found {
+                    Ok(item) => Response::Item { id, item },
+                    Err(message) => error(Some(id), None, message),
+                }
+            })
+        }
         Request::Relations { id, item } => lookup_thread(
             shared,
             writer,
@@ -712,6 +716,7 @@ fn handle_request(
             items,
             query,
             interval_ms,
+            detail,
         } => {
             let refuse = |message: String| {
                 writer.send(&Response::Error {
@@ -732,7 +737,16 @@ fn handle_request(
                 ));
             }
             let target = match (items, query) {
+                (Some(mut ids), None) if detail => {
+                    if ids.len() != 1 {
+                        return refuse("detail is for one watched item".into());
+                    }
+                    Target::Detail(ids.remove(0))
+                }
                 (Some(ids), None) => Target::Items(ids),
+                (None, Some(_)) if detail => {
+                    return refuse("detail is for one watched item, not a query".into());
+                }
                 (None, Some(q)) => Target::Query(crate::engine::WatchQuery {
                     text: q.text,
                     domain: q.domain,

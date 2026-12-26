@@ -80,6 +80,7 @@ fn a_slow_item_does_not_stop_the_connection_answering() {
     let (_dir, socket) = start(Arc::clone(&p));
     let mut c = connect(&socket);
     c.send(&Request::Item {
+        detail: false,
         id: 900,
         item: "stuck".into(),
     })
@@ -113,6 +114,7 @@ fn closing_the_connection_cancels_a_lookup_in_progress() {
     let (_dir, socket) = start(Arc::clone(&p));
     let mut c = connect(&socket);
     c.send(&Request::Item {
+        detail: false,
         id: 1,
         item: "stuck".into(),
     })
@@ -129,6 +131,7 @@ fn a_connection_cannot_pile_up_lookups_without_limit() {
     let mut c = connect(&socket);
     for n in 0..=MAX_LOOKUPS_PER_CONNECTION as u64 {
         c.send(&Request::Item {
+            detail: false,
             id: n + 1,
             item: "stuck".into(),
         })

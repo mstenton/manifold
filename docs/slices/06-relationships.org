@@ -256,6 +256,35 @@ daemon, so they were not re-timed through it.
   describer's own, in the filesystem plugin, since it is file knowledge. It
   holds a few thousand entries (about 100–200 B each) and drops the oldest.
 
+*Built (step 11), with these differences from the plan.*
+- No =lofty= (your answer to question 2): =infer= (without its default
+  =cfb= feature, which pulled 15 crates in for Office files) and =imagesize=,
+  two new crates in all. Clean release build 14 s before and after (the
+  crates are small and build in parallel); stripped binary 5,977,816 →
+  6,099,728 bytes, +122 KB (2%), which includes the step's own code.
+- Describers see only what the provider made, so the file describer cannot
+  skip files whose name already says their type. It reads the first 8 KiB of
+  every regular file asked about (64–118 µs) and says =content_type= as a
+  property of its own, not a second opinion on =mime=. Also =width=,
+  =height= and =runs= (=native= or =script=: exec bit, then ELF magic or
+  =#!=; no crate).
+- Detail runs after adapters, not before: it adds properties and no actions,
+  and adapters see the listed tier only. The one-author rule holds against
+  everything the item already has (the message calls it "what the item
+  already had").
+- The core owns the limits (4 reads running, 8 waiting, one more is refused
+  as busy, a cancel leaves the queue) and one background job per item. The
+  describer owns the cache (2,048 files, oldest first out, keyed by path,
+  modification time and size) and says =Cached::Ready/Missing/NotApplicable=
+  without reading.
+- Live: =Target::Detail(id)= is a watch of one item. Its first reading is
+  the listed item plus whatever is cached; a missing read starts in the
+  background and rings a bell named =detail= that only these watches depend
+  on; the next reading carries the detail and is sent as a =changed=. The
+  wire is =watch= with =items: [id]= and =detail: true=; the CLI is
+  =manifold watch ID --detail= (not =--item=: =watch= already takes ids).
+  =item --detail= is the one-shot form.
+
 ** Names (answers Q7)
 =Item.detail= → =subtitle= (JSON =subtitle=), =Provider::describe= → =rescue=
 (M5). "Detail" is the tier. The review's two names are the best I found; I

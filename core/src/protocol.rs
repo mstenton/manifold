@@ -156,6 +156,11 @@ pub enum Request {
     Item {
         id: u64,
         item: String,
+        /// Also read what costs a read to find out (a file's content type,
+        /// an image's size). The answer waits for it, within the daemon's
+        /// limits on such reads. Default false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        detail: bool,
     },
     /// The relations of one item: name, label, and whether the item holds the
     /// answer (`stored`) or the daemon asks (`queried`). Answered with
@@ -190,6 +195,11 @@ pub enum Request {
         /// least 100). The daemon never sends faster.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interval_ms: Option<u64>,
+        /// With exactly one item in `items`: also its detail. The first update
+        /// is the item as listed; the detail arrives as a `changed` when it
+        /// has been read. Not for a query.
+        #[serde(default, skip_serializing_if = "is_false")]
+        detail: bool,
     },
     /// End a watch. Answered with an `act_result`.
     Unwatch {
@@ -493,6 +503,10 @@ impl Check {
             cost: Some(cost.into()),
         }
     }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[cfg(test)]

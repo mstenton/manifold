@@ -316,6 +316,7 @@ impl Frontend {
                             item: item.id.clone(),
                         },
                         Request::Item {
+                            detail: false,
                             id: asked_item,
                             item: item.id.clone(),
                         },

@@ -41,6 +41,8 @@ pub struct Args {
     pub order: Order,
     pub interval: Option<String>,
     pub silence: Option<String>,
+    /// One id, and its detail as it is read.
+    pub detail: bool,
 }
 
 /// `500ms`, `1s`, `2m`, `1h`: a whole number and a unit.
@@ -418,7 +420,14 @@ fn plan(args: &Args) -> Result<(Watch, Option<u64>, Duration), String> {
                 "watch ids, or watch a query (--query, --domain, --scope), not both".into(),
             );
         }
-        Watch::Items(args.ids.clone())
+        if args.detail {
+            let [id] = args.ids.as_slice() else {
+                return Err("--detail is for one item".into());
+            };
+            Watch::Detail(id.clone())
+        } else {
+            Watch::Items(args.ids.clone())
+        }
     } else if args.query.is_some() || args.domain.is_some() || args.scope.is_some() {
         Watch::Query(WatchQuery {
             text: args.query.clone().unwrap_or_default().join(" "),

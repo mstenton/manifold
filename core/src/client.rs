@@ -59,6 +59,9 @@ pub enum Watch {
     Items(Vec<String>),
     /// The answer to a query.
     Query(crate::protocol::WatchQuery),
+    /// One item and its detail: the listed item first, the detail as a change
+    /// when it has been read.
+    Detail(String),
 }
 
 /// The socket, so a caller can ask the kernel who is on the other end.
@@ -195,10 +198,17 @@ impl Client {
 
     /// One item by id, with its actions; `None` when no provider knows it.
     pub fn item(&mut self, item: &str) -> io::Result<Option<Item>> {
+        self.item_with(item, false)
+    }
+
+    /// [`item`](Self::item), and with `detail` also what costs a read to find
+    /// out (waits for it).
+    pub fn item_with(&mut self, item: &str, detail: bool) -> io::Result<Option<Item>> {
         let id = self.id();
         self.send(&Request::Item {
             id,
             item: item.into(),
+            detail,
         })?;
         match self.reply(id)? {
             Response::Item { item, .. } => Ok(item),
@@ -245,8 +255,10 @@ impl Client {
     /// else the connection carries; each says which watch it is for.
     pub fn watch(&mut self, watch: u64, what: Watch, interval_ms: Option<u64>) -> io::Result<u64> {
         let id = self.id();
+        let detail = matches!(what, Watch::Detail(_));
         let (items, query) = match what {
             Watch::Items(ids) => (Some(ids), None),
+            Watch::Detail(id) => (Some(vec![id]), None),
             Watch::Query(q) => (None, Some(q)),
         };
         self.send(&Request::Watch {
@@ -255,6 +267,7 @@ impl Client {
             items,
             query,
             interval_ms,
+            detail,
         })?;
         loop {
             match self.recv_wire()? {

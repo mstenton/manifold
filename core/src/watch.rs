@@ -77,7 +77,7 @@ struct Seen {
 impl Seen {
     fn new(target: &Target) -> Self {
         let (query, with_rank) = match target {
-            Target::Items(_) => (false, false),
+            Target::Items(_) | Target::Detail(_) => (false, false),
             Target::Query(q) => (true, q.order == crate::rank::Order::Ranked),
         };
         Seen {
@@ -432,6 +432,7 @@ impl Hub {
     /// installed (start and reload).
     pub fn attach(&self, engine: &Engine) {
         engine.attach_bells(&|name| self.bell(name));
+        engine.attach_detail_bell(self.bell(crate::engine::DETAIL_BELL));
     }
 
     /// An engine was installed: every watch looks again.
