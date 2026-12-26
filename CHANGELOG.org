@@ -61,8 +61,8 @@ the wire. The wire protocol is =0-unstable.7= (it changes, see below).
 - *Breaking, JSON:* =properties.parent= on a file is gone. Follow the =folder=
   relation (=manifold related <file> folder=) or take the parent from =path=.
 - *Breaking, wire:* a row in =results= carries its default action and
-  =more_actions= (how many others it has), not every action. =item=, =related=
-  and watch updates still carry them all. A file row has no =subtitle=: build
+  =more_actions= (how many others it has), not every action. =item= (and =related='s
+  items) carry them all; watch updates are rows like =results=. A file row has no =subtitle=: build
   the place from =path= (rofi and the command line do). Measured on a real
   home folder, including the new properties: a 228-row search is 15% smaller
   (106,712 to 90,278 bytes), a 5,000-row browse 19% (2.47 to 2.00 MB).

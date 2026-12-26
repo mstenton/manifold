@@ -773,7 +773,8 @@ fn handle_request(
                                 .changed
                                 .into_iter()
                                 .map(|c| Changed {
-                                    item: c.item,
+                                    // The same row a query result is: one shape on every path.
+                                    item: c.item.into_row(),
                                     rank: c.rank.map(|r| WireRank::from_rank(&r, false)),
                                 })
                                 .collect(),

@@ -577,3 +577,27 @@ Run on the final tree (all of 0.5.0-dev's steps committed):
 - =scripts/bench=: see above; it does *not* meet "keystroke times no worse than
   0.4.1", and the reason is written there.
 - Installed with =cargo install --path manifold --root ~/.local= (0.5.0-dev).
+
+* After the review of the bench
+Decisions: the 1-3.5 ms keystroke cost stays for 0.5.0.
+- *Deferred, first after release:* a =limit= on queries, so only the visible
+  page is described (stat'ed). It is what would bring back the numbers in "Bench:
+  0.4.1 against 0.5.0-dev": 1-3.5 ms per full-page keystroke, about +10 ms for
+  a 20,000-file browse, and +12 ms/s of CPU for 15 watches (17.99 to 29.99).
+- *One shape on every path.* Watch updates (of ids, of a query, and of one
+  item's detail) now carry the same row as a query result: the default action
+  and =more_actions=. =item= is the whole item. A test over the wire checks
+  all of them (=core/tests/rows.rs=). A consumer that needs every action id
+  asks =item=.
+- *Watch bench after that change:* 15 watches 30.48 ms/s, 4.50 updates/s
+  (idle 0.00), against 29.99 and 4.05 before: no change, as expected, since
+  the cost is the stat per row, not the bytes.
+- *The one describe path, confirmed.* Every place an item leaves the core calls
+  =Engine::decorate= (through =decorate_noted= or =decorate_or_note=):
+  =Merged::merge= for query rows and for the usage rescue (=engine.rs=, in
+  =query_relation=), =follow_stored= for a stored relation, =item_cancellable=
+  (which =item=, =related=, a watch of ids and the detail watch use), =act=,
+  and the two origin items (the scope of a relation, the second item of a
+  pair). None skips it. =core/tests/describers.rs= (=every_path_an_item_leaves_
+  the_core_by_shows_the_same_described_properties=) checks a query row, the
+  rescue, =item=, =related=, a watch of items, a watch of a query and =act=.

@@ -210,7 +210,7 @@ A describer has up to three tiers, all optional:
 
 ** Rows and items
 A query row carries the item's default action and =more_actions= (how many
-others it has); =item=, =related= and watches carry everything. A file row has
+others it has), and so does a watch update; =item= and the items =related= lists carry everything. A file row has
 no =~/folder= text: a client builds it from =path= (=domains::files::location=).
 rofi asks for the whole item when you press the actions key and fills the page
 in when the answer arrives.

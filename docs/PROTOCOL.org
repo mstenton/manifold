@@ -381,6 +381,9 @@ a =query= request, repeated). Exactly one of them.
 {"type":"watch","id":11,"watch":2,"query":{"text":"","domain":"commands","order":"stable"},"interval_ms":2000}
 #+end_src
 
+An =update='s =changed= items are rows, as in =results=: the default action and
+=more_actions=, not every action. Ask =item= for the whole item.
+
 =detail= on a watch of /one/ item asks for its detail as well. The first
 =update= is the item as listed; the daemon reads the detail in the background
 (within the limits above, and once per item) and the next =update= carries the
