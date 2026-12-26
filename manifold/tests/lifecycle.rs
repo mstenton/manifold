@@ -356,3 +356,43 @@ fn two_clients_when_nothing_is_running_start_one_daemon() {
     assert_eq!(pids[0], pids[1]);
     assert_eq!(daemons(&sb), [pids[0] as i32]);
 }
+
+#[test]
+fn a_restart_while_a_show_run_ignores_sigterm_still_gets_a_daemon() {
+    // The 0.4.0 restart race. `shutdown` returns once the socket is gone, but
+    // the old daemon keeps `daemon.lock` while it stops the run (a SIGTERM
+    // grace, then SIGKILL). A client arriving then used to start a daemon
+    // that gave up on the lock and exited silently, and failed after 3 s.
+    let sb = Sandbox::new();
+    let exe = exe();
+    let old = sb.pid(&exe);
+    let act = sb.run(&exe, &["act", "command:trap \"\" TERM; sleep 60", "show"]);
+    assert!(
+        act.status.success(),
+        "{}",
+        String::from_utf8_lossy(&act.stderr)
+    );
+    let down = sb.run(&exe, &["shutdown"]);
+    assert!(
+        down.status.success(),
+        "{}",
+        String::from_utf8_lossy(&down.stderr)
+    );
+    let started = Instant::now();
+    let status = sb.run(&exe, &["status", "--json"]);
+    assert!(
+        status.status.success(),
+        "status failed after {:?}: {}",
+        started.elapsed(),
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let new = v["pid"].as_u64().unwrap() as u32;
+    assert_ne!(new, old, "a new daemon answered");
+    assert!(!alive(old), "the old daemon is gone");
+    // The wait said what it was waiting for, since it took longer than a second.
+    let said = String::from_utf8_lossy(&status.stderr);
+    if started.elapsed() > Duration::from_secs(2) {
+        assert!(said.contains("waiting for the previous daemon"), "{said}");
+    }
+}

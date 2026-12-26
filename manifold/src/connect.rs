@@ -11,7 +11,7 @@
 //! 3. If nothing is listening, start `manifold daemon` detached and wait
 //!    for it to come up.
 
-use crate::{identity, paths};
+use crate::{daemon, identity, paths};
 use manifold_core::Client;
 use manifold_core::protocol::PROTOCOL;
 use manifold_core::signal;
@@ -53,6 +53,11 @@ pub fn connect() -> Result<Client, String> {
         }
         Probe::NotRunning => {}
     }
+    // The old daemon removes its socket first and keeps its lock until its
+    // actions and runs are stopped: a new one started now would only wait.
+    if let Some(client) = wait_for_old_daemon(&socket)? {
+        return Ok(client);
+    }
     start_daemon()?;
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
@@ -65,6 +70,53 @@ pub fn connect() -> Result<Client, String> {
         }
     }
     Err("the daemon did not start in time. Run `manifold daemon` in a terminal to see why.".into())
+}
+
+/// Wait for a daemon that is shutting down to let go of `daemon.lock`
+/// (up to [`daemon::HANDOVER`], the longest a shutdown takes). Returns a
+/// client if a daemon of this build turned up meanwhile (one that was still
+/// starting), `None` when the lock is free and a new daemon can be started.
+/// After a second it says on stderr what it is waiting for.
+fn wait_for_old_daemon(socket: &Path) -> Result<Option<Client>, String> {
+    let lock_path = paths::lock_path()?;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+    else {
+        return Ok(None); // nothing to wait on; starting will say what is wrong
+    };
+    let started = Instant::now();
+    let mut said = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(None), // dropped with `file`: the lock is not kept
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+        // A daemon that is merely starting holds the lock for good: it counts
+        // as soon as it answers.
+        if let Probe::Matches(client) = probe(socket)? {
+            return Ok(Some(client));
+        }
+        let holder = daemon::lock_holder(&lock_path);
+        if started.elapsed() >= daemon::HANDOVER {
+            return Err(format!(
+                "the previous daemon{} is still shutting down after {} s. Try again in a moment.",
+                holder.map(|p| format!(" (pid {p})")).unwrap_or_default(),
+                daemon::HANDOVER.as_secs()
+            ));
+        }
+        if !said && started.elapsed() >= Duration::from_secs(1) {
+            said = true;
+            eprintln!(
+                "waiting for the previous daemon{} to finish stopping its actions and runs…",
+                holder.map(|p| format!(" (pid {p})")).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 /// Held while a client replaces or starts the daemon (`connect.lock` beside

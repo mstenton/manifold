@@ -93,7 +93,7 @@ struct Shared {
 }
 
 /// How long a shutdown waits for actions already running to finish.
-const ACTIONS_GRACE: Duration = Duration::from_secs(5);
+pub const ACTIONS_GRACE: Duration = Duration::from_secs(5);
 
 /// Counts actions in flight, and refuses new ones once closed.
 struct Admission {

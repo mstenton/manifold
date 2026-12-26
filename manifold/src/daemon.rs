@@ -21,11 +21,18 @@ pub fn run() -> Result<(), String> {
     let dir = paths::runtime_dir()?;
     server::prepare_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
 
-    // One daemon at a time. A daemon being replaced may still hold the lock
-    // for a moment, so wait briefly before giving up.
-    let lock = match lock(&paths::lock_path()?)? {
-        Some(lock) => lock,
-        None => return Ok(()), // another daemon is running; nothing to do
+    // One daemon at a time. A daemon being replaced removes its socket first
+    // and holds the lock until its actions and runs are stopped, so a new one
+    // waits out that whole shutdown (see [`HANDOVER`]).
+    let lock = match lock(&paths::lock_path()?, &dir.join(server::SOCKET_NAME))? {
+        Lock::Held(lock) => lock,
+        Lock::AlreadyRunning(pid) => {
+            eprintln!(
+                "a daemon is already running{}; nothing to do",
+                pid_note(pid)
+            );
+            return Ok(());
+        }
     };
 
     // The id of a private command (a line starting with a space) holds the
@@ -154,22 +161,107 @@ fn assemble(
     Ok(lua::register_actions(registry, config))
 }
 
-fn lock(path: &std::path::Path) -> Result<Option<File>, String> {
-    let file = OpenOptions::new()
+/// How long a shutdown can take after the socket is gone: actions already
+/// running finish (up to [`server::ACTIONS_GRACE`]), then runs that hold a
+/// pipe are stopped (up to [`shell::STOP_GRACE`]), then a margin for the rest
+/// (saving state, exiting). The new daemon's lock wait and the client's wait
+/// for the old daemon are both this long, so neither gives up while the old
+/// daemon is still doing what it was asked to.
+pub const HANDOVER: Duration = Duration::from_secs(
+    server::ACTIONS_GRACE.as_secs() + shell::STOP_GRACE.as_secs() + HANDOVER_MARGIN_S,
+);
+const HANDOVER_MARGIN_S: u64 = 4;
+
+enum Lock {
+    Held(File),
+    /// A daemon is serving on the socket (its pid, if it wrote one).
+    AlreadyRunning(Option<u32>),
+}
+
+/// The pid the lock's holder wrote into the file, if any.
+pub fn lock_holder(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn pid_note(pid: Option<u32>) -> String {
+    pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
+}
+
+/// Take `daemon.lock`. A daemon that answers on `socket` is left alone at
+/// once; otherwise the holder is shutting down, and its lock is waited for
+/// up to [`HANDOVER`]. The holder's pid is written into the file, so a
+/// waiting client can say what it waits for.
+fn lock(path: &std::path::Path, socket: &std::path::Path) -> Result<Lock, String> {
+    use std::io::Write;
+    let mut file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
+        .read(true)
         .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + HANDOVER;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+            Ok(()) => {
+                file.set_len(0)
+                    .and_then(|()| file.write_all(std::process::id().to_string().as_bytes()))
+                    .and_then(|()| file.flush())
+                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                return Ok(Lock::Held(file));
+            }
+            Err(TryLockError::WouldBlock) => {
+                if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+                    return Ok(Lock::AlreadyRunning(lock_holder(path)));
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "cannot start: the previous daemon{} still holds {} after {} s \
+                         (it is stopping actions or runs); try again in a moment",
+                        pid_note(lock_holder(path)),
+                        path.display(),
+                        HANDOVER.as_secs()
+                    ));
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(e)) => return Err(format!("cannot lock: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_wait_outlasts_everything_a_shutdown_does_after_the_socket_is_gone() {
+        // The old daemon removes its socket, then waits for actions in flight
+        // and then stops runs that hold a pipe, all while holding the lock.
+        // A new daemon (and a client waiting for it) that gave up sooner
+        // would fail a restart for no reason. This is the restart race of 0.4.0.
+        let shutdown = server::ACTIONS_GRACE + shell::STOP_GRACE;
+        assert!(
+            HANDOVER > shutdown,
+            "the wait ({HANDOVER:?}) must outlast the shutdown ({shutdown:?})"
+        );
+        assert!(HANDOVER >= shutdown + Duration::from_secs(2), "no margin");
+    }
+
+    #[test]
+    fn a_daemon_that_is_already_serving_is_left_alone_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lock_file, socket) = (dir.path().join("daemon.lock"), dir.path().join("s.sock"));
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let Lock::Held(first) = lock(&lock_file, &socket).unwrap() else {
+            panic!("free lock not taken");
+        };
+        let started = Instant::now();
+        let Lock::AlreadyRunning(pid) = lock(&lock_file, &socket).unwrap() else {
+            panic!("a held lock with a live socket must say so");
+        };
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(pid, Some(std::process::id()));
+        drop(first);
     }
 }
