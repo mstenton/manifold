@@ -47,6 +47,7 @@ fn request_type(r: &Request) -> &'static str {
         Request::Reload { .. } => "reload",
         Request::Shutdown { .. } => "shutdown",
         Request::Item { .. } => "item",
+        Request::Relations { .. } => "relations",
         Request::Prefixes { .. } => "prefixes",
         Request::Scopes { .. } => "scopes",
         Request::Watch { .. } => "watch",
@@ -62,6 +63,7 @@ fn response_type(r: &Response) -> &'static str {
         Response::Status { .. } => "status",
         Response::Doctor { .. } => "doctor",
         Response::Item { .. } => "item",
+        Response::Relations { .. } => "relations",
         Response::Prefixes { .. } => "prefixes",
         Response::Scopes { .. } => "scopes",
         Response::Watching { .. } => "watching",
@@ -71,11 +73,22 @@ fn response_type(r: &Response) -> &'static str {
     }
 }
 
-const REQUESTS: [&str; 12] = [
-    "hello", "query", "act", "status", "doctor", "reload", "shutdown", "item", "prefixes",
-    "scopes", "watch", "unwatch",
+const REQUESTS: [&str; 13] = [
+    "hello",
+    "query",
+    "act",
+    "status",
+    "doctor",
+    "reload",
+    "shutdown",
+    "item",
+    "relations",
+    "prefixes",
+    "scopes",
+    "watch",
+    "unwatch",
 ];
-const RESPONSES: [&str; 12] = [
+const RESPONSES: [&str; 13] = [
     "watching",
     "update",
     "alive",
@@ -85,6 +98,7 @@ const RESPONSES: [&str; 12] = [
     "status",
     "doctor",
     "item",
+    "relations",
     "prefixes",
     "scopes",
     "error",

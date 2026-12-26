@@ -195,6 +195,7 @@ fn old_generations_are_refused() {
             text: text.into(),
             domain: None,
             scope: None,
+            relation: None,
             explain: false,
             order: manifold_core::Order::Stable,
             literal: false,

@@ -79,12 +79,16 @@ enum Command {
     /// Search every domain.
     Search {
         /// What to look for; several words are joined.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "relation")]
         query: Vec<String>,
         /// Look inside this item (a prefix is one way to name it; see
         /// `manifold scopes`). The words then filter what is inside.
         #[arg(long, value_name = "ITEM")]
         scope: Option<String>,
+        /// With `--scope`: follow this relation from that item instead of
+        /// looking inside it (`manifold related ITEM` lists them).
+        #[arg(long, value_name = "NAME", requires = "scope")]
+        relation: Option<String>,
         /// Only providers of this domain.
         #[arg(long)]
         domain: Option<String>,
@@ -124,6 +128,9 @@ enum Command {
         /// With a query: look inside this item.
         #[arg(long, value_name = "ITEM")]
         scope: Option<String>,
+        /// With `--scope`: follow this relation from that item.
+        #[arg(long, value_name = "NAME", requires = "scope")]
+        relation: Option<String>,
         /// With a query: match the words exactly as typed (no prefix expansion).
         #[arg(long)]
         literal: bool,
@@ -143,6 +150,22 @@ enum Command {
     Item {
         /// An item id from `list` or `search`.
         id: String,
+    },
+    /// What an item leads to. With no name, lists the item's relations (name,
+    /// label, stored or queried); with one, follows it and lists the items.
+    Related {
+        /// An item id from `list` or `search`.
+        id: String,
+        /// A relation name from the list, for example `folder`.
+        name: Option<String>,
+        /// Only what matches these words.
+        text: Vec<String>,
+        /// `stable` (the default) or `ranked`.
+        #[arg(long, value_enum, default_value = "stable")]
+        order: OrderArg,
+        /// With `--order ranked`: say why each result is where it is.
+        #[arg(long)]
+        explain: bool,
     },
     /// The prefix table: the text, the scope it names, who registered it.
     Prefixes,
@@ -243,6 +266,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Search {
             query,
             scope,
+            relation,
             domain,
             order,
             explain,
@@ -252,6 +276,7 @@ fn run(cli: Cli) -> Result<(), String> {
             client.set_order(order.into());
             client.set_explain(explain);
             client.set_literal(literal);
+            client.set_relation(relation.as_deref());
             let result = client
                 .query_with(domain.as_deref(), scope.as_deref(), &query.join(" "))
                 .map_err(|e| e.to_string())?;
@@ -263,6 +288,7 @@ fn run(cli: Cli) -> Result<(), String> {
             query,
             domain,
             scope,
+            relation,
             literal,
             order,
             interval,
@@ -273,6 +299,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 query,
                 domain,
                 scope,
+                relation,
                 literal,
                 order: order.into(),
                 interval,
@@ -290,6 +317,32 @@ fn run(cli: Cli) -> Result<(), String> {
             } else {
                 Err(format!("no item has the id '{id}'"))
             }
+        }
+        Command::Related {
+            id,
+            name,
+            text,
+            order,
+            explain,
+        } => {
+            let mut client = connect::connect()?;
+            let Some(name) = name else {
+                let relations = client.relations(&id).map_err(|e| e.to_string())?;
+                output::relations(&id, relations.as_deref(), cli.json);
+                return if relations.is_some() || cli.json {
+                    Ok(())
+                } else {
+                    Err(format!("no item has the id '{id}'"))
+                };
+            };
+            client.set_order(order.into());
+            client.set_explain(explain);
+            client.set_relation(Some(&name));
+            let result = client
+                .query_with(None, Some(&id), &text.join(" "))
+                .map_err(|e| e.to_string())?;
+            output::items(&result, cli.json, explain);
+            Ok(())
         }
         Command::Prefixes => {
             let prefixes = connect::connect()?.prefixes().map_err(|e| e.to_string())?;

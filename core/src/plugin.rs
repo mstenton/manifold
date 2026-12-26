@@ -25,6 +25,50 @@ pub struct Query {
     pub text: String,
     pub domain: Option<String>,
     pub scope: Option<String>,
+    /// Follow this relation from `scope` (see [`RelationSpec`]). Only a
+    /// provider that declared it answers (`Answer::Provider`) is asked such a
+    /// query; `scope` is then the item the relation starts from.
+    pub relation: Option<String>,
+}
+
+/// A relation a provider gives or answers, or a describer declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationSpec {
+    /// The name clients use (`folder`, `open-with`).
+    pub name: String,
+    /// What people read for it (`Folder`, `Open with`).
+    pub label: String,
+    pub answer: Answer,
+}
+
+impl RelationSpec {
+    pub fn new(name: impl Into<String>, label: impl Into<String>, answer: Answer) -> Self {
+        RelationSpec {
+            name: name.into(),
+            label: label.into(),
+            answer,
+        }
+    }
+}
+
+/// Who answers a relation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The item holds the answer: its [`Relation::target`](crate::model::Relation).
+    Stored,
+    /// A provider that declared the name answers a scoped query
+    /// (`Query::relation`). One provider per name: two is an error.
+    Provider,
+}
+
+impl Answer {
+    /// The word `manifold related` prints.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Answer::Stored => "stored",
+            Answer::Provider => "queried",
+        }
+    }
 }
 
 /// A short text at the start of a query that narrows where it goes: a
@@ -268,6 +312,13 @@ pub trait Provider: Send + Sync {
     fn diagnose(&self) -> Vec<Check> {
         Vec::new()
     }
+    /// Relations this provider gives its items (`Answer::Stored`: it puts a
+    /// [`Relation`](crate::model::Relation) with a target on them) or answers
+    /// (`Answer::Provider`: it gets `Query { relation, scope }`). The core
+    /// rejects two providers answering one name. Empty by default.
+    fn relations(&self) -> Vec<RelationSpec> {
+        Vec::new()
+    }
     /// Whether the answer to what is being watched changes by itself, and how
     /// the core finds out. Asked of every provider for every watched id and
     /// query, so it must be cheap (no I/O worth the name) and must say
@@ -327,6 +378,8 @@ pub struct Registry {
     /// Points added to the score of every result of a domain (see
     /// [`Registry::weights`]).
     pub(crate) weights: std::collections::BTreeMap<String, i32>,
+    /// Every relation declared, with who declared it.
+    pub(crate) relations: Vec<(String, RelationSpec)>,
 }
 
 impl Registry {
@@ -393,8 +446,42 @@ impl Registry {
                 });
             }
         }
+        for spec in p.relations() {
+            self.declare_relation(p.name(), spec)?;
+        }
         self.providers.push(p);
         Ok(self)
+    }
+
+    /// Record a relation name. One name has one label and, unless it is only
+    /// ever stored, one answerer: a second declaration of a queried name is an
+    /// error naming both declarers, never "whichever came first".
+    pub(crate) fn declare_relation(
+        &mut self,
+        owner: &str,
+        spec: RelationSpec,
+    ) -> Result<(), String> {
+        let known = self
+            .relations
+            .iter()
+            .find(|(_, r)| r.name == spec.name)
+            .map(|(first, r)| (first.clone(), r.clone()));
+        if let Some((first, other)) = known {
+            if other.answer == Answer::Stored
+                && spec.answer == Answer::Stored
+                && other.label == spec.label
+            {
+                // Several providers may each store the same relation on their own items.
+                self.relations.push((owner.into(), spec));
+                return Ok(());
+            }
+            return Err(format!(
+                "relation '{}' is declared by both '{first}' and '{owner}'; a relation name has one answerer (and one label)",
+                spec.name
+            ));
+        }
+        self.relations.push((owner.into(), spec));
+        Ok(())
     }
 
     /// Make `action` the default for every item of `domain` and `kind` that

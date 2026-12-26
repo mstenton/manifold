@@ -15,7 +15,7 @@
 //! `docs/slices/01-apps-and-files.org` (milestone 5) for what was verified.
 
 use crate::connect;
-use manifold_core::protocol::{Request, Response};
+use manifold_core::protocol::{RelationInfo, Request, Response};
 use manifold_core::{Context, Item, client};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -73,6 +73,8 @@ enum Row {
     Up(Option<String>),
     /// One of the open item's actions (by index into its list).
     Action(usize),
+    /// One of the open item's relations (by index into its list): follow it.
+    Relation(usize),
     /// The first row of the actions page.
     Back,
 }
@@ -83,8 +85,22 @@ enum View {
     Search,
     /// Inside a folder (the item id to look in).
     Inside(String),
-    /// The actions of one item, over the view it came from.
-    Actions { item: Box<Item>, from: Box<View> },
+    /// The actions of one item, over the view it came from. `relations` is
+    /// what the daemon said its relations are (asked when the page opens, so
+    /// it fills in a moment later); `asked` is the request waiting for it.
+    Actions {
+        item: Box<Item>,
+        from: Box<View>,
+        relations: Vec<RelationInfo>,
+        asked: Option<u64>,
+    },
+    /// What a relation of an item leads to: a list of items, as a search is,
+    /// narrowed by what is typed.
+    Related {
+        item: Box<Item>,
+        relation: RelationInfo,
+        from: Box<View>,
+    },
 }
 
 pub struct Frontend {
@@ -163,15 +179,19 @@ impl Frontend {
         self.generation += 1;
         self.waiting = true;
         self.finished = false;
-        let scope = match &self.view {
-            View::Inside(scope) => Some(scope.clone()),
-            _ => None,
+        let (scope, relation) = match &self.view {
+            View::Inside(scope) => (Some(scope.clone()), None),
+            View::Related { item, relation, .. } => {
+                (Some(item.id.clone()), Some(relation.name.clone()))
+            }
+            _ => (None, None),
         };
         Out::Send(Request::Query {
             generation: self.generation,
             text: self.text.clone(),
             domain: None,
             scope,
+            relation,
             explain: false,
             // A launcher wants the ranked list; a bare query gets the stable one.
             order: manifold_core::Order::Ranked,
@@ -205,6 +225,21 @@ impl Frontend {
             }
             Event::Select(row) => match self.row(row) {
                 Some(Row::Item(i)) => self.act(self.items[i].clone(), None),
+                Some(Row::Relation(n)) => match &self.view {
+                    View::Actions {
+                        item, relations, ..
+                    } => {
+                        let (item, relation) = ((**item).clone(), relations[n].clone());
+                        let from = Box::new(self.view.clone());
+                        self.view = View::Related {
+                            item: Box::new(item),
+                            relation,
+                            from,
+                        };
+                        self.reset_text()
+                    }
+                    _ => Vec::new(),
+                },
                 Some(Row::Action(a)) => match &self.view {
                     View::Actions { item, .. } => {
                         let (item, action) = ((**item).clone(), item.actions[a].id.clone());
@@ -217,7 +252,7 @@ impl Frontend {
                     self.reset_text()
                 }
                 Some(Row::Back) => {
-                    if let View::Actions { from, .. } = &self.view {
+                    if let View::Actions { from, .. } | View::Related { from, .. } = &self.view {
                         self.view = (**from).clone();
                     }
                     self.reset_text()
@@ -232,14 +267,23 @@ impl Frontend {
                         return vec![Out::Page(self.page(None))];
                     }
                     let from = Box::new(self.view.clone());
+                    // The page opens at once; the relations follow in a moment.
+                    let asked = self.next_request;
+                    self.next_request += 1;
+                    let request = Request::Relations {
+                        id: asked,
+                        item: item.id.clone(),
+                    };
                     self.view = View::Actions {
                         item: Box::new(item),
                         from,
+                        relations: Vec::new(),
+                        asked: Some(asked),
                     };
                     self.message = None;
                     // A new page: its entry box starts empty too.
                     self.forget_text();
-                    vec![Out::Page(self.page(Some("")))]
+                    vec![Out::Page(self.page(Some(""))), Out::Send(request)]
                 }
                 _ => Vec::new(),
             },
@@ -353,6 +397,18 @@ impl Frontend {
                 }
                 vec![Out::Page(page)]
             }
+            Response::Relations { id, relations } => match &mut self.view {
+                View::Actions {
+                    relations: shown,
+                    asked,
+                    ..
+                } if *asked == Some(id) => {
+                    *asked = None;
+                    *shown = relations.unwrap_or_default();
+                    vec![Out::Page(self.page(None))]
+                }
+                _ => Vec::new(),
+            },
             Response::ActResult {
                 id,
                 ok,
@@ -405,15 +461,25 @@ impl Frontend {
             View::Inside(scope) if scope.starts_with('/') => scope.clone(),
             View::Inside(scope) => self.scope_label.clone().unwrap_or_else(|| scope.clone()),
             View::Actions { item, .. } => item.label.clone(),
+            View::Related { item, relation, .. } => {
+                format!("{} → {}", item.label, relation.label)
+            }
         };
         match &self.view {
-            View::Actions { item, .. } => {
+            View::Actions {
+                item, relations, ..
+            } => {
                 lines.push(line("← back", None, "back"));
                 self.rows.push(("back".into(), Row::Back));
                 for (n, action) in item.actions.iter().enumerate() {
                     let key = format!("action:{n}");
                     lines.push(line(&action.label, None, &key));
                     self.rows.push((key, Row::Action(n)));
+                }
+                for (n, relation) in relations.iter().enumerate() {
+                    let key = format!("relation:{n}");
+                    lines.push(line(&format!("→ {}", relation.label), None, &key));
+                    self.rows.push((key, Row::Relation(n)));
                 }
             }
             view => {
@@ -428,6 +494,10 @@ impl Frontend {
                     };
                     lines.push(line(&shown_label(item, (self.clock)()), Some(&tag), &key));
                     self.rows.push((key, Row::Item(n)));
+                }
+                if matches!(view, View::Related { .. }) {
+                    lines.push(line("← back", None, "back"));
+                    self.rows.push(("back".into(), Row::Back));
                 }
                 // The way up is only known when the query has finished.
                 if matches!(view, View::Inside(_)) && self.finished {
@@ -1249,6 +1319,98 @@ mod tests {
         assert_eq!(
             (item.as_str(), action.as_deref()),
             ("b.desktop", Some("action:new"))
+        );
+    }
+
+    #[test]
+    fn the_actions_page_lists_the_relations_when_the_daemon_has_said_them() {
+        let mut f = shown();
+        let outs = f.event(Event::Key(1, Some(key(&f, 1))));
+        // The page is up at once, and the relations are asked for.
+        assert_eq!(texts(page(&outs)), ["← back", "Launch", "New window"]);
+        let Some(Out::Send(Request::Relations { id, item: of })) = outs.get(1).cloned() else {
+            panic!("no relations request in {outs:?}");
+        };
+        assert_eq!(of, "b.desktop");
+        // An answer for something else changes nothing.
+        assert!(
+            f.daemon(Response::Relations {
+                id: id + 9,
+                relations: Some(vec![])
+            })
+            .is_empty()
+        );
+        let info = |name: &str, label: &str| RelationInfo {
+            name: name.into(),
+            label: label.into(),
+            kind: "queried".into(),
+        };
+        let outs = f.daemon(Response::Relations {
+            id,
+            relations: Some(vec![
+                info("folder", "Folder"),
+                info("open-with", "Open with"),
+            ]),
+        });
+        assert_eq!(
+            texts(page(&outs)),
+            ["← back", "Launch", "New window", "→ Folder", "→ Open with"]
+        );
+
+        // Choosing one asks the daemon for what it leads to, from this item.
+        let outs = f.event(Event::Select(Some(key(&f, 3))));
+        let q = outs
+            .iter()
+            .find_map(|o| match o {
+                Out::Send(Request::Query {
+                    scope, relation, ..
+                }) => Some((scope.clone(), relation.clone())),
+                _ => None,
+            })
+            .expect("a query");
+        assert_eq!(q, (Some("b.desktop".into()), Some("folder".into())));
+        assert_eq!(page(&outs)["prompt"], "Beta → Folder");
+        let g = f.generation;
+        let outs = f.daemon(results(g, vec![item("a.desktop", "Alpha")], true, None));
+        assert_eq!(texts(page(&outs)), ["Alpha", "← back"]);
+
+        // Typing narrows it, still by the relation.
+        let outs = f.event(Event::Input("al".into()));
+        assert!(matches!(
+            outs.last(),
+            Some(Out::Send(Request::Query { relation: Some(r), text, .. })) if r == "folder" && text == "al"
+        ));
+
+        // Picking an item acts on it with its default action.
+        let g = f.generation;
+        f.daemon(results(g, vec![item("a.desktop", "Alpha")], true, None));
+        let (_, picked, action) = act(&f.event(Event::Select(Some(key(&f, 0)))));
+        assert_eq!((picked.as_str(), action), ("a.desktop", None));
+
+        // Back goes to the actions page of the item we started from.
+        let outs = f.event(Event::Select(Some("back".into())));
+        assert_eq!(page(&outs)["prompt"], "Beta");
+    }
+
+    #[test]
+    fn a_relations_answer_that_arrives_after_leaving_the_page_is_ignored() {
+        let mut f = shown();
+        let outs = f.event(Event::Key(1, Some(key(&f, 1))));
+        let Some(Out::Send(Request::Relations { id, .. })) = outs.get(1).cloned() else {
+            panic!("no request");
+        };
+        f.event(Event::Select(Some(key(&f, 0))));
+        let info = RelationInfo {
+            name: "x".into(),
+            label: "X".into(),
+            kind: "stored".into(),
+        };
+        assert!(
+            f.daemon(Response::Relations {
+                id,
+                relations: Some(vec![info])
+            })
+            .is_empty()
         );
     }
 

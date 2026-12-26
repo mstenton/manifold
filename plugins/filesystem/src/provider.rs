@@ -371,10 +371,13 @@ impl Provider for Filesystem {
     fn live(&self, what: Watching<'_>) -> Live {
         let on_disk = match what {
             Watching::Item(id) => Path::new(id).is_absolute(),
-            Watching::Query(q) => q
-                .scope
-                .as_deref()
-                .is_some_and(|s| Path::new(s).is_absolute()),
+            // Following a relation from a file is not reading the disk.
+            Watching::Query(q) => {
+                q.relation.is_none()
+                    && q.scope
+                        .as_deref()
+                        .is_some_and(|s| Path::new(s).is_absolute())
+            }
         };
         if on_disk {
             Live::Sampled {
@@ -383,6 +386,14 @@ impl Provider for Filesystem {
         } else {
             Live::Static
         }
+    }
+
+    fn relations(&self) -> Vec<manifold_core::RelationSpec> {
+        vec![manifold_core::RelationSpec::new(
+            manifold_domains::files::RELATION_FOLDER,
+            "Folder",
+            manifold_core::Answer::Stored,
+        )]
     }
 
     fn parent(&self, id: &str) -> Option<String> {

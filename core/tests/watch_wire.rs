@@ -132,6 +132,7 @@ fn several_watches_share_one_connection_and_each_update_names_its_watch() {
         text: String::new(),
         domain: Some("things".into()),
         scope: None,
+        relation: None,
         order: Order::Stable,
         literal: false,
     };
@@ -241,6 +242,7 @@ fn a_watch_that_cannot_be_asked_ends_with_an_error_and_frees_its_number() {
         text: String::new(),
         domain: None,
         scope: Some("nowhere".into()),
+        relation: None,
         order: Order::Stable,
         literal: false,
     };

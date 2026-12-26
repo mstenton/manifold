@@ -57,6 +57,7 @@ fn a_file_that_appears_in_a_browsed_folder_is_reported_and_one_that_goes_is_remo
         text: String::new(),
         domain: None,
         scope: Some(folder.display().to_string()),
+        relation: None,
         order: Order::Stable,
         literal: false,
     });
@@ -98,6 +99,7 @@ fn a_search_of_the_index_is_not_asked_again_and_nothing_runs_when_nobody_watches
         text: "one".into(),
         domain: None,
         scope: None,
+        relation: None,
         order: Order::Stable,
         literal: false,
     });

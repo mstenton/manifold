@@ -36,6 +36,7 @@ pub struct Args {
     pub query: Option<Vec<String>>,
     pub domain: Option<String>,
     pub scope: Option<String>,
+    pub relation: Option<String>,
     pub literal: bool,
     pub order: Order,
     pub interval: Option<String>,
@@ -423,6 +424,7 @@ fn plan(args: &Args) -> Result<(Watch, Option<u64>, Duration), String> {
             text: args.query.clone().unwrap_or_default().join(" "),
             domain: args.domain.clone(),
             scope: args.scope.clone(),
+            relation: args.relation.clone(),
             order: args.order,
             literal: args.literal,
         })

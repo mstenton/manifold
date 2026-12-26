@@ -136,6 +136,7 @@ fn a_watched_list_of_runs_sees_a_run_start_and_end() {
         text: String::new(),
         domain: Some("commands".into()),
         scope: None,
+        relation: None,
         order: Order::Stable,
         literal: false,
     });
@@ -210,6 +211,7 @@ fn remembered_commands_do_not_change_when_the_minute_ticks_over() {
         text: String::new(),
         domain: Some("commands".into()),
         scope: None,
+        relation: None,
         order: Order::Stable,
         literal: false,
     }));

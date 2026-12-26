@@ -134,7 +134,13 @@ fn the_top_level_lists_folders_first_and_hides_dotfiles_and_broken_links() {
         projects.properties["path"],
         h.p("Projects").to_str().unwrap()
     );
-    assert_eq!(projects.properties["parent"], h.home().to_str().unwrap());
+    assert_eq!(
+        projects.relations,
+        [manifold_core::Relation::stored(
+            "folder",
+            h.home().to_str().unwrap()
+        )]
+    );
     let ids: Vec<_> = projects.actions.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["enter"], "no opener is loaded in this test");
 }

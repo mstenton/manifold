@@ -3,8 +3,8 @@
 
 use crate::model::{Context, Item};
 use crate::protocol::{
-    Check, Hello, PROTOCOL, PrefixInfo, Request, Response, ScopeInfo, ScopeRef, StatusInfo,
-    WireRank,
+    Check, Hello, PROTOCOL, PrefixInfo, RelationInfo, Request, Response, ScopeInfo, ScopeRef,
+    StatusInfo, WireRank,
 };
 use crate::rank::Order;
 use std::io::{self, BufReader, Write};
@@ -31,6 +31,7 @@ pub struct Client {
     next_gen: u64,
     explain: bool,
     literal: bool,
+    relation: Option<String>,
     order: Order,
 }
 
@@ -80,6 +81,7 @@ impl Client {
             next_gen: 1,
             explain: false,
             literal: false,
+            relation: None,
             order: Order::default(),
         })
     }
@@ -154,6 +156,7 @@ impl Client {
             match &response {
                 Response::Status { id: got, .. }
                 | Response::Item { id: got, .. }
+                | Response::Relations { id: got, .. }
                 | Response::Prefixes { id: got, .. }
                 | Response::Scopes { id: got, .. }
                 | Response::Doctor { id: got, .. }
@@ -199,6 +202,19 @@ impl Client {
         })?;
         match self.reply(id)? {
             Response::Item { item, .. } => Ok(item),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// The relations of one item; `None` when no provider knows it.
+    pub fn relations(&mut self, item: &str) -> io::Result<Option<Vec<RelationInfo>>> {
+        let id = self.id();
+        self.send(&Request::Relations {
+            id,
+            item: item.into(),
+        })?;
+        match self.reply(id)? {
+            Response::Relations { relations, .. } => Ok(relations),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
     }
@@ -366,6 +382,11 @@ impl Client {
 
     /// Send the text of the queries that follow as typed: a prefix is not
     /// expanded (see `Request::Query::literal`).
+    /// Follow this relation from the `scope` of the queries that follow.
+    pub fn set_relation(&mut self, relation: Option<&str>) {
+        self.relation = relation.map(Into::into);
+    }
+
     pub fn set_literal(&mut self, on: bool) {
         self.literal = on;
     }
@@ -396,6 +417,7 @@ impl Client {
             text: text.into(),
             domain: domain.map(Into::into),
             scope: scope.map(Into::into),
+            relation: self.relation.clone(),
             explain: self.explain,
             order: self.order,
             literal: self.literal,

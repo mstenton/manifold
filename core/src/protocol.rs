@@ -102,6 +102,11 @@ pub enum Request {
         /// Look inside the item with this id (a folder).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
+        /// Follow this relation from `scope`: the answer is what it leads to
+        /// (`manifold related` lists an item's relations). Without it `scope`
+        /// means "inside this item", as ever.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relation: Option<String>,
         /// Also say how each score was made up (`parts` in each rank).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         explain: bool,
@@ -148,6 +153,13 @@ pub enum Request {
         id: u64,
         item: String,
     },
+    /// The relations of one item: name, label, and whether the item holds the
+    /// answer (`stored`) or the daemon asks (`queried`). Answered with
+    /// `relations`.
+    Relations {
+        id: u64,
+        item: String,
+    },
     /// The prefix table. Answered with `prefixes`.
     Prefixes {
         id: u64,
@@ -190,6 +202,8 @@ pub struct WatchQuery {
     pub domain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
     #[serde(default)]
     pub order: crate::rank::Order,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -248,6 +262,11 @@ pub enum Response {
     Item {
         id: u64,
         item: Option<Item>,
+    },
+    /// The answer to `relations`: `null` when no provider knows the item.
+    Relations {
+        id: u64,
+        relations: Option<Vec<RelationInfo>>,
     },
     Prefixes {
         id: u64,
@@ -331,6 +350,15 @@ pub struct PrefixInfo {
     /// `default` or `configured` (rebound or removed by configuration).
     pub source: String,
     pub removed: bool,
+}
+
+/// One relation of an item, as `relations` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationInfo {
+    pub name: String,
+    pub label: String,
+    /// `stored` (the item holds its one answer) or `queried`.
+    pub kind: String,
 }
 
 /// A place a query can be scoped to (`scope` on a query), discoverable
@@ -559,6 +587,7 @@ mod tests {
                 text: "fire".into(),
                 domain: None,
                 scope: None,
+                relation: None,
                 explain: false,
                 order: crate::rank::Order::Stable,
                 literal: false,
@@ -571,6 +600,7 @@ mod tests {
                 text: ">x".into(),
                 domain: None,
                 scope: None,
+                relation: None,
                 explain: false,
                 order: crate::rank::Order::Stable,
                 literal,

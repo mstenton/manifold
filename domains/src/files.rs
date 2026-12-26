@@ -4,13 +4,15 @@
 //! - `path`: its absolute path (the item's `id` is the same string for items
 //!   made by the filesystem plugin, but anything that has a `path` property
 //!   of the right type is a file or folder, whoever made it),
-//! - `parent`: the absolute path of the folder containing it, when known.
+//!
+//! and the stored relation `folder`: the folder containing it, when known (its
+//! target is that folder's id).
 //!
 //! Actions: a folder can be *entered* (look inside it; this is its default) and
 //! *opened* (in whatever the system uses to show folders); a file can be
 //! *opened* (with its default handler; this is its default). Who carries these out is not this crate's business.
 
-use manifold_core::{Action, Adapter, Item};
+use manifold_core::{Action, Adapter, Item, Relation};
 use serde_json::Value;
 
 pub const DOMAIN: &str = "files";
@@ -20,9 +22,11 @@ pub const TYPE_FOLDER: &str = "folder";
 pub const ACTION_OPEN: &str = "open";
 pub const ACTION_ENTER: &str = "enter";
 
+/// The relation from a file or folder to the folder containing it.
+pub const RELATION_FOLDER: &str = "folder";
+
 pub mod prop {
     pub const PATH: &str = "path";
-    pub const PARENT: &str = "parent";
 }
 
 /// The absolute path of a file or folder item, if it has one.
@@ -56,8 +60,8 @@ pub fn item(
     item.properties
         .insert(prop::PATH.into(), Value::String(path.into()));
     if let Some(parent) = parent {
-        item.properties
-            .insert(prop::PARENT.into(), Value::String(parent.into()));
+        item.relations
+            .push(Relation::stored(RELATION_FOLDER, parent));
     }
     item
 }

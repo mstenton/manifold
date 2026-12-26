@@ -148,6 +148,54 @@ fn list_files_shows_the_top_of_home_and_can_look_inside_a_folder() {
 }
 
 #[test]
+fn a_file_leads_to_its_folder_through_related_with_no_frontend() {
+    let w = World::new();
+    let file = w.p("home/Documents/notes/todo.md");
+    let file = file.to_str().unwrap();
+    let folder = w.p("home/Documents/notes");
+
+    // The row carries the relation's name, not its target.
+    let row = w.json(&["item", file, "--json"]);
+    assert_eq!(row["relations"], serde_json::json!(["folder"]));
+    assert!(row["properties"].get("parent").is_none(), "{row}");
+
+    let listed = w.json(&["related", file, "--json"]);
+    assert_eq!(
+        listed,
+        serde_json::json!([{"name": "folder", "label": "Folder", "kind": "stored"}])
+    );
+    let plain = String::from_utf8(w.manifold(&["related", file]).stdout).unwrap();
+    assert!(
+        plain.contains("folder") && plain.contains("stored"),
+        "{plain}"
+    );
+
+    let followed = w.json(&["related", file, "folder", "--json"]);
+    assert_eq!(followed["items"][0]["id"], folder.to_str().unwrap());
+    assert_eq!(followed["items"][0]["type"], "folder");
+    assert_eq!(followed["items"].as_array().unwrap().len(), 1);
+    // The same request spelled the long way.
+    let long = w.json(&["search", "--scope", file, "--relation", "folder", "--json"]);
+    assert_eq!(long["items"], followed["items"]);
+
+    // Follow it twice: up to the folder that holds the folder.
+    let up = w.json(&["related", folder.to_str().unwrap(), "folder", "--json"]);
+    assert_eq!(
+        up["items"][0]["id"],
+        w.p("home/Documents").to_str().unwrap()
+    );
+
+    let missing = w.manifold(&["related", file, "nope"]);
+    assert!(!missing.status.success());
+    let err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        err.contains("no relation 'nope'") && err.contains("folder"),
+        "{err}"
+    );
+    assert!(!w.manifold(&["related", "/no/such/thing"]).status.success());
+}
+
+#[test]
 fn search_finds_files_in_the_background_walk_and_reports_partial_until_done() {
     let w = World::new();
     let v = w.search_when_complete("hyprland");

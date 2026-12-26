@@ -550,6 +550,7 @@ fn handle_request(
             text,
             domain,
             scope,
+            relation,
             explain,
             order,
             literal,
@@ -580,6 +581,7 @@ fn handle_request(
                     text: &text,
                     domain: domain.as_deref(),
                     scope: scope.as_deref(),
+                    relation: relation.as_deref(),
                     explain,
                     order,
                     literal,
@@ -678,6 +680,16 @@ fn handle_request(
                 Err(message) => error(Some(id), None, message),
             },
         ),
+        Request::Relations { id, item } => lookup_thread(
+            shared,
+            writer,
+            state,
+            id,
+            move |shared, cancel| match shared.engine().relations_of(&item, cancel) {
+                Ok(relations) => Response::Relations { id, relations },
+                Err(message) => error(Some(id), None, message),
+            },
+        ),
         Request::Prefixes { id } => lookup_thread(shared, writer, state, id, move |shared, _| {
             Response::Prefixes {
                 id,
@@ -721,6 +733,7 @@ fn handle_request(
                     text: q.text,
                     domain: q.domain,
                     scope: q.scope,
+                    relation: q.relation,
                     order: q.order,
                     literal: q.literal,
                 }),
@@ -813,6 +826,7 @@ struct QueryTarget<'a> {
     text: &'a str,
     domain: Option<&'a str>,
     scope: Option<&'a str>,
+    relation: Option<&'a str>,
     explain: bool,
     order: crate::rank::Order,
     /// Do not expand a prefix in `text`.
@@ -911,10 +925,11 @@ fn run_query(
             })
         });
         let ranked = target.order == crate::rank::Order::Ranked;
-        let outcome = shared.engine().query_text(
+        let outcome = shared.engine().query_relation(
             target.text,
             target.domain,
             target.scope,
+            target.relation,
             target.order,
             !target.literal,
             cancel,

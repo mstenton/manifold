@@ -643,6 +643,7 @@ mod tests {
                 text: String::new(),
                 domain: None,
                 scope: None,
+                relation: None,
                 order,
                 literal: false,
             }))

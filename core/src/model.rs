@@ -23,8 +23,56 @@ pub struct Item {
     pub icon: Option<String>,
     #[serde(default)]
     pub properties: Map<String, Value>,
+    /// Links to other items (see [`Relation`]). Only their names go to
+    /// clients; `related` gives what they lead to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<Relation>,
     #[serde(default)]
     pub actions: Vec<Action>,
+}
+
+/// A named link from an item to other items.
+///
+/// *Stored*: the item knows its answer (one item, here its id in `target`).
+/// *Queried*: `target` is `None`; the core asks whoever answers the name.
+/// A client sees only the name: the two kinds look the same from outside
+/// (`manifold related` says which is which). On the wire a relation is its
+/// name, so the target is not repeated on every row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct Relation {
+    pub name: String,
+    pub target: Option<String>,
+}
+
+impl Relation {
+    /// A relation the item itself answers: the id of the one item it leads to.
+    pub fn stored(name: impl Into<String>, target: impl Into<String>) -> Self {
+        Relation {
+            name: name.into(),
+            target: Some(target.into()),
+        }
+    }
+
+    /// A relation someone else answers when asked.
+    pub fn queried(name: impl Into<String>) -> Self {
+        Relation {
+            name: name.into(),
+            target: None,
+        }
+    }
+}
+
+impl From<String> for Relation {
+    fn from(name: String) -> Self {
+        Relation::queried(name)
+    }
+}
+
+impl From<Relation> for String {
+    fn from(r: Relation) -> String {
+        r.name
+    }
 }
 
 impl Item {
@@ -42,6 +90,7 @@ impl Item {
             subtitle: None,
             icon: None,
             properties: Map::new(),
+            relations: Vec::new(),
             actions: Vec::new(),
         }
     }
@@ -58,6 +107,7 @@ impl Item {
             && self.subtitle == other.subtitle
             && self.icon == other.icon
             && self.properties == other.properties
+            && self.relations == other.relations
     }
 }
 

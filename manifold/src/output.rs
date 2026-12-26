@@ -127,11 +127,38 @@ pub fn item(id: &str, item: Option<&manifold_core::Item>, json: bool) {
             if let Some(subtitle) = &item.subtitle {
                 println!("subtitle: {subtitle}");
             }
+            if !item.relations.is_empty() {
+                let names: Vec<&str> = item.relations.iter().map(|r| r.name.as_str()).collect();
+                println!("relations: {}", names.join(", "));
+            }
             for a in &item.actions {
                 println!("action: {}  {}", a.id, a.label);
             }
         }
         (None, false) => {}
+    }
+}
+
+/// An item's relations: `--json` prints the array (`null` for an unknown id).
+pub fn relations(
+    id: &str,
+    relations: Option<&[manifold_core::protocol::RelationInfo]>,
+    json: bool,
+) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&relations).expect("relations serialise")
+        );
+        return;
+    }
+    let Some(relations) = relations else { return };
+    if relations.is_empty() {
+        println!("{id} has no relations");
+    }
+    let width = relations.iter().map(|r| r.name.len()).max().unwrap_or(0);
+    for r in relations {
+        println!("{:<width$}  {:<8}  {}", r.name, r.kind, r.label);
     }
 }
 

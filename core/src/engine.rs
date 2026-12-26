@@ -2,9 +2,10 @@
 //! It holds no domain logic; every decision comes from a provider, adapter
 //! or integrator.
 
-use crate::model::{Action, Context, Item};
+use crate::model::{Action, Context, Item, Relation};
 use crate::plugin::{
-    Bell, Cancel, Live, Outcome, Provider, Query, Registry, Sink, Watching, id_clash,
+    Answer, Bell, Cancel, Live, Outcome, Provider, Query, Registry, RelationSpec, Sink, Watching,
+    id_clash,
 };
 use crate::protocol::{Check, Component, ScopeRef};
 use std::sync::Arc;
@@ -71,6 +72,7 @@ pub struct WatchQuery {
     pub text: String,
     pub domain: Option<String>,
     pub scope: Option<String>,
+    pub relation: Option<String>,
     pub order: Order,
     pub literal: bool,
 }
@@ -529,6 +531,26 @@ impl Engine {
         cancel: &Cancel,
         emit: &(dyn Fn(Snapshot) + Sync),
     ) -> QueryOutcome {
+        self.query_relation(text, domain, scope, None, by, expand_prefixes, cancel, emit)
+    }
+
+    /// [`query_text`](Self::query_text) that may follow a relation: with
+    /// `relation` set, `scope` is the item it starts from and the answer is
+    /// what the relation leads to (a stored one gives its one item; a queried
+    /// one is asked of the provider that answers the name). Ranked, capped and
+    /// emitted like any query. `domain` then limits the answer, not the start.
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_relation(
+        &self,
+        text: &str,
+        domain: Option<&str>,
+        scope: Option<&str>,
+        relation: Option<&str>,
+        by: Order,
+        expand_prefixes: bool,
+        cancel: &Cancel,
+        emit: &(dyn Fn(Snapshot) + Sync),
+    ) -> QueryOutcome {
         let mut domain = domain.map(String::from);
         let mut parent = None;
         let mut scope_ref = None;
@@ -545,9 +567,27 @@ impl Engine {
             },
             _ => (text, scope),
         };
+        let mut followed: Option<(RelationSpec, Relation)> = None;
+        if relation.is_some() && scope.is_none() {
+            return QueryOutcome {
+                error: Some("a relation starts from an item: give the scope".into()),
+                ..Default::default()
+            };
+        }
         if let Some(scope) = scope {
             let item = match self.resolve(scope) {
-                Ok(Some(item)) => item,
+                Ok(Some(mut item)) => {
+                    if relation.is_some() {
+                        // Describers add relations: the item is as a client sees it.
+                        if let Err(e) = self.decorate_noted(&mut item) {
+                            return QueryOutcome {
+                                error: Some(e),
+                                ..Default::default()
+                            };
+                        }
+                    }
+                    item
+                }
                 Ok(None) => {
                     return QueryOutcome {
                         error: Some(match via_prefix {
@@ -566,7 +606,19 @@ impl Engine {
                     };
                 }
             };
+            if let Some(name) = relation {
+                match self.find_relation(&item, name) {
+                    Ok(found) => followed = Some(found),
+                    Err(e) => {
+                        return QueryOutcome {
+                            error: Some(e),
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
             if let Some(asked) = &domain
+                && relation.is_none()
                 && *asked != item.domain
             {
                 return QueryOutcome {
@@ -581,13 +633,31 @@ impl Engine {
                 id: item.id.clone(),
                 label: item.label.clone(),
             });
-            domain = Some(item.domain);
-            parent = self.registry.providers.iter().find_map(|p| p.parent(scope));
+            if relation.is_none() {
+                domain = Some(item.domain);
+                parent = self.registry.providers.iter().find_map(|p| p.parent(scope));
+            }
         }
+        if let Some((spec, rel)) = &followed
+            && spec.answer == Answer::Stored
+        {
+            return self.follow_stored(rel, scope_ref, by, cancel, emit);
+        }
+        let answerers: Vec<&str> = match &followed {
+            Some((spec, _)) => self
+                .registry
+                .relations
+                .iter()
+                .filter(|(_, r)| r.name == spec.name)
+                .map(|(owner, _)| owner.as_str())
+                .collect(),
+            None => Vec::new(),
+        };
         let query = Query {
             text: text.into(),
             domain: domain.clone(),
             scope: scope.map(Into::into),
+            relation: relation.map(Into::into),
         };
         let mut partial = false;
         let mut failure: Option<String> = None;
@@ -607,7 +677,11 @@ impl Engine {
                 if cancel.is_cancelled() {
                     break;
                 }
-                if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
+                if followed.is_some() {
+                    if !answerers.contains(&provider.name()) {
+                        continue;
+                    }
+                } else if domain.as_deref().is_some_and(|d| !provider.serves(d)) {
                     continue;
                 }
                 let mut take = |offered: Vec<Candidate>| {
@@ -652,6 +726,97 @@ impl Engine {
         }
     }
 
+    /// The relation `name` of `item`, with how it is answered. An error says
+    /// which relations the item has.
+    fn find_relation(&self, item: &Item, name: &str) -> Result<(RelationSpec, Relation), String> {
+        let Some(rel) = item.relations.iter().find(|r| r.name == name) else {
+            let has: Vec<&str> = item.relations.iter().map(|r| r.name.as_str()).collect();
+            return Err(format!(
+                "{} has no relation '{name}' (it has: {})",
+                item.id,
+                if has.is_empty() {
+                    "none".into()
+                } else {
+                    has.join(", ")
+                }
+            ));
+        };
+        let Some((_, spec)) = self.registry.relations.iter().find(|(_, r)| r.name == name) else {
+            return Err(format!(
+                "relation '{name}' is on {} but nothing declared it",
+                item.id
+            ));
+        };
+        Ok((spec.clone(), rel.clone()))
+    }
+
+    /// Follow a stored relation: its one item.
+    fn follow_stored(
+        &self,
+        rel: &Relation,
+        scope: Option<ScopeRef>,
+        by: Order,
+        cancel: &Cancel,
+        emit: &(dyn Fn(Snapshot) + Sync),
+    ) -> QueryOutcome {
+        let Some(target) = &rel.target else {
+            return QueryOutcome {
+                error: Some(format!("relation '{}' has no target", rel.name)),
+                ..Default::default()
+            };
+        };
+        let found = match self.resolve(target) {
+            Ok(Some(item)) => item,
+            Ok(None) => {
+                return QueryOutcome {
+                    error: Some(format!(
+                        "relation '{}' leads to {target}, which no provider knows",
+                        rel.name
+                    )),
+                    ..Default::default()
+                };
+            }
+            Err(e) => {
+                return QueryOutcome {
+                    error: Some(e),
+                    ..Default::default()
+                };
+            }
+        };
+        let ranked = self.rank(&mut Scorer::new(""), vec![Candidate::new(found)], by);
+        let mut list = Merged::new(emit);
+        list.merge(ranked, true, by, |item| self.decorate_or_note(item));
+        if !cancel.is_cancelled() {
+            list.send_now();
+        }
+        QueryOutcome {
+            scope,
+            ..Default::default()
+        }
+    }
+
+    /// The relations of an item, as a client sees them: name, label, how each
+    /// is answered. `Ok(None)` when no provider knows the id.
+    pub fn relations_of(
+        &self,
+        id: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<Vec<crate::protocol::RelationInfo>>, String> {
+        let Some(item) = self.item_cancellable(id, cancel)? else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        for rel in &item.relations {
+            let (spec, _) = self.find_relation(&item, &rel.name)?;
+            out.push(crate::protocol::RelationInfo {
+                name: spec.name,
+                label: spec.label,
+                kind: spec.answer.kind().into(),
+            });
+        }
+        Ok(Some(out))
+    }
+
     /// Give every provider the bell it rings when something it answers may have
     /// changed (see [`Provider::attach`]); `bell_for` makes one per provider name.
     pub fn attach_bells(&self, bell_for: &dyn Fn(&str) -> Bell) {
@@ -682,6 +847,7 @@ impl Engine {
             scope = Some(bound_scope.to_string());
         }
         if let Some(s) = &scope
+            && q.relation.is_none()
             && let Ok(Some(item)) = self.resolve(s)
         {
             domain = Some(item.domain);
@@ -690,6 +856,7 @@ impl Engine {
             text: text.into(),
             domain,
             scope,
+            relation: q.relation.clone(),
         }
     }
 
@@ -745,10 +912,11 @@ impl Engine {
             }
             Target::Query(q) => {
                 let last = std::sync::Mutex::new(Snapshot::default());
-                let outcome = self.query_text(
+                let outcome = self.query_relation(
                     &q.text,
                     q.domain.as_deref(),
                     q.scope.as_deref(),
+                    q.relation.as_deref(),
                     q.order,
                     !q.literal,
                     cancel,

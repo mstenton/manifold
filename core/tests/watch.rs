@@ -314,6 +314,7 @@ fn a_query_watch_sees_a_list_change() {
         text: String::new(),
         domain: Some("things".into()),
         scope: None,
+        relation: None,
         order: Order::Stable,
         literal: false,
     });
@@ -362,6 +363,7 @@ fn a_watch_that_fails_says_so_and_is_gone() {
         text: String::new(),
         domain: None,
         scope: Some("no-such-scope".into()),
+        relation: None,
         order: Order::Stable,
         literal: false,
     });

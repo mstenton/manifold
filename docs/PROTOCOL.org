@@ -105,6 +105,16 @@ A query asks "what matches this text?" and gets a stream of answers.
 {"type":"query","gen":9,"text":"echo hi","scope":"commands:prompt","order":"ranked"}
 #+end_src
 
+*Following a relation.* =relation= beside =scope= starts from the =scope= item and
+answers with what that relation leads to, ranked and capped like any query
+(=manifold related= lists an item's relations). Without =relation=, =scope=
+means "inside this item", as before. A =watch= =query= takes =relation= too.
+
+#+name: request-query-relation
+#+begin_src json
+{"type":"query","gen":10,"text":"","scope":"/home/u/notes/todo.org","relation":"folder","order":"ranked"}
+#+end_src
+
 ** What comes back
 For each query, zero or more =results= carrying the generation, then one with
 =done= true. A new query on the same connection *cancels the one before it*; the
@@ -229,7 +239,7 @@ An action that means "go inside this item" (entering a folder) answers with
 =clients= counts connected clients, including the one asking. =watches= counts the
 watches open on every connection.
 
-*Lookups do not hold the connection.* =item=, =doctor=, =prefixes= and =scopes=
+*Lookups do not hold the connection.* =item=, =relations=, =doctor=, =prefixes= and =scopes=
 are answered from their own threads, so a slow one does not stop the
 connection from taking an =unwatch=, a newer query or another request, and
 their answers can arrive in any order: match them by =id=. A connection may
@@ -264,6 +274,21 @@ An id no provider knows is =null=, not an error:
 #+name: response-item-unknown
 #+begin_src json
 {"type":"item","id":3,"item":null}
+#+end_src
+
+=relations= lists what an item can lead to: each relation's =name=, =label= and
+=kind=: =stored= (the item holds its one answer) or =queried= (the daemon asks
+whoever answers the name). An item row carries only the names (=relations=); this
+is where labels and kinds come from. An id no provider knows is =null=.
+
+#+name: request-relations
+#+begin_src json
+{"type":"relations","id":4,"item":"/home/u/notes/todo.org"}
+#+end_src
+
+#+name: response-relations
+#+begin_src json
+{"type":"relations","id":4,"relations":[{"name":"folder","label":"Folder","kind":"stored"}]}
 #+end_src
 
 #+name: request-prefixes
@@ -331,7 +356,7 @@ a =query= request, repeated). Exactly one of them.
 |---------------+----------------------------------------------------------------------|
 | =watch=       | *Your* number for this watch: unique on the connection, any =u64=.   |
 | =items=       | Ids to watch, in the order you want them reported.                   |
-| =query=       | =text=, =domain=, =scope=, =order=, =literal=, as for =query=.       |
+| =query=       | =text=, =domain=, =scope=, =relation=, =order=, =literal=, as for =query=. |
 | =interval_ms= | The *slowest rate you need*. Default 1000, least 100.                |
 
 - *Many watches, one connection.* A connection may hold up to 64 watches (the
