@@ -1,7 +1,10 @@
 #+title: Slice 06: relationships and described items (0.5.0)
 #+date: [2026-12-26 Sat]
 
-Status: *plan, not built.* Nothing below exists yet. Waiting for Marcus's yes.
+Status: *built* (0.5.0-dev; Marcus bumps the version and tags). The plan below
+was approved with four answers and three additions (see "What was decided");
+"What changed while building" lists every place the build differs from the
+plan; the measurements promised by "Done means" are at the end.
 
 Items today are made by one provider and know nothing about each other. 0.5
 adds one role, the *describer*, which adds properties and relations to an item
@@ -473,3 +476,91 @@ version and tag.
 3. *=open-with= requires =--with=* and plain =open= stays the default-handler
    path; no "natural default". Agreed?
 4. *Detail live for one watched item only*, not for list watches. Agreed?
+
+* What was decided
+1. The file row's =~/folder= text is dropped; clients build it from =path=.
+2. No =lofty= in 0.5; tags wait for music. =infer= and =imagesize= only.
+3. =open-with= requires =--with=; plain =open= stays the default handler.
+4. Detail is live for one watched item only.
+Additions: one describe path for every way an item leaves the core (a test for
+each); two providers (or describers) answering one relation name is an error
+under the one-author rule; "opens" over a large index is cancelled by a newer
+query generation (tested), with the =$HOME= timings in this doc.
+
+* What changed while building
+- Steps 5 and 6 swapped: the describer role came before the listed file
+  properties, and those are a filesystem /describer/, not provider code. A
+  browse builds 20,000 items and only the kept rows (5,000 at most) are
+  stat'ed; as provider code every one would be.
+- Query-result rows are trimmed (default action and =more_actions=), but both
+  kinds of watch update keep whole items, so a consumer such as a Stream Deck
+  plugin still sees every action id.
+- =mimeinfo.cache= is not read: apps' own =MimeType= lines are the source of
+  truth, plus =mimeapps.list=.
+- rofi's actions key shows the page at once and fills actions and relations in
+  as the =item= and =relations= answers arrive, instead of waiting for both.
+- =Describer::detail= runs after adapters, not before (it adds no actions and
+  adapters see the listed tier only); its properties still obey the one-author
+  rule against everything the item already has.
+- The detail describer cannot skip files whose name already says their type
+  (describers are blind to each other); it reads 8 KiB of every file asked
+  about and says =content_type= as a property of its own.
+- The CLI for live detail is =watch ID --detail=, not =watch --item ID --detail=.
+- An action naming a relation is validated when an item is decorated: naming
+  one nobody declares, or one answered by a stored list, is an error for that
+  item (=doctor= lists it), like two adapters offering one action id.
+- A describer can also declare a relation (=Describer::relations=); =Registry::describer=
+  now returns a =Result= for the one-answerer check.
+- A relation answered by a filter is turned by the core into a plain query of the
+  target domain with the test attached (=Query.filter=), so the filesystem
+  plugin's =search= is the only code that runs.
+- Wire, real daemon, 228-row search: 106,712 B on 0.4.1; 81,548 B after the diet
+  (step 4); 90,278 B with the listed properties (step 6). 5,000-row browse: 2.47
+  MB; 1.79 MB; 2.00 MB. Net against 0.4.1: -15% and -19%.
+
+* Bench: 0.4.1 against 0.5.0-dev
+=scripts/bench= on the tag and on this build, same machine and trees (488,000
+entries each, btrfs, medians of five warm runs; =0.4.1= and =0.5.0-dev= are the
+stored runs, and two more back-to-back pairs of seven runs each, old binary then
+new, agreed with them to within 0.5 ms):
+
+| measure (ms)         | 0.4.1 shallow | 0.5.0-dev | 0.4.1 deep | 0.5.0-dev |
+|----------------------+---------------+-----------+------------+-----------|
+| first batch          |          12.4 |      13.9 |       11.9 |      12.7 |
+| complete index       |          72.8 |      72.2 |       78.6 |      79.7 |
+| query =c=            |          99.8 |     102.8 |      128.9 |     130.7 |
+| query =co=           |          70.6 |      74.0 |       88.6 |      92.0 |
+| query =conf=         |          22.0 |      24.1 |       28.1 |      29.6 |
+| query =config=       |          20.7 |      21.7 |       26.1 |      27.7 |
+| query =cfg=          |          23.9 |      25.6 |       30.1 |      31.8 |
+| query =zzzz=         |          10.1 |      10.8 |       14.5 |      14.6 |
+| browse 20k           |          41.9 |      50.4 |       38.9 |      50.2 |
+| browse 20k, filtered |          18.8 |      20.5 |       19.0 |      21.3 |
+| peak RSS (KiB)       |        81,008 |    83,080 |     87,228 |    89,760 |
+
+| 15 watches at 1 s | 0.4.1 | 0.5.0-dev |
+|-------------------+-------+-----------|
+| idle CPU ms/s     |  0.00 |      0.00 |
+| 15 watches ms/s   | 17.99 |     29.99 |
+| updates/s         |  3.50 |      4.05 |
+
+*This does not meet "keystroke times no worse than 0.4.1".* Every keystroke that
+returns a full page of rows is 1 to 3.5 ms slower (1-4%); one that returns few
+(=zzzz=) is the same. A browse of 20,000 files is about 10 ms slower, and the
+watch cost rises by 12 ms of CPU per second.
+
+The reason is the listed properties, which you asked for: a row now carries
+=size=, =mtime=, =mode=, =symlink=, =ext=, =hidden=, =mime= and an icon, and the
+disk is asked once per kept row. Measured in the engine, a described row costs
+about 2.5 µs more than an undescribed one (a stat is 1.8 µs of it, the rest the
+mime lookup and the relation check), so 200 rows cost 0.5 ms, a 5,000-row browse
+12 ms, and the five 1,000-file folders of the watch benchmark 12 ms/s (each
+reading stats every row again). The other 1-2 ms of a keystroke is the wire: the
+rows are smaller than 0.4.1's but carry more fields to write and parse. Memory
+is +2-3 MB (the mime tables and handler index).
+
+What would bring it back, if you want that: stat only for the visible page
+(needs a =limit= on queries, out of scope for 0.5), or make =mode=, =mtime= and
+=symlink= detail-tier (rows would then carry =ext=, =hidden=, =size= and =mime=,
+but =size= is a stat too, so this saves little). I did not do either.
+

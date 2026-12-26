@@ -6,14 +6,17 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: the code is 0.4.1-dev, a patch on 0.4.0 (slice 05: live items), which
-is the last tagged release. Manifold finds apps and files and runs shell commands,
+Status: the code is 0.5.0-dev (slice 06: relationships and described items);
+0.4.1 is the last tagged release. Manifold finds apps and files and runs shell commands,
 and lets you launch, open, browse and run them from the command line or from
 rofi, in one list ranked by how well each result matches what you typed (see
 Ranking). Type =>= and a command line to run it (see Commands). It also knows a
 few numbers about the machine (CPU use, memory, temperature: the =metrics=
 domain), and a client can keep a question open and be told when the answer
-changes (see Live items). =init.lua= adds settings, items, actions, prefixes,
+changes (see Live items). Items lead to other items through *relations* (a file
+to its folder and to the apps that open it, an app to the files it opens), and
+a file says what it is (type, size, and, when asked, what its bytes say). See
+Describers and relations. =init.lua= adds settings, items, actions, prefixes,
 the shell, default actions and domain weights.
 
 * The shape
@@ -36,21 +39,30 @@ a clean machine gets a working Manifold from that one command.
 - =core/= (=manifold-core=): the generic concepts and nothing else. Items,
   actions, queries, watches (=watch.rs=), the wire messages, the server, the
   client library, ranking (=rank.rs=: how well a result matches, and the order),
-  usage (frecency), and three traits (=Provider=, =Adapter=, =Integrator=). It has no code, type or name for any particular domain or
+  usage (frecency), and four traits (=Provider=, =Adapter=, =Integrator=,
+  =Describer=). It has no code, type or name for any particular domain or
   backend, and it starts and answers queries with none loaded.
 - =domains/= (=manifold-domains=): what kinds of things mean, with no OS code.
-  Apps (the =app= type, its properties, =launch= and an app's extra actions).
-  Files (=file= and =folder=, the =path= property, =open= and =enter=).
+  Apps (the =app= type, its properties, =launch= and an app's extra actions,
+  the =opens= relation's name). Files (=file= and =folder=, the =path= property
+  and the other file properties' names, =open=, =enter= and =open-with=, the
+  =folder= and =open-with= relation names, and how a file's =~/folder= text is
+  built from its path).
   Commands (the =command= and =invocation= types and the =run= and =terminal=
   actions; also what an action runs: its own =argv= parameter, else the domain's).
   Metrics (the =metric= type: a =value=, a =unit= and a =quantity=; meaning
   only, nothing about where a number comes from or how it is drawn).
 - =plugins/freedesktop/= (=manifold-plugin-freedesktop=): desktop entries as
-  =app= items (with a watcher), the integrator that starts processes, and the
-  one that opens files with =xdg-open= (or a configured opener).
+  =app= items (with a watcher over the application directories, the mime data
+  and =mimeapps.list=), the mime database (an own =globs2= reader), the
+  describer that types files and gives apps and files their relations, the
+  integrator that starts processes, the one that opens a file with an app the
+  user picked, and the one that opens files with =xdg-open= (or a configured
+  opener).
 - =plugins/filesystem/= (=manifold-plugin-filesystem=): =file= and =folder=
-  items, the shared in-memory walk for search, folder listings, and the
-  =enter= integrator.
+  items, the shared in-memory walk for search, folder listings, the =enter=
+  integrator, and two describers: what the disk says of a file (=facts.rs=) and
+  what its bytes say (=detail.rs=; the =infer= and =imagesize= crates).
 - =plugins/linux/= (=manifold-plugin-linux=): the kernel's own interfaces, not
   freedesktop: the =metrics= provider reading =/proc/stat=, =/proc/meminfo= and
   the CPU's hwmon sensor (plain =std=, no new dependency).
@@ -70,8 +82,8 @@ depends on something its role doesn't allow.
 
 * Items, actions and ids
 An item is what a client sees: =id=, =domain=, =type=, =label=, optional
-=subtitle= and =icon=, free-form =properties=, and =actions=. The core never
-reads =properties=.
+=subtitle= and =icon=, free-form =properties=, =relations= (names only) and
+=actions=. The core never reads =properties=.
 
 Actions are not stored on items. When an item goes out, the core asks every
 adapter "what can be done with this item?" (from its type and properties
@@ -166,6 +178,107 @@ one action and never stored or logged.
   else the daemon's. The daemon can only judge it against its own directory when
   deciding what to offer, and the error names the directory it used.
 
+* Describers and relations
+Slice 06 added two ideas that most of the file and app behaviour now rests on.
+
+** Describers
+A *describer* adds properties, an icon and relations to an item from what it
+is (its domain, type and properties), never from which provider made it.
+Adapters add actions; describers run before them (=Engine::decorate= is the one
+place; every path an item leaves the core by goes through it: query rows, a
+rescued used item, =item=, =related=, a watch's updates and =act=, so they all
+show the same properties; a test checks each). A describer is shown the item as
+the provider made it, not what another describer added (a hypothesis in
+FOUNDATION: the first describer that needs another's output forces a decision
+on ordering).
+
+A property, the icon, and a relation name each have *one author* per item. Two
+describers, or a describer and the provider, claiming the same one is an error
+naming both, never first-wins: the item gets no actions and =doctor= lists it.
+A describer that can see the provider set something steps aside (the file-type
+describer does not set an icon the provider gave).
+
+A describer has up to three tiers, all optional:
+- *listed*: cheap (a stat is fine, a file read is not). Runs for the rows a
+  query keeps (after ranking, so a browse of 20,000 folders stats 5,000 at most)
+  and for every other path above. The filesystem's =FileFacts= adds =ext=,
+  =hidden=, =size=, =mtime=, =mode= and =symlink=; freedesktop's =FileTypes= adds
+  =mime= and an icon (from the =globs2= tables of the XDG data directories, with
+  aliases and the subclass tree) and the relations below.
+- *detail*: what costs a read (see Detail below).
+- *relations*: a describer may answer a relation itself with a filter (=opens=).
+
+** Rows and items
+A query row carries the item's default action and =more_actions= (how many
+others it has); =item=, =related= and watches carry everything. A file row has
+no =~/folder= text: a client builds it from =path= (=domains::files::location=).
+rofi asks for the whole item when you press the actions key and fills the page
+in when the answer arrives.
+
+** Relations
+A *relation* is a named link from an item to other items. On the wire an item
+holds only the names (=relations: ["folder", "open-with"]=); the =relations=
+request gives each one's label and kind, and following one is a =query= with
+=scope= (the item) and =relation= (the name), or =manifold related <id> <name>=.
+- *stored*: the item holds the one answer (a file's =folder= relation holds its
+  folder's path). The core resolves the target and decorates it like any item.
+- *queried*: a provider that declared the name answers a scoped query. The
+  query carries =origin=, the starting item as a client sees it (so an answerer
+  can read =mime= and look nothing up). The apps provider answers =open-with=.
+- *filter*: a describer answers with a test over the items of another domain
+  (=opens=: the files an app opens). See below.
+A relation name has one answerer and one label; two providers or describers
+declaring one is an error naming both (a stored name may be declared by several
+providers with the same label).
+
+*open-with.* A file whose type is known and has at least one app that opens it
+has the =open-with= relation. Its answer is the apps for the type (and the types
+it is a kind of), in this order: the user's =mimeapps.list= defaults, then
+added associations, then whatever app says it opens the type in =MimeType=;
+removed associations are honoured. The state it comes from (the apps, the mime
+tables, =mimeapps.list=) is rebuilt as a whole 300 ms after any of them change,
+by a watcher, and rings the apps provider's bell; so a new =.desktop= file or a
+changed default shows up in a running =watch=. Apps are looked up by id in a
+hash, and are =Live::Pushed=.
+
+*opens.* An app that lists =MimeType= has the =opens= relation: the files it
+opens. Core turns =related <app> opens= into a plain query of the =files= domain
+with the describer's =Filter= attached (a test over the file's name and kind).
+The filesystem provider applies it inside its scan before ranking or building
+anything, so a pass over 485,000 entries takes about 60 ms (150-175 ms when
+text must also be ranked); a provider that ignores the filter is still correct,
+because the core filters what comes back. The filter asks the same code as
+=open-with= (=State::handlers=), so the two directions cannot disagree. A newer
+query on the connection cancels a running pass (the scan checks every 2048
+entries). Empty text with a filter searches; the best 200 are kept, shallower
+paths first, and the answer says =partial=.
+
+** Acting on a pair
+An action may name a relation (=Action.with=): it takes a second item from it.
+=open-with= on a file is such an action (offered when the file has the relation;
+plain =open= stays the default). =act= takes =with= (=manifold act <file>
+open-with --with <app-id>=); the core refuses a missing =with=, a =with= on an
+action that takes none, and a =with= the relation would not give for this item
+(it asks the relation), each with the reason. Only a relation a provider answers
+may be named by an action. The integrator gets both items (=Integrator::run_with=):
+the freedesktop one looks the app up by id in its own index, expands its =Exec=
+template with the file (a path, or a =file://= URL when the line says =%u=) and
+starts it like =launch=, in its terminal if the app needs one. In rofi, choosing
+the action opens the relation's page and picking an app sends the =act=.
+
+** Detail
+The detail tier is what costs a read: for a file, =content_type= (the first
+bytes, with =infer=), =width= and =height= (=imagesize=), and =runs= (=native= for
+an executable that starts with the ELF magic, =script= for one that starts
+=#!=). Describers see only what the provider made, so it reads the first 8 KiB
+of every file asked about and does not compare with =mime=. It is never read for
+rows or a plain =item=: only =item --detail= (the answer waits) and a watch of
+one item (=manifold watch <id> --detail=: the listed item first, then the detail
+as a =changed= when it has been read; a background read rings a bell named
+=detail=). At most 4 reads run and 8 wait (more is refused as busy); a cancel
+leaves the queue; one read per item at a time. What was read is remembered
+(2,048 files, oldest out first), keyed by path, modification time and size.
+
 * Live items
 Until 0.4 Manifold answered a question once. A *watch* keeps one open: the
 daemon asks again when the answer may have changed, and tells the client only
@@ -240,11 +353,14 @@ including subdirectories (=kde/x.desktop= becomes id =kde-x.desktop=).
   isn't found, no =Name= or no usable =Exec=.
 - Names are localised from =$LANGUAGE= / =$LC_ALL= / =$LC_MESSAGES= / =$LANG=;
   the unlocalised name is searched too. =Exec= is split into arguments without a
-  shell; field codes are dropped. =[Desktop Action]= groups become extra
-  actions =action:<id>=.
-- A watcher rescans 300 ms after the last change to a directory that existed
-  when the daemon started (a directory created later is not watched until the
-  daemon restarts or reloads).
+  shell; the file codes (=%f %F %u %U=) stay in a template that "open with" fills
+  in, and =launch= drops them (and the argument they were in). =[Desktop
+  Action]= groups become extra actions =action:<id>=.
+- A watcher rebuilds everything 300 ms after the last change to an application
+  directory that existed when the daemon started (a directory created later is
+  not watched until the daemon restarts or reloads), to the =mime/= data
+  directories, or to =mimeapps.list= (in =$XDG_CONFIG_HOME= and
+  =$XDG_CONFIG_DIRS=). =doctor= says how many places it watches.
 
 =launch= runs the app's =argv= through the process integrator: its own session,
 stdio on =/dev/null=, working directory =$HOME=, reaped by a small thread, the
@@ -258,8 +374,11 @@ wezterm, gnome-terminal, konsole, xfce4-terminal, xterm=, each with its own
 * Files
 A file or folder item's =id= is its absolute path; =type= is =file= or =folder=;
 symlinks are followed; broken links, sockets, pipes and names that aren't valid
-UTF-8 are skipped. =properties= hold =path= and =parent=. There are no MIME
-types in 0.1.
+UTF-8 are skipped. =properties= hold =path=; a describer adds =ext=, =hidden=,
+=size=, =mtime=, =mode= and =symlink= (see Describers), and the file-type
+describer adds =mime=. The parent is the =folder= relation (stored), not a
+property. A file row has no location text: clients build =~/Documents/notes=
+from =path=.
 
 *Browsing.* With no text, the files domain lists the top level of each search
 root (normally =$HOME=): folders first, dotfiles hidden. A query with a =scope=
@@ -570,7 +689,9 @@ did not change) leaves the list as it is. The last message has =done: true=,
 ** Other requests
 =act= (default action if none is named; the reply may carry =browse=), =status=,
 =doctor=, =reload=, =shutdown=, =item= (one item by id, with its actions, or
-null), =prefixes= and =scopes= (the tables above, as data). Anything before =hello= is refused.
+null; =detail= also reads what costs a read), =relations= (an item's relations
+with their labels and kinds), =prefixes= and =scopes= (the tables above, as data).
+=act= may carry =with= (the second item of an action on a pair). Anything before =hello= is refused.
 
 ** Reloading
 The daemon holds one engine (the registered providers, adapters and
@@ -683,7 +804,8 @@ ordinary client and has no idea what an app or a file is.
   query; the empty input is sent again), and any other typing is a normal
   search. So "> df -h" does not filter the output of =df -h=.
 - Rows show the label, then the item's type and subtitle dimmed ("folder . ~/Projects",
-  "app"; inside a folder or an output page only the subtitle), markup-escaped. Each
+  "app"; inside a folder or an output page only the subtitle; for a file the
+  place is built here from its =path=), markup-escaped. Each
   row's =data= is the item's id (=item:<id>=); rofi echoes it back, so a click acts
   on the item the user saw even if the list moved a moment later, and an id no
   longer listed does nothing. There are no headings.
@@ -696,8 +818,14 @@ ordinary client and has no idea what an app or a file is.
   Failed: the error shows as the page's message. A =browse= outcome shows that
   folder (prompt = its path, entry box cleared, typing filters inside); the last
   row, =..=, goes to the parent once the listing is complete.
-- Alt+Return shows the item's own actions with =← back= first. Escape always
-  closes rofi (rofi handles it).
+- Alt+Return shows the item's own actions with =← back= first. The page opens
+  at once from the row; the whole item (all its actions) and its relations are
+  asked for and fill the page in when they arrive. Relations that no action
+  already stands for are rows labelled =→ Label= (=→ Folder=, =→ Opens=): choosing
+  one opens a page of what it leads to, and choosing an item there acts with its
+  default action; =← back= returns to the actions page. An action on a pair
+  (=Open with…=) opens the relation's page and picking an app acts with it.
+  Escape always closes rofi (rofi handles it).
 - The script runs the =manifold= installed next to it (else on =PATH=, or
   =$MANIFOLD=), sets =-kb-custom-1 Alt+Return= (rofi's default is Alt+1), and
   warns if another binding in your rofi config uses Alt+Return.
@@ -709,7 +837,9 @@ All take =--json= (the daemon's objects; unstable).
 - =manifold list <domain> [--in <item>] [--order stable|ranked] [--explain] [words...]=:
   everything in a domain (=list apps=, =list files=), or what is inside an item,
   optionally filtered by words. Plain output is one line per item: label, id,
-  the action ids on offer.
+  its default action and =(+n)= more; a run's or remembered command's clock text
+  ("running for 12 s", "run 3 min ago") is worked out from the numbers in the
+  item, as rofi does.
 - =manifold search [--scope <item>] [--domain <name>] [--order stable|ranked]
   [--explain] <words...>=: across every domain (or one, or inside a scope). The
   default order is =stable=; =--order ranked= is what rofi shows. =--explain=
@@ -717,18 +847,25 @@ All take =--json= (the daemon's objects; unstable).
   with =--json= a ranked item has a =rank= (=class=, =score=, =group=, and
   =parts=); a stable one has none. It waits for the file search, so it can take
   up to 1.5 s while the first walk runs.
-- =manifold item <id>=: one item and its actions (exit 1 if none).
+- =manifold item <id> [--detail]=: one item and its actions (exit 1 if none);
+  its relations, and with =--detail= what its content says.
+- =manifold related <id> [name]=: an item's relations (name, label, stored or
+  queried); with a name, follows it and lists the items (=related file folder=,
+  =related file open-with=, =related app opens=). =search --scope <id>
+  --relation <name> [words]= is the same with text, and =watch --relation= keeps
+  it open.
 - =manifold prefixes= and =manifold scopes=: the tables above (=--json= for a script).
 - =manifold shutdown=: ask the daemon to exit; with none running, it does nothing
   and succeeds. (A reinstall sends the same request.)
-- =manifold act <item-id> [action]=: carry out an action (the default if none
-  is named). Silent on success, except entering a folder prints =browse: <path>=;
+- =manifold act <item-id> [action] [--with <item-id>]=: carry out an action (the
+  default if none is named; =--with= is the app for =open-with=). Silent on success, except entering a folder prints =browse: <path>=;
   failure prints a message and exits 1.
 - =manifold reload=: re-read =init.lua= and rebuild; prints =reloaded=, or the
   reason and exit 1 (the old setup keeps running).
 - =manifold watch [--query words|--domain d|--scope item] [--order ...]
-  [--interval 1s] [--silence 10s] [ids...]=: keep a question open; see Live
-  items. With =--json= one line per change.
+  [--interval 1s] [--silence 10s] [--detail] [ids...]=: keep a question open; see
+  Live items. With =--json= one line per change. =--detail= (one id) also sends
+  what its content says, when it has been read.
 - =manifold status=, =manifold doctor=, =manifold rofi= (rofi starts this).
 A closed output pipe (=manifold list files | head -1=) ends a command quietly,
 as with =ls=. The daemon ignores that signal, so it survives a client hanging up.
@@ -766,6 +903,14 @@ missing sensor is a line that says so, not an error).
   =manifold/src/watch.rs= for the CLI.
 - How actions combine, and the id rule: =Engine::decorate= in =core/src/engine.rs=
   and =Registry::provider= in =core/src/plugin.rs=.
+- What describers say and the one-author rule: =Engine::describe=,
+  =apply_described= and =add_detail= in =engine.rs=; the =Describer= trait,
+  =Relation=, =RelationSpec=, =Answer= and =Filter= in =plugin.rs=. Relations
+  followed: =Engine::query_relation=. Pairs: =Engine::act_with=. The apps and
+  their handlers: =plugins/freedesktop/src/desktop.rs= and =mimeapps.rs=; types
+  and relations of files and apps: =filetypes.rs=; the mime tables: =mime.rs=;
+  opening with an app: =open_with.rs=. Listed and detail properties of a file:
+  =plugins/filesystem/src/facts.rs= and =detail.rs=.
 - Ranking: =core/src/rank.rs= (classes, score, order), =usage.rs= (frecency) and
   =engine.rs= (merging, snapshots). A provider only describes candidates. The wire format:
   =core/src/protocol.rs= (keep the "unstable" docs). Reload and the server:
@@ -784,8 +929,8 @@ and the notes and does nothing else.
 * Not built
 Live redraw in rofi, watching the filesystem itself (a watched folder is read
 again each second), Lua providers that are live, thresholds or alerts, history
-or graphs. Icons (item =icon= values are unused), previews, multi-select, MIME types, a key
-map in Lua, and a log file. Scoped acts without recording use (=act --no-use=) are an open
+or graphs. Icons beyond naming them (a file or folder has an =icon= name from its type; no
+frontend draws it yet), previews, multi-select, audio tags, a key map in Lua, and a log file. Scoped acts without recording use (=act --no-use=) are an open
 question. Command guessing (a typed word becoming a command) is not built. Lua cannot answer queries per keystroke (a
 calculator provider needs its own plan). Reload does not reuse a finished file
 walk, and nothing watches =init.lua=, an application directory created after

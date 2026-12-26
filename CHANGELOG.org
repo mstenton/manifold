@@ -5,6 +5,77 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.5.0 (draft)
+Items lead to other items, and a file says what it is. A file can be opened
+with an app you pick, an app lists the files it opens, and rows are smaller on
+the wire. The wire protocol is =0-unstable.7= (it changes, see below).
+
+** Added
+- *Relations.* An item has named links to other items. A file has =folder= (its
+  folder) and, when some app opens its type, =open-with=; an app that lists what
+  it opens has =opens=. =manifold related <id>= lists an item's relations;
+  =manifold related <id> <name>= follows one (=related file folder=,
+  =related file open-with=, =related app opens=). =search --scope <id>
+  --relation <name> [words]= is the same with text, and =watch --relation=
+  keeps it open. The protocol has a =relations= request, and =query= takes
+  =relation= with =scope=.
+- *Open a file with an app.* =manifold act <file> open-with --with <app-id>=
+  starts the app with the file (a path, or a =file://= URL when the app's =Exec=
+  line says =%u=). The app must be one =related <file> open-with= lists; the
+  daemon refuses any other, and a missing or unneeded =--with=, saying why. Plain
+  =open= stays the default action. In rofi, Alt+Return on a file, then
+  =Open with…=, then the app. The list puts your =mimeapps.list= defaults first,
+  then added associations, then every app that says it opens the type (aliases
+  and "a kind of" are followed; removed associations are honoured).
+- *What an app opens.* =manifold related <app-id> opens= lists files, best match
+  first (200 at most, =partial= says there are more). On a home folder of 485,000
+  entries it takes about 60 ms, or 150-175 ms with words to match. A newer query
+  cancels one still running.
+- *File properties.* Search results and =item= carry =ext=, =hidden=, =size=,
+  =mtime=, =mode= and =symlink= (and =mime= and an =icon= name from the system's
+  mime data: your =~/.local/share/mime=, then =$XDG_DATA_DIRS=). =manifold item
+  <file> --detail= also reads =content_type= (from the first bytes, whatever the
+  name says), =width= and =height= for an image, and =runs= (=native= or =script=)
+  for an executable. =manifold watch <file> --detail= sends the item at once and
+  the detail when it has been read. The daemon runs at most 4 such reads at a
+  time and keeps 8 waiting; a list of rows never asks for them.
+- *The app list follows the desktop.* Installing an app, or changing your
+  default for a type in =mimeapps.list=, shows in a running =watch= and in rofi
+  within a moment (the daemon already watched the application directories; it now
+  also watches the mime data and =mimeapps.list=). Apps are found by id in
+  constant time.
+- =manifold list= and =watch= say "running for 12 s" and "run 3 min ago" in
+  their human output, as rofi does (0.4.1 left the numbers); =--json= is
+  unchanged.
+- Plugin authors: a =Describer= adds properties, an icon and relations to an
+  item from what it is, and answers detail; =Provider::relations= declares the
+  relations a provider stores or answers; an action can name a relation to make
+  it an action on a pair (=Action.with=, =Integrator::run_with=). One author per
+  property, icon and relation name: two claiming one is an error naming both,
+  and the item has no actions until it is fixed (=doctor= lists it).
+
+** Changed
+- *Breaking, JSON:* an item's =detail= is now =subtitle= (it was easy to confuse
+  with the new detail tier). In =init.lua= both =subtitle= and =detail= are
+  accepted for an item or an action rule; =detail= still works.
+- *Breaking, JSON:* =properties.parent= on a file is gone. Follow the =folder=
+  relation (=manifold related <file> folder=) or take the parent from =path=.
+- *Breaking, wire:* a row in =results= carries its default action and
+  =more_actions= (how many others it has), not every action. =item=, =related=
+  and watch updates still carry them all. A file row has no =subtitle=: build
+  the place from =path= (rofi and the command line do). Measured on a real
+  home folder, including the new properties: a 228-row search is 15% smaller
+  (106,712 to 90,278 bytes), a 5,000-row browse 19% (2.47 to 2.00 MB).
+- *Breaking, plugin API:* =Provider::describe= is =Provider::rescue=;
+  =Integrator::run= is joined by =run_with=.
+- =manifold list= shows =enter (+1)= for a folder: its default action and how
+  many more it has.
+
+** Dependencies
+Two new crates, both small: =infer= (default features off) and =imagesize=.
+A clean release build is 14 s before and after; the stripped binary grows by
+122 KB (2%).
+
 * 0.4.1 (draft)
 A patch on 0.4.0: a restart that failed, clocks that froze in watched items,
 and Exec lines that lost their file codes. The wire protocol is =0-unstable.6=
