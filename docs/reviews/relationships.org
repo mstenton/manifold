@@ -1,0 +1,211 @@
+#+title: Relationships and described items
+#+date: [2026-12-26 Sat]
+#+startup: showall
+
+A design note for 0.5.0. It sets the shape; the 0.5.0 plan
+(=docs/slices/06-relationships.org=) decides the details, measures what this
+note leaves open, and can overrule anything here that the code or the numbers
+prove wrong. Read with =docs/reviews/item-detail.org= (the measurements) and
+=docs/reviews/0.4-code-review.org= (M2, M3, M5, D1, D3).
+
+* Why this, why now
+Relationships were the most neglected part of every earlier Manifold. v2 had
+items and actions, and anything that linked two items was a one-off: an action
+that secretly knew another plugin's data. 0.5 makes relationships a first-class
+part of the model, together with the thing they stand on: properties that a
+plugin can add to items it did not make. The two are one question: *who may say
+things about an item they did not make?*
+
+Marcus's decisions (2026-12-26):
+- Properties and relationships are built together.
+- One new role does both.
+- Both kinds of relation exist: stored and queried.
+- 0.5 ships three relations, not one, so the shape is proven on more than files.
+
+* What already exists
+The core already has two relationships; it just does not call them that.
+- *A folder's contents.* A query with =scope = <folder id>= lists what is in
+  it. That is a query relation ("contents") with no name.
+- *An item's parent.* =Provider::parent(id)= answers "back". That is a stored
+  relation ("folder") with no name. The filesystem provider also puts
+  =properties.parent= on every file, which nothing reads (review D1).
+
+The design below names both and puts new relations on the same footing, so
+browsing becomes one relation among several rather than a special case.
+
+* Concepts
+- *Property*: a fact about an item, in =properties=. Each property belongs to a
+  tier (from the research):
+  - *listed*: computed for every row a query returns, on every keystroke. At
+    most about 5 µs and one stat per item.
+  - *indexed*: computed once for everything in an index, in the background,
+    and kept. What relations match on.
+  - *detail*: computed for one item, on request, under about 50 ms. Arrives
+    later as a =changed= value under the same id (the 0.4 live machinery).
+- *Relation*: a named link from one item to other items ("open-with",
+  "folder", "opens"). An item lists the relations it has. Following a relation
+  gives items, which rank, watch and act like any others.
+- *Stored relation*: the item itself carries the target id.
+- *Query relation*: the item carries only the name; following it runs a query.
+- *Describer*: the new role. Given what an item is, it adds properties and
+  relations to it.
+
+** Stored or query: the rule
+A relation is *stored* when the item itself knows the answer and it is one
+item (or a small fixed set). It is a *query* when the answer is derived from
+an index, unbounded, or ranked.
+
+| Relation | Kind | Why |
+|----------+------+-----|
+| file → folder | stored | the path says it; exactly one; free |
+| file → apps that open it ("open-with") | query | derived from the mime→apps index; several; ranked |
+| app → files it opens ("opens") | query | the same index read backwards; up to 138,561 files for one browser on this machine |
+| folder → contents | query | what browsing already is |
+
+From outside, both kinds look the same: list the item's relations, follow one,
+get items. Only the core knows whether it held the answer or had to ask.
+
+* The describer
+** Contract
+- Input: an item's domain, type and properties, as its provider made them.
+- Output: properties to add, stored relations (name and target id), and query
+  relations (name only) it declares.
+- Decided from *what the item is*, never from which provider made it. The same
+  rule adapters follow for actions.
+- Registered by the binary like providers, adapters and integrators.
+- The provider that made an item can also give it relations directly (the
+  filesystem provider knows a file's folder); a describer is for everyone
+  else.
+
+** Clashes
+Two describers setting the same property, or declaring the same relation name
+on one item, is a named error, as two adapters offering one action are. A
+describer may not overwrite a property the provider set. Explicit replacement
+(as =replaces= is for actions) is not in 0.5; add it when a real case appears.
+
+** Tiers and cost
+A describer says which tier each thing it adds belongs to. The core runs
+listed describers on the rows a query keeps (the 200 that survive the cut,
+never the whole index: review D7), detail describers through =item=/=lookup=
+off the request path (=Provider::lookup= has the cancel since 0.4.1), and
+indexed describers when an index is built.
+
+** Describers see only the provider's item
+In 0.5 describers run in one pass and see only what the provider made, not
+what other describers added. That keeps order out of it and makes clashes
+simple. Mark it =:hypothesis:=: the first describer that needs another's
+property (a music plugin deciding "playable" from mime) forces a decision on
+ordering or dependencies. Do not build for that case now.
+
+* On the wire
+- An item gains =relations=: a list of ={name, label, target?}=. =target= is
+  present for a stored relation and absent for a query relation.
+- =properties.parent= goes; the folder becomes a stored relation. Whether the
+  target is sent on every listed row or derived on demand is a *measurement*
+  for the plan: the research found the path already appears four times per
+  item (672 B/item on deep paths), and this would be a fifth unless the path
+  stops being repeated elsewhere (review D1). Cutting the repetition and adding
+  the relation should land in the same release.
+- A query gains =relation= beside =scope=: =scope = <id>, relation = <name>=
+  follows a relation from that item. =scope= without =relation= keeps today's
+  meaning (browse), so existing clients do not break; the plan decides whether
+  that becomes an explicit default relation ("contents").
+- =act= gains =with: <id>= for actions on a pair (below).
+- The protocol string bumps.
+
+* Following a relation
+- CLI: =manifold related <id>= lists an item's relations;
+  =manifold related <id> <name>= follows one, with the same output options as
+  =search= (=--json=, =--order=). =search --scope <id> --relation <name>= is
+  the same request spelled the long way.
+- Stored relation: the core resolves the target id and returns that one item.
+- Query relation: the core sends the scoped query to whoever declared the
+  relation, and ranks and caps the answer like any search.
+- Watches work on a relation query like any other query.
+
+* Acting on a pair
+"Open with" is the first action that names two items.
+- =act <file> open-with --with <app>=; on the wire, =act= with =with=.
+- The core resolves both ids, checks the second is among what the relation
+  would return (an action may not be pointed at an arbitrary item), and hands
+  both to the integrator. =Integrator::run= gains the related item.
+- The action declares the relation it takes its second item from (for example
+  a param naming "open-with"). With no =with=, it uses that relation's first
+  result if the relation has a natural default (mimeapps.list's default app),
+  otherwise it fails and says it needs one.
+- The app item needs its Exec template (kept since 0.4.1, not yet on the item)
+  to say where a file goes. The plan decides how it reaches the integrator.
+- Rofi: choosing "open with" opens the relation's list; picking an app acts on
+  the pair. The CLI must be able to do the same with no rofi (FOUNDATION: no
+  frontend is privileged).
+
+* The three relations, end to end
+** file → folder (stored)
+The filesystem provider gives each file a "folder" relation targeting its
+parent's id. =related <file> folder= returns the folder item; "reveal" is
+acting on it. Replaces =properties.parent= and, eventually,
+=Provider::parent=.
+
+** file → apps ("open-with", query)
+- The freedesktop plugin's describer adds =mime= (listed tier: its own globs2
+  table, 0.06 µs) to file items, and declares "open-with" on any file whose
+  mime has at least one handler (alias and subclass walk: 8 of 969 files match
+  without it, 968 with it).
+- Its app provider answers =scope = <file>, relation = open-with= from the
+  mime→apps index, mimeapps.list default first, then associations, then the
+  rest.
+- The index is rebuilt with the desktop index, and its watcher must also cover
+  =mimeapps.list= and the =mime/= data dirs (review D3). Lookup by app id
+  becomes an index, not a scan.
+- The filesystem plugin learns nothing about freedesktop. That is the point of
+  the describer.
+
+** app → files ("opens", query)
+The hard one, and the reason to build three.
+- The answer is "indexed files whose mime this app handles". The file index
+  lives in the filesystem plugin; the mime→apps knowledge lives in freedesktop.
+  Neither may depend on the other.
+- So the relation's answer is a *filtered query*: "files whose =mime= is in
+  this set", which the core runs. The core enumerates the files index through
+  the provider, describes each candidate at the indexed tier, keeps the
+  matches, then ranks and caps as usual. The research puts mime for 390,000
+  files at 22 ms, so a full pass is affordable; a mime-count index (1.6 µs
+  lookup, 26 ms to build) is the faster path if the plan measures a need.
+- The provider needs a way to enumerate its index (today its query keeps only
+  the best 200 text matches), and filtering on a property the provider does
+  not own must stay in the core: providers never learn what describers added.
+- The answer is capped and ranked like any search. A browser opens 138,561
+  files here; nobody wants that list unranked.
+- This is the case most likely to change the contract. If the plan finds a
+  better shape, that wins; it must still keep both plugins independent.
+
+* Proposed FOUNDATION lines
+- Concepts: "*Describer*: adds properties and relations to an item from what it
+  is (its domain, type and properties), never from which provider made it."
+- Concepts: "*Relation*: a named link from an item to other items. Stored when
+  the item itself knows the answer and it is one item or a small fixed set;
+  queried when the answer is derived, unbounded or ranked. Following either
+  gives items."
+- Invariant (under "Items keep their meaning"): "A property has one author. Two
+  describers setting one property, or declaring one relation on an item, is an
+  error."
+- Invariant: "An action on two items takes its second item from a relation;
+  the core checks it is one the relation would give."
+
+* Questions for the plan
+1. Send the folder relation's target on every row, or derive it on demand?
+   Measure with the path repetition cut.
+2. Does =scope= alone become an explicit "contents" relation, or stay as it is?
+3. How does an action declare the relation its second item comes from?
+4. How does the Exec template reach the integrator for open-with?
+5. For "opens": core-side filter over an enumerated index, or a mime-count
+   index? What does enumerating the files index look like as a provider call?
+6. Can a describer's detail-tier properties arrive live for a watched item
+   (cache keyed by id plus mtime and size, bell when ready: review D4)?
+7. Names: keep "detail" for the tier, rename =Item.detail= to =subtitle= and
+   =Provider::describe= to =rescue= (review M5).
+
+* Not in 0.5
+Ordered or dependent describers; replacing another describer's property;
+relations between items in two different plugins' domains beyond the three
+above; thumbnails; rename, move, trash; music.
