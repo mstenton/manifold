@@ -219,6 +219,14 @@ pub trait Provider: Send + Sync {
     fn query(&self, query: &Query, cancel: &Cancel, sink: &mut Sink);
     /// Find an item again by the id this provider gave it, so it can be acted on.
     fn resolve(&self, id: &str) -> Option<Item>;
+    /// [`Provider::resolve`] for a look at one item (the `item` request),
+    /// which runs off the connection's thread and may take longer: a provider
+    /// that reads more than it lists (content, a slow mount) overrides this
+    /// and returns early once `cancel` is set (the client went away). The
+    /// default is `resolve`, which is quick.
+    fn lookup(&self, id: &str, _cancel: &Cancel) -> Option<Item> {
+        self.resolve(id)
+    }
     /// Ids this provider can name up front (a script's fixed items, say). The
     /// core checks them when the provider is registered: no id may be claimed
     /// twice, by this provider or by another. A provider whose ids are only

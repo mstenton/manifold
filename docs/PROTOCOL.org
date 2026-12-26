@@ -229,6 +229,13 @@ An action that means "go inside this item" (entering a folder) answers with
 =clients= counts connected clients, including the one asking. =watches= counts the
 watches open on every connection.
 
+*Lookups do not hold the connection.* =item=, =doctor=, =prefixes= and =scopes=
+are answered from their own threads, so a slow one does not stop the
+connection from taking an =unwatch=, a newer query or another request, and
+their answers can arrive in any order: match them by =id=. A connection may
+have 16 of them running; one more is answered with an =error= carrying its
+=id=. Closing the connection cancels what is running for it.
+
 #+name: request-doctor
 #+begin_src json
 {"type":"doctor","id":2}

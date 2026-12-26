@@ -841,9 +841,19 @@ impl Engine {
     /// One item by id, with its actions, as `act` would resolve it. `Ok(None)`
     /// when no provider knows the id; an error when two do.
     pub fn item(&self, id: &str) -> Result<Option<Item>, String> {
-        let Some(mut item) = self.resolve(id)? else {
+        self.item_cancellable(id, &Cancel::new())
+    }
+
+    /// [`Engine::item`] for a request that can be abandoned: providers are
+    /// asked through [`Provider::lookup`] with `cancel`, and once it is set
+    /// the answer is an error nobody reads.
+    pub fn item_cancellable(&self, id: &str, cancel: &Cancel) -> Result<Option<Item>, String> {
+        let Some(mut item) = self.resolve_with(id, |p| p.lookup(id, cancel))? else {
             return Ok(None);
         };
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
         self.decorate_noted(&mut item)?;
         Ok(Some(item))
     }
@@ -935,9 +945,18 @@ impl Engine {
     /// Find the item with this id. Every provider is asked; if two know it
     /// the answer is an error naming both, never "whichever came first".
     fn resolve(&self, id: &str) -> Result<Option<Item>, String> {
+        self.resolve_with(id, |p| p.resolve(id))
+    }
+
+    /// [`Engine::resolve`] with the way each provider is asked chosen by the caller.
+    fn resolve_with(
+        &self,
+        id: &str,
+        ask: impl Fn(&dyn Provider) -> Option<Item>,
+    ) -> Result<Option<Item>, String> {
         let mut found: Option<(&str, Item)> = None;
         for provider in &self.registry.providers {
-            if let Some(item) = provider.resolve(id) {
+            if let Some(item) = ask(provider.as_ref()) {
                 if let Some((first, _)) = &found {
                     return Err(id_clash(id, first, provider.name()));
                 }

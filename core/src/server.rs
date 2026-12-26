@@ -351,6 +351,11 @@ struct ClientState {
     greeted: bool,
     latest_gen: u64,
     current: Option<Cancel>,
+    /// Set when the connection closes: what is still being looked up for it
+    /// (`item`, `doctor`, `prefixes`, `scopes`) stops.
+    connection: Cancel,
+    /// How many of those are running now.
+    lookups: Arc<AtomicUsize>,
     /// The watches this client has open, by its own number for them. Dropping
     /// one ends it, so a connection that closes ends them all.
     watches: std::collections::HashMap<u64, WatchHandle>,
@@ -428,6 +433,8 @@ fn handle(shared: Arc<Shared>, stream: UnixStream) {
         greeted: false,
         latest_gen: 0,
         current: None,
+        connection: Cancel::new(),
+        lookups: Arc::new(AtomicUsize::new(0)),
         watches: Default::default(),
         beat: None,
     };
@@ -469,6 +476,44 @@ fn handle(shared: Arc<Shared>, stream: UnixStream) {
     if let Some(cancel) = state.current.take() {
         cancel.cancel();
     }
+    state.connection.cancel();
+}
+
+/// How many `item`, `doctor`, `prefixes` and `scopes` requests one connection
+/// may have running at once.
+pub const MAX_LOOKUPS_PER_CONNECTION: usize = 16;
+
+/// Run `work` for request `id` on its own thread, so the connection keeps
+/// answering (unwatch, a newer query) while it runs. `work` gets the
+/// connection's cancel and returns the response; nothing is sent if the
+/// connection went away meanwhile.
+fn lookup_thread(
+    shared: &Arc<Shared>,
+    writer: &Writer,
+    state: &ClientState,
+    id: u64,
+    work: impl FnOnce(&Shared, &Cancel) -> Response + Send + 'static,
+) -> bool {
+    if state.lookups.fetch_add(1, Ordering::SeqCst) >= MAX_LOOKUPS_PER_CONNECTION {
+        state.lookups.fetch_sub(1, Ordering::SeqCst);
+        return writer.send(&error(
+            Some(id),
+            None,
+            format!(
+                "too many requests in flight on this connection (the limit is {MAX_LOOKUPS_PER_CONNECTION})"
+            ),
+        ));
+    }
+    let (shared, writer) = (Arc::clone(shared), writer.clone());
+    let (cancel, running) = (state.connection.clone(), Arc::clone(&state.lookups));
+    std::thread::spawn(move || {
+        let response = work(&shared, &cancel);
+        running.fetch_sub(1, Ordering::SeqCst);
+        if !cancel.is_cancelled() {
+            writer.send(&response);
+        }
+    });
+    true
 }
 
 fn error(id: Option<u64>, generation: Option<u64>, message: String) -> Response {
@@ -589,7 +634,7 @@ fn handle_request(
                 components: shared.engine().components(),
             },
         }),
-        Request::Doctor { id } => {
+        Request::Doctor { id } => lookup_thread(shared, writer, state, id, move |shared, _| {
             let mut checks = vec![Check::ok(
                 "socket",
                 shared.socket_path.display().to_string(),
@@ -608,8 +653,8 @@ fn handle_request(
                 format!("{} open", shared.hub.watches()),
             ));
             checks.extend(shared.engine().doctor());
-            writer.send(&Response::Doctor { id, checks })
-        }
+            Response::Doctor { id, checks }
+        }),
         Request::Reload { id } => {
             let (shared, writer) = (Arc::clone(shared), writer.clone());
             std::thread::spawn(move || {
@@ -623,17 +668,27 @@ fn handle_request(
             });
             true
         }
-        Request::Item { id, item } => match shared.engine().item(&item) {
-            Ok(item) => writer.send(&Response::Item { id, item }),
-            Err(message) => writer.send(&error(Some(id), None, message)),
-        },
-        Request::Prefixes { id } => writer.send(&Response::Prefixes {
+        Request::Item { id, item } => lookup_thread(
+            shared,
+            writer,
+            state,
             id,
-            prefixes: shared.engine().prefix_table(),
+            move |shared, cancel| match shared.engine().item_cancellable(&item, cancel) {
+                Ok(item) => Response::Item { id, item },
+                Err(message) => error(Some(id), None, message),
+            },
+        ),
+        Request::Prefixes { id } => lookup_thread(shared, writer, state, id, move |shared, _| {
+            Response::Prefixes {
+                id,
+                prefixes: shared.engine().prefix_table(),
+            }
         }),
-        Request::Scopes { id } => writer.send(&Response::Scopes {
-            id,
-            scopes: shared.engine().scope_table(),
+        Request::Scopes { id } => lookup_thread(shared, writer, state, id, move |shared, _| {
+            Response::Scopes {
+                id,
+                scopes: shared.engine().scope_table(),
+            }
         }),
         Request::Watch {
             id,

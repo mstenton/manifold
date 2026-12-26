@@ -448,7 +448,10 @@ the ones that match and are not already listed. It happens only for a search
 with text, never inside a scope, and providers never see a count. A stable query
 reads no use, so it never does this. Only =act= records use. =manifold item <id>=
 (the =item= request) fetches one item
-with its actions, or nothing (exit 1; JSON =null=).
+with its actions, or nothing (exit 1; JSON =null=). =item=, =doctor=, =prefixes=
+and =scopes= run on their own threads, so a slow one never stops the connection
+(an =unwatch= or a newer query still goes through) and closing the connection
+cancels it.
 
 *The merged list.* The engine rates every batch, merges it into one list (kept to
 5000, else =partial=), and sends *snapshots*: the whole list with each result's
