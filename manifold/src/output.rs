@@ -97,7 +97,16 @@ pub fn items(result: &QueryResult, json: bool, explain: bool) {
     }
     let width =
         |f: fn(&manifold_core::Item) -> usize| result.items.iter().map(f).max().unwrap_or(0);
-    let label_w = width(|i| i.label.chars().count());
+    let now = manifold_domains::commands::unix_now();
+    // A run's label and a command's last run read from the clock here, as in
+    // rofi: the daemon's items hold the time, never the words.
+    let label_of = |i: &manifold_core::Item| manifold_domains::commands::shown_label(i, now);
+    let label_w = result
+        .items
+        .iter()
+        .map(|i| label_of(i).chars().count())
+        .max()
+        .unwrap_or(0);
     let id_w = width(|i| i.id.chars().count());
     for (n, item) in result.items.iter().enumerate() {
         let actions: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
@@ -107,9 +116,12 @@ pub fn items(result: &QueryResult, json: bool, explain: bool) {
             n if actions.is_empty() => format!("(+{n})"),
             n => format!(" (+{n})"),
         };
+        let note = manifold_domains::commands::shown_note(item, now)
+            .map(|n| format!("  ({n})"))
+            .unwrap_or_default();
         println!(
-            "{:<label_w$}  {:<id_w$}  {}{more}",
-            item.label,
+            "{:<label_w$}  {:<id_w$}  {}{more}{note}",
+            label_of(item),
             item.id,
             actions.join(", ")
         );

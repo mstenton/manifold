@@ -221,8 +221,17 @@ impl Out {
 
 /// The words after the id: the label, its detail, and its value if it has one.
 pub fn describe(item: &Item) -> String {
-    let mut text = item.label.clone();
-    if let Some(detail) = item.subtitle.as_deref().filter(|d| !d.is_empty()) {
+    use manifold_domains::commands::{shown_label, shown_note, unix_now};
+    let now = unix_now();
+    let mut text = shown_label(item, now);
+    // A run's clock text replaces its subtitle (the daemon sends the time, not
+    // the words), as in rofi.
+    let note = shown_note(item, now);
+    if let Some(detail) = note
+        .as_deref()
+        .or(item.subtitle.as_deref())
+        .filter(|d| !d.is_empty())
+    {
         text.push_str(&format!("  ({detail})"));
     }
     if let Some(value) = item.properties.get("value") {
@@ -487,5 +496,28 @@ mod tests {
         item.properties.remove("value");
         item.subtitle = Some("running".into());
         assert_eq!(describe(&item), "Thing  (running)");
+    }
+
+    #[test]
+    fn a_running_run_and_a_remembered_command_are_told_from_the_clock_not_the_daemons_words() {
+        use manifold_domains::commands::{DOMAIN, TYPE_COMMAND, TYPE_INVOCATION, unix_now};
+        let now = unix_now();
+        let mut run = Item::new("command:1", DOMAIN, TYPE_INVOCATION, "sleep 60");
+        run.subtitle = Some("running".into());
+        run.properties.insert("state".into(), "running".into());
+        run.properties.insert("started".into(), (now - 12).into());
+        let text = describe(&run);
+        assert!(
+            text == "sleep 60  (running for 12 s)" || text == "sleep 60  (running for 13 s)",
+            "{text}"
+        );
+        let mut command = Item::new("command:x", DOMAIN, TYPE_COMMAND, "ls");
+        command.subtitle = Some("ls -l".into());
+        command.properties.insert("last".into(), (now - 180).into());
+        assert_eq!(describe(&command), "ls  (run 3 min ago)");
+        // An ended run keeps its own words.
+        run.properties.insert("state".into(), "exited".into());
+        run.subtitle = Some("exited (0) after 3 s".into());
+        assert_eq!(describe(&run), "sleep 60  (exited (0) after 3 s)");
     }
 }

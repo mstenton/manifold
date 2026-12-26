@@ -622,56 +622,23 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// How long a run that is still going has been running, from its `started`
-/// property: the daemon's items hold no clock, so this frontend works the
-/// number out (an invocation says "running", and so does a page's status row).
-fn running_for(item: &Item, now: u64) -> Option<String> {
-    use manifold_domains::commands::{DOMAIN, TYPE_INVOCATION, TYPE_OUTPUT_LINE, prop, state};
-    let a_run =
-        item.domain == DOMAIN && [TYPE_INVOCATION, TYPE_OUTPUT_LINE].contains(&item.kind.as_str());
-    let running = item.properties.get(prop::STATE).and_then(|v| v.as_str()) == Some(state::RUNNING);
-    let started = item
-        .properties
-        .get(prop::STARTED)
-        .and_then(|v| v.as_u64())?;
-    (a_run && running).then(|| format!("running for {} s", now.saturating_sub(started)))
-}
-
-/// The text after an item's label as this frontend draws it. A run that is
-/// still going is "running for 12 s" (see [`running_for`]) and a remembered
-/// command says when it last ran ("run 3 min ago") from its `last` property.
-/// Anything else shows the item's own detail.
+/// The text after an item's label as this frontend draws it: a command's
+/// note (see [`commands::shown_note`](manifold_domains::commands::shown_note)),
+/// else the item's own subtitle, else (for a file) where it is, built from its
+/// path: rows of files do not carry it.
 fn shown_detail(item: &Item, now: u64) -> Option<String> {
-    use manifold_domains::commands::{DOMAIN, TYPE_COMMAND, TYPE_INVOCATION, ago, prop};
-    if item.kind == TYPE_INVOCATION
-        && let Some(text) = running_for(item, now)
-    {
-        return Some(text);
-    }
-    if item.domain == DOMAIN
-        && item.kind == TYPE_COMMAND
-        && let Some(last) = item.properties.get(prop::LAST).and_then(|v| v.as_u64())
-    {
-        return Some(format!("run {}", ago(now.saturating_sub(last))));
-    }
-    // Rows of files do not carry where they are; it is built from the path.
-    item.subtitle.clone().or_else(|| {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        manifold_domains::files::location(item, home.as_deref())
-    })
+    manifold_domains::commands::shown_note(item, now)
+        .or_else(|| item.subtitle.clone())
+        .or_else(|| {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            manifold_domains::files::location(item, home.as_deref())
+        })
 }
 
-/// An item's label as this frontend draws it: a page's status row reads
-/// "running for 12 s" while the run goes, from the clock here and the row's
-/// `started`. Any other label is the item's own.
+/// An item's label as this frontend draws it (see
+/// [`commands::shown_label`](manifold_domains::commands::shown_label)).
 fn shown_label(item: &Item, now: u64) -> String {
-    use manifold_domains::commands::TYPE_OUTPUT_LINE;
-    if item.kind == TYPE_OUTPUT_LINE
-        && let Some(text) = running_for(item, now)
-    {
-        return text;
-    }
-    item.label.clone()
+    manifold_domains::commands::shown_label(item, now)
 }
 
 /// One row. `key` is what events echo back to us (see [`Event`]).

@@ -86,6 +86,57 @@ pub fn ago(secs: u64) -> String {
     }
 }
 
+/// How long a run that is still going has been running, from its `started`
+/// property: items hold no clock, so a client works the number out (an
+/// invocation says "running", and so does a page's status row). `now` is
+/// seconds since the epoch.
+pub fn running_for(item: &Item, now: u64) -> Option<String> {
+    let a_run =
+        item.domain == DOMAIN && [TYPE_INVOCATION, TYPE_OUTPUT_LINE].contains(&item.kind.as_str());
+    let running = item.properties.get(prop::STATE).and_then(|v| v.as_str()) == Some(state::RUNNING);
+    let started = item
+        .properties
+        .get(prop::STARTED)
+        .and_then(|v| v.as_u64())?;
+    (a_run && running).then(|| format!("running for {} s", now.saturating_sub(started)))
+}
+
+/// What a client says after the label of a run or a remembered command, from
+/// the clock: "running for 12 s" while a run goes, "run 3 min ago" for a
+/// command with a `last`. `None` for anything else: the item's own text shows.
+pub fn shown_note(item: &Item, now: u64) -> Option<String> {
+    if item.kind == TYPE_INVOCATION
+        && let Some(text) = running_for(item, now)
+    {
+        return Some(text);
+    }
+    if item.domain == DOMAIN
+        && item.kind == TYPE_COMMAND
+        && let Some(last) = item.properties.get(prop::LAST).and_then(|v| v.as_u64())
+    {
+        return Some(format!("run {}", ago(now.saturating_sub(last))));
+    }
+    None
+}
+
+/// An item's label as a client draws it: a page's status row reads "running
+/// for 12 s" while its run goes. Any other label is the item's own.
+pub fn shown_label(item: &Item, now: u64) -> String {
+    if item.kind == TYPE_OUTPUT_LINE
+        && let Some(text) = running_for(item, now)
+    {
+        return text;
+    }
+    item.label.clone()
+}
+
+/// Seconds since the epoch, for [`shown_note`] and [`shown_label`].
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Whether an ended run still holds its output pipe (see [`prop::HOLDS_OUTPUT`]).
 pub fn holds_output(item: &Item) -> bool {
     item.properties
@@ -213,6 +264,37 @@ pub fn command_for(item: &Item, action: &Action) -> Option<Command> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_running_run_a_status_row_and_a_remembered_command_are_told_from_the_clock() {
+        let mut run = Item::new("command:1", DOMAIN, TYPE_INVOCATION, "sleep 60");
+        run.properties
+            .insert(prop::STATE.into(), state::RUNNING.into());
+        run.properties.insert(prop::STARTED.into(), 1_000.into());
+        assert_eq!(
+            running_for(&run, 1_012).as_deref(),
+            Some("running for 12 s")
+        );
+        assert_eq!(shown_note(&run, 1_012).as_deref(), Some("running for 12 s"));
+        assert_eq!(
+            shown_label(&run, 1_012),
+            "sleep 60",
+            "an invocation keeps its label"
+        );
+        let mut status = Item::new("command:1:status", DOMAIN, TYPE_OUTPUT_LINE, "running");
+        status.properties.extend(run.properties.clone());
+        assert_eq!(shown_label(&status, 1_012), "running for 12 s");
+        run.properties
+            .insert(prop::STATE.into(), state::EXITED.into());
+        assert_eq!(shown_note(&run, 1_012), None);
+        let mut command = Item::new("command:x", DOMAIN, TYPE_COMMAND, "ls");
+        command.properties.insert(prop::LAST.into(), 820.into());
+        assert_eq!(
+            shown_note(&command, 1_000).as_deref(),
+            Some("run 3 min ago")
+        );
+        assert_eq!(shown_note(&Item::new("a", "apps", "app", "A"), 1_000), None);
+    }
+
     use super::*;
     use manifold_core::Param;
     use serde_json::json;
