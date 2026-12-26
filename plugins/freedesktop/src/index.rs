@@ -47,7 +47,7 @@ pub fn scan(env: &Env) -> Index {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let Some(app) = build_app(&id, &desktop_entry::parse(&text), env) else {
+            let Some(app) = build_app(&id, &path, &desktop_entry::parse(&text), env) else {
                 continue;
             };
             let mut names = vec![app.name.clone()];
@@ -93,7 +93,7 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf
 /// Apply the visibility rules and build the app, or `None` if it should not
 /// be shown (not an application, `Hidden`, `NoDisplay`, wrong desktop,
 /// `TryExec` missing, no usable `Exec`).
-pub fn build_app(id: &str, file: &DesktopFile, env: &Env) -> Option<App> {
+pub fn build_app(id: &str, path: &Path, file: &DesktopFile, env: &Env) -> Option<App> {
     let e = &file.entry;
     if e.get("Type") != Some("Application") || e.bool("Hidden") || e.bool("NoDisplay") {
         return None;
@@ -114,7 +114,21 @@ pub fn build_app(id: &str, file: &DesktopFile, env: &Env) -> Option<App> {
 
     let locales = env.locales();
     let name = e.localized("Name", &locales)?.to_string();
-    let argv = exec::split(e.get("Exec")?)?;
+    let path = path.to_str();
+    fn fixed<'a>(
+        e: &'a desktop_entry::Group,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> exec::Fixed<'a> {
+        exec::Fixed {
+            name,
+            icon: e.get("Icon"),
+            desktop_file: path,
+        }
+    }
+    // `launch` has no file: the slots go. (A file for "open with" is a later
+    // call to `Template::expand`; the template is not kept on the item yet.)
+    let argv = exec::parse(e.get("Exec")?, &fixed(e, &name, path))?.expand(&[]);
 
     let extra_actions = e
         .list("Actions")
@@ -123,7 +137,7 @@ pub fn build_app(id: &str, file: &DesktopFile, env: &Env) -> Option<App> {
             let group = file.actions.get(&action_id)?;
             Some(ExtraAction {
                 label: group.localized("Name", &locales)?.to_string(),
-                argv: exec::split(group.get("Exec")?)?,
+                argv: exec::parse(group.get("Exec")?, &fixed(e, &name, path))?.expand(&[]),
                 id: action_id,
             })
         })
