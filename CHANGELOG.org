@@ -5,6 +5,66 @@ One entry per release, written for someone using Manifold. Semver before 1.0:
 anything may break between minor versions, and the wire protocol, =--json=
 output and the Lua surface are unstable until 1.0.
 
+* 0.4.1 (draft)
+A patch on 0.4.0: a restart that failed, clocks that froze in watched items,
+and Exec lines that lost their file codes. The wire protocol is =0-unstable.6=
+(it changes, see below).
+
+** Fixed
+- *Restarting the daemon while a =show= run ignored SIGTERM failed.* After
+  =manifold shutdown= (what a reinstall sends, and what the Stream Deck
+  plugin's reconnect can meet), the next command printed "the daemon did not
+  start in time" after 3 s and exited 1; the one after worked. The old daemon
+  gives up its socket first, then keeps its lock for up to 8 s while it
+  finishes actions and stops runs. The new daemon waited 2 s for that lock and
+  quit without a word, and the client waited 3 s for the new daemon. Now the
+  client waits for the old daemon to let go (up to 12 s; after one second it
+  says on stderr what it is waiting for), and a daemon that cannot get the
+  lock says so and exits with an error.
+- *Watched items held a clock.* The status row of a run's output page said
+  "running for 12 s" and a remembered command said "run 3 min ago" in the
+  item's own text, so a watch showed frozen numbers, and when the minute ticked
+  over every remembered command was reported =changed= on the next change
+  anywhere. Items now carry the times as numbers (=started=, =ended= and
+  =state= on the status row; =last= on a remembered command) and the client
+  writes the words. rofi reads the same as before. =manifold list= and
+  =watch= show "running" and the numbers, not the words.
+- *Desktop-entry =Exec= lines lost their file codes, and two bugs came with
+  that.* Every =%f %F %u %U= was thrown away (fine for =launch=, but "open with"
+  needs them), a lone =%= before a closing quote ate the quote and merged the
+  rest of the line ("echo 100%"), and a code inside an argument left a stub
+  (=--url=%u= became =--url==, which some apps read as an empty URL). The
+  =Exec= value is now parsed into a template that keeps the file slots (one or
+  many, path or URL) and expands =%i=, =%c= and =%k= as the specification says.
+  =launch= still passes no file, now dropping the whole argument. Nothing
+  opens a file with an app yet.
+- *=item= and its siblings no longer hold the connection.* =item=, =doctor=,
+  =prefixes= and =scopes= were answered on the connection's reader thread, so
+  while one ran that connection could not unwatch, start a newer query or say
+  anything else. They run on their own threads (16 at a time per connection),
+  and closing the connection cancels them. Answers can arrive in any order:
+  match them by =id=.
+- *Stopping a run could signal a stranger.* "Stop what it left running" sent
+  SIGTERM to the run's process group even when everything in it had gone, by
+  which time the number may belong to an unrelated group. A group is now
+  signalled only while a live process that could belong to it exists (checked
+  against the leader's start time from =/proc=); otherwise stop says nothing is
+  left to stop.
+- State files (=usage=, =commands.json=) are created readable by you alone
+  (0600), and existing ones are tightened when loaded: =commands.json= can hold
+  what you typed at the prompt.
+- =doctor= names bad ignore patterns from every root, not only the last. If the
+  ignore set cannot be built at all, the default ignores stay (before, they all
+  vanished silently) and the user's patterns are reported as not applied.
+
+** Changed
+- Protocol =0-unstable.6=: a run's output-page status row has =state=,
+  =started= and (when ended) =ended=, and says only "running" while it runs; a
+  remembered command has =last= (seconds since the epoch) and no =detail=. The
+  FOUNDATION rule is now written down: no item's text holds a clock.
+- =manifold watch --help= lists the =--json= event shapes. The README notes
+  that GUI programs may not have =~/.local/bin= on their =PATH=.
+
 * 0.4.0 (draft)
 Live items. A client can keep a question open and be told when the answer
 changes, and the first thing to use it is a =metrics= domain: CPU use, memory

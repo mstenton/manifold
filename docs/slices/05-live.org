@@ -386,7 +386,7 @@ of 1,000 files; medians of 3 fresh daemons, 20 s window): 18.5 ms of CPU per
 second for the daemon (about 1.2 ms per watch per second; 4.4 messages a
 second, so about 4 ms per message, most of it the folder re-reads). Idle: 0.
 
-* 0.4.1 (plan, not built)
+* 0.4.1 (built)
 Patch release before 0.5.0. It takes the bugs from "Must fix before 0.5.0" in
 =docs/reviews/0.4-code-review.org= plus a few small safety items. The design
 questions in that review stay out.
@@ -460,3 +460,51 @@ fmt, clippy =-D warnings=, rustdoc clean; tests pass three runs with nothing
 left running; friend-test local per commit and both containers at the end;
 OVERVIEW updated; CHANGELOG 0.4.1 draft saying plainly what was wrong. You
 bump the version and tag.
+
+** What was built, and where it differs from the plan
+Six commits, one per step, =scripts/friend-test local= before each; three full
+=cargo test --workspace= runs pass (481 tests) with nothing left running.
+- *M6.* The client does not wait for the old daemon's /pid/ but for its lock:
+  the daemon now writes its pid into =daemon.lock=, and a client that finds no
+  daemon waits (=daemon::HANDOVER=, 12 s: =ACTIONS_GRACE= + =STOP_GRACE= + 4 s,
+  derived, so changing either moves it) until it can take the lock, then
+  starts the daemon; its own 3 s wait for the new one is unchanged. A pid
+  can be reused; the lock cannot be held by anyone else. After one second it
+  says on stderr what it waits for (and the pid). A daemon that finds the lock
+  held and a daemon *answering* leaves at once, "already running"; otherwise
+  it waits up to =HANDOVER= and fails with an error naming the holder. The
+  repro is an integration test (fails after 3.01 s without the fix). =watch
+  --json= was run against it by hand: it printed =disconnected=, then
+  =reconnected=, and went on.
+- *M4 (Exec).* =exec::parse= gives a =Template=; =Template::expand(files)= with
+  none is what =launch= uses. The template is not stored on the item: how an
+  "open with" reaches it (an item property, or an index lookup by app id) is
+  the 0.5 design's to decide. =%i= is two arguments of its own; =%k= with no
+  known path drops its argument. A slot inside a longer argument takes the first
+  file only.
+- *M1.* =Provider::lookup(id, cancel)=, default =resolve=, has one caller
+  (=Engine::item_cancellable=) and no provider overrides it yet: it exists so
+  that detail work has the cancel without touching every =resolve=. A cap of 16
+  lookups per connection was added (a thread each). Doctor, prefixes and
+  scopes took the same small change.
+- *M7.* See the changelog for the fields. =domains::commands::ago= now holds the
+  wording, for any client. The CLI shows "running" and the numbers. Two new
+  tests wait for a minute to tick over (2.5 s with a history entry 58 s old)
+  and for a second to pass in a running page, and expect no =changed=.
+- *D8.* =signal::start_ticks=, =group_has_member=, =kill_group_of=. A member
+  counts if it is the leader with the recorded start time, or started no
+  earlier than the leader. Linux reuses a pid only when it is not a live
+  group's id, so a stranger with the old number has a different start time.
+  The same check guards the SIGKILL escalation and the shutdown path. A run
+  whose start time could not be read at spawn is not signalled at all.
+- *Small items.* State files 0600 (=persist::read_private= on load). =build()=
+  in rules.rs could not actually be made to fail with the version of =ignore=
+  in use (a bad line is skipped at =add_line=), so the fallback is defensive and
+  tested through its helper. T2 skips by trying to read the locked folder, not
+  by euid, which also covers CAP_DAC_OVERRIDE and needed no =libc= dependency.
+- *Not done, by design:* the review's design questions (M2, M3, M5 names, D1's
+  default-action-only rows) and the rest of "Fix during 0.5.0".
+
+** Proposed changes
+FOUNDATION.org: the line under "Items keep their meaning" was approved and added
+(see the step 4 commit); nothing else is proposed.
