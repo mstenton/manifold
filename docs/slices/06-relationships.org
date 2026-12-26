@@ -492,9 +492,9 @@ query generation (tested), with the =$HOME= timings in this doc.
   properties, and those are a filesystem /describer/, not provider code. A
   browse builds 20,000 items and only the kept rows (5,000 at most) are
   stat'ed; as provider code every one would be.
-- Query-result rows are trimmed (default action and =more_actions=), but both
-  kinds of watch update keep whole items, so a consumer such as a Stream Deck
-  plugin still sees every action id.
+- Query-result rows are trimmed (default action and =more_actions=). Watch
+  updates first kept whole items; after review they are rows too (see "After
+  the review of the bench"), so a consumer that needs every action id asks =item=.
 - =mimeinfo.cache= is not read: apps' own =MimeType= lines are the source of
   truth, plus =mimeapps.list=.
 - rofi's actions key shows the page at once and fills actions and relations in
