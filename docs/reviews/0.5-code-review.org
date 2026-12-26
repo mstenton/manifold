@@ -1,0 +1,251 @@
+#+title: 0.5 code review, before 0.5.1
+#+date: [2026-12-26 Sat]
+#+startup: showall
+
+Reviewed: tag v0.5.0 (9c81a36) against v0.4.1 (4d8875c): 68 files, +7,436/-355.
+Read: docs/slices/06-relationships.org (plan, "What changed while building",
+bench, "After the review of the bench"), docs/reviews/relationships.org,
+docs/reviews/item-detail.org, docs/reviews/0.4-code-review.org, FOUNDATION,
+OVERVIEW, PROTOCOL, and the code: core (engine, plugin, model, server, watch,
+protocol), the filesystem and freedesktop plugins, the binary (connect,
+identity, main, watch, rofi).
+
+* Read this first
+- *The slice is built as planned, and the code is honest about itself.* One
+  describer role, stored and queried relations with names only on the wire,
+  =Action.with= checked against the relation, the "opens" filter inside the
+  files provider before ranking, a detail cache with 4 running / 8 queued,
+  live detail for one watched item, trimmed rows on results and watch updates,
+  one describe path. The core still knows nothing below it (no domain word in
+  =core/src= outside tests), and no plugin depends on another.
+- *One real contract drift (M1).* A describer clash costs the item every
+  action, and fails =item=, =act= and any watch of that item. The plan said a
+  clash "skips the describer's contribution for that item". The freedesktop
+  describer already works around it by stepping aside
+  (=plugins/freedesktop/src/filetypes.rs:114-116=), which is the tell.
+- *The two known items (M2 query limit, M3 daemon replacement) are the
+  headline of 0.5.1.* M3 has an exact rule below.
+- Nothing else is a must. The rest is small (L) or a test fix (T).
+
+** What I ran
+- =cargo build --workspace=: clean.
+- =cargo clippy --workspace --all-targets -- -D warnings=: clean.
+- =cargo test --workspace --no-fail-fast=: 557 passed, 1 failed. The failure
+  is =manifold/tests/lifecycle.rs= =a_restart_while_a_show_run_ignores_sigterm_still_gets_a_daemon=,
+  and it is my container, not the code: PID 1 here does not reap orphans, the
+  old daemon is a zombie, and that file's =alive()= (=:74=) counts a zombie as
+  alive. I watched the zombies appear while the test ran. =manifold/tests/cli.rs:198=
+  already has the zombie-aware check (T1).
+- Not run: rofi itself, the Stream Deck plugin, =scripts/bench= and
+  =scripts/friend-test= (no realistic home, no containers here). Everything
+  about rofi below is from reading =manifold/src/rofi.rs= and its tests.
+
+* Contracts against the code
+| Contract | Where | Holds? |
+|----------+-------+--------|
+| Describer sees only the provider's item | =engine.rs= =describe= (each =d.listed(item)= on the undescribed item) | yes |
+| Describers run before adapters | =engine.rs:478-480= | yes |
+| One author for property, icon, relation, incl. provider-set | =apply_described=, =engine.rs:1685= | yes, but see M1 for what a clash costs |
+| Clashes shown in =doctor= | listed: yes (=decorate_noted=); detail: *no* (M1) | partly |
+| Stored relations, names only on rows | =model.rs= =Relation= serialises as its name | yes |
+| =related=, =Query.relation= | =engine.rs= =query_relation=, =relations_of= | yes |
+| Two answerers of one name is an error | =Registry::declare_relation= (stored may repeat with the same label) | yes |
+| =Action.with= / =act --with= checked against the relation | =second_item=, =engine.rs:1520=; validated at decorate | yes |
+| "opens" filter inside the files provider before ranking | =plugins/filesystem/src/provider.rs= search loop | yes |
+| "opens" cancelled by a newer generation | per-chunk cancel check, tested both layers | yes |
+| Detail cache (path, mtime+nsec, size), 4 running / 8 queued | =plugins/filesystem/src/detail.rs=, =DetailJobs= | yes |
+| Live detail for one watched item only | =server.rs= refuses =detail= with a query or several ids | yes |
+| Trimmed rows on results and watch updates | =server.rs:777=, =:959= | yes |
+| One describe path on every exit | every exit goes through =decorate= | yes (=core/tests/describers.rs=, =rows.rs=) |
+
+* Must fix in 0.5.1
+** M1. A describer clash takes the item's actions away and fails =item=
+=engine.rs:478-480=: =decorate= calls =describe(item)?= first, so a clash
+returns before any adapter runs. In a list the row is shown with no actions
+(=decorate_or_note=); =item=, =act=, a watch of ids and a detail watch all
+fail outright (=item_cancellable= propagates it; a watch then ends with
+=Failed=). One describer bug, or a provider that starts setting =mime= one
+day, and no file can be opened anywhere.
+
+The plan's contract was narrower: a clash "skips the describer's
+contribution for that item and says why in =doctor=. Not a panic, not
+first-wins."
+
+The detail tier is worse off: =add_detail= (=engine.rs:652-669=) returns the
+clash as an error that is never recorded for =doctor= and fails =item
+--detail= and the detail watch.
+
+- Fix: on a clash, drop the contributions of *every* claimant of that
+  property, icon or relation name (nobody wins, so it is not first-wins),
+  keep everything else the describers said, keep the provider's item, run the
+  adapters as usual, and record the clash for =doctor=. Same for detail: the
+  listed item goes out, the clash is recorded.
+- Tests: two describers claiming one property → neither value present, the
+  other properties present, actions present, =doctor= names both; a describer
+  claiming a provider-set property → the provider's value stays, actions
+  present; the same through =item=, =act= and a watch of ids (none fails);
+  a detail clash → =item --detail= answers with the listed item, =doctor=
+  names it.
+- With this fixed, the freedesktop describer's stepping aside
+  (=filetypes.rs:114-116=, =:128=) is no longer forced. Whether to keep it is
+  a question for Marcus (below), not part of the fix.
+
+** M2. Query limit: describe only what is shown (known)
+The 0.5.0 cost is the stat per kept row, in =Merged::merge=
+(=engine.rs:316-321=: every row not yet decorated, up to =MAX_RESULTS=, 5,000).
+Bench in the slice doc: 1-3.5 ms per full-page keystroke, about +10 ms for a
+20,000-file browse, 15 watches 17.99 → 29.99 ms/s.
+
+What to get right:
+- *Rank everything, decorate the first N.* Ranking, order, the usage rescue
+  and =MAX_RESULTS= stay as they are, so the top N is the same top N. Only
+  the first =limit= rows are decorated and sent. A row that moves into the
+  first N in a later batch is decorated then (the =decorated= flag already
+  allows it).
+- *Two different "more".* =partial= today means the search was cut short
+  (provider shortlist, walk not finished, the 5,000 cap). Rows left out by the
+  limit are another fact. Keep them apart on the wire (for example a count or
+  =more: true=), so rofi can tell "ask for more" from "this is incomplete".
+- *rofi asks for more as you scroll.* rofi-blocks already sends =active entry=
+  events (=rofi.rs:53=, =:228=). When the active row nears the end of what is
+  held, re-query with a larger limit (same generation semantics as a new
+  keystroke). Start with a page that covers the visible lines with margin.
+- *Watches.* =WatchQuery= needs the same limit. The 15-watch bench uses
+  unlimited folder watches, so it only improves if the bench sets a limit like
+  a real consumer would. Report both.
+- *The bench must send a limit* (rofi's page size) or it measures the old path.
+- Default: no limit means today's behaviour, so the CLI, =watch --json= and the
+  Stream Deck plugin are unchanged unless they ask.
+
+** M3. A client must not replace a newer daemon (known; 0.4 review L1)
+=manifold/src/connect.rs:189-218= (=probe=): any difference in version,
+protocol or build is "stale", and the client shuts the daemon down and
+SIGTERMs it (=remove_stale=). Tonight three binaries took turns: a debug
+daemon from =target/debug=, Stream Deck =manifold watch= processes still
+running the 0.4 binary from memory, and rofi on 0.5.0. Each one's reconnect
+replaced the others' daemon, so rofi closed and the keys went offline.
+
+A second problem in the same place: a process whose binary was replaced on
+disk still hashes its old inode (=identity.rs= reads =/proc/self/exe=), so it
+counts as a different build and replaces the new daemon, and then
+=start_daemon= (=connect.rs:281=) cannot start its own, because
+=current_exe()= now names a deleted file.
+
+*Proposed rule.* The client compares itself (C) with the daemon (D) it
+reached. =D='s executable is read from =/proc/<peer pid>/exe= (same user;
+the peer pid is the kernel's, as today). In this order:
+1. *C is outdated:* =C='s own =/proc/self/exe= ends in " (deleted)". C never
+   replaces and never starts a daemon. It fails with: "this manifold (V, pid
+   N) was replaced on disk; restart it". =watch --json= sends that as an error
+   event and exits non-zero, so a consumer restarts it with the new binary.
+2. Same version, protocol and build: use it (today's path).
+3. *D is newer* (semver with pre-release: 0.5.0 < 0.5.1-dev < 0.5.1): never
+   replace. Fail with both versions and both executable paths, and say that
+   =manifold shutdown= switches by hand.
+4. *D is older*, or its hello cannot be read (a pre-hello build): replace, as
+   today.
+5. *Same version, different build:* replace only if =D='s executable is gone
+   from disk (" (deleted)": it was reinstalled since it started). If both
+   files exist (two installs, or a debug and a release build), never replace;
+   fail naming both paths.
+6. *A debug build never replaces a release daemon*, whatever the versions.
+   The hello gains a =profile= field (debug/release); a missing field is
+   release. A release client replaces a debug daemon only under rules 4-5.
+7. A client whose build id is =unknown= never replaces a daemon of the same
+   version.
+=manifold shutdown= stays explicit and stops any daemon.
+
+*Recorded for =doctor=:* the client that replaces or refuses appends one
+line (time, what it did, both versions, builds, executable paths and pids)
+to a small file in the state directory (0600, last 20 kept). =doctor= shows
+the last few. Tonight's fight would have read: "an outdated client 0.4.1
+(pid N, /home/…/manifold (deleted)) was refused".
+
+Note for release: processes already running the 0.4.1 or 0.5.0 binary keep
+the old rule until they restart. After installing 0.5.1, restart
+StreamController once.
+
+** M4. =doctor='s problem list grows with every item
+=engine.rs:32=, =:685=: =problems= is a set of strings that each hold the item
+id. One clashing describer or a bad =with= action adds one entry per file
+shown, up to 5,000 per browse, until reload, and =doctor= prints them all.
+This was true for action clashes in 0.4; describers make it likely.
+- Fix: key a problem by what clashed (the components and the property,
+  relation or action name), keep a count and one example item id. Bounded by
+  the number of components.
+- Test: the same clash on 1,000 items is one =doctor= line with the count.
+
+* Fix if it touches code you are already changing
+** L1. The "same value" shortcut in =merge= never fires for described items
+=engine.rs:304=: =old.same_value(&r.item)= compares the old row (already
+described: =size=, =mtime=, =mime=) with the new raw offer, so it is false
+for every file and the row is decorated again. Correct, only slower. Compare
+before describing (keep the raw value), or drop the shortcut. Matters more
+once M2 decorates rows as they enter the first N.
+
+** L2. Detail: a thread is started only to find the queue full
+=engine.rs:418-460=: =read_detail_later= spawns a thread first and only then
+asks for a slot; when 4 run and 8 wait it fails, rings the bell, and the
+watch's next look (one interval later) does the same. Bounded by the watch
+interval, so not a spin, but ask for the slot before spawning.
+
+** L3. Relation queries are uncancellable inside =act=
+=engine.rs:1543-1550=: =second_item= runs the relation with =Cancel::new()=.
+Fine for open-with (a few apps); pass a cancel when =act= gets one.
+
+** L4. rofi's actions page keys actions by index
+=rofi.rs:544= (=action:{n}=) and =:475= (the full item replaces the trimmed
+one). A selection made from the trimmed page after the full list arrived
+would name a different action. The window is one local round trip, so it
+is unlikely; keying by action id removes it.
+
+** L5. Small slips
+- =core/src/plugin.rs:416-425=: the =Describer= contract doc comment sits on
+  =enum Cached= (another doc comment was inserted between it and the trait),
+  so rustdoc shows the trait without its rules.
+- =query_relation=: =domain= "limits the answer" for a provider-answered
+  relation, but the core does not filter by it (only the provider could).
+  Apply it to what comes back, or say it is ignored.
+- A watch's diff compares whole items (=watch.rs:103-107=), actions included,
+  but the update carries a row, so a change in a non-default action sends an
+  unchanged-looking row. Harmless; compare rows.
+- OVERVIEW still says 0.5.0-dev and 0.4.1 last released.
+
+** Still open from 0.4
+L2 (usage rewrites the whole file on every act, =usage.rs:169-195=,
+confirmed unchanged). L4, L6, L7 not re-checked.
+
+* Tests
+- *T1:* =manifold/tests/lifecycle.rs:74= =alive()= treats a zombie as alive.
+  Use the =/proc/PID/stat= state check from =manifold/tests/cli.rs:198= (one
+  shared helper). It fails in any container whose PID 1 does not reap.
+- *Missing:* the M1 cases; a describer clash through =item=, =act= and watches;
+  the limit cases (top N unchanged with and without a limit, the rescue
+  inside the limit, a row entering the top N gets described, =more= vs
+  =partial=); the M3 rules each as a test with fake hellos and a deleted
+  executable.
+- *Good:* =core/tests/describers.rs= (every exit path described the same),
+  =core/tests/rows.rs= (one row shape over the wire), the cancel tests for
+  "opens" on both layers, the open-with/opens agreement test.
+
+* rofi
+From the code: list rows look as before (the location is built from =path=
+by the shared =files::location=); key 1 opens the page at once and fills
+actions and relations as =item= and =related= answer; relation rows
+("→ Folder") and the open-with pick page work as a =View::Related= with a
+back row; picking in a pair page sends =act= with =with=. No regression found
+by reading. Not run.
+
+* Decisions for Marcus
+1. *Should a describer step aside when the provider already set a value?*
+   After M1 a clash no longer costs actions, so the freedesktop describer's
+   courtesy (not setting =mime= or the icon when the provider did) could go,
+   making such a clash visible in =doctor=. Keeping it means the provider's
+   value always wins quietly.
+2. *rofi's page size and how it grows* (M2): visible lines plus margin, then
+   double when the active row nears the end? The builder proposes numbers.
+3. *Watches with no limit* (M2): stay unlimited by default (today's
+   behaviour), or get a default limit?
+4. *M3 rule 3:* an older client facing a newer daemon fails loudly. That
+   includes rofi left on an old install while a newer CLI runs. Loud failure,
+   or connect anyway when the protocol string matches?
