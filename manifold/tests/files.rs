@@ -244,6 +244,67 @@ fn a_file_is_typed_from_its_name_by_the_systems_mime_data_and_doctor_says_where_
 }
 
 #[test]
+fn a_file_lists_the_apps_that_open_it_from_the_cli_defaults_first() {
+    let w = World::new();
+    std::fs::create_dir_all(w.p("data/mime")).unwrap();
+    std::fs::write(w.p("data/mime/globs2"), "50:text/markdown:*.md\n").unwrap();
+    std::fs::write(w.p("data/mime/subclasses"), "text/markdown text/plain\n").unwrap();
+    for (id, name, mimes) in [
+        ("zed.desktop", "Zed", "text/markdown;"),
+        ("pager.desktop", "Pager", "text/plain;"),
+        ("image.desktop", "Image", "image/png;"),
+    ] {
+        std::fs::write(
+            w.p("data/applications").join(id),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec={id} %f\nMimeType={mimes}\n"
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(w.p("home/.config")).unwrap();
+    std::fs::write(
+        w.p("home/.config/mimeapps.list"),
+        "[Default Applications]\ntext/plain=pager.desktop;\n",
+    )
+    .unwrap();
+    let md = w.p("home/Documents/notes/todo.md");
+    let md = md.to_str().unwrap();
+
+    let listed = w.json(&["related", md, "--json"]);
+    let kinds: Vec<(&str, &str)> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["name"].as_str().unwrap(), r["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(kinds, [("folder", "stored"), ("open-with", "queried")]);
+
+    let apps = w.json(&["related", md, "open-with", "--json"]);
+    let ids: Vec<&str> = apps["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    // The default (for plain text, a kind of markdown) first, then the app that says markdown.
+    assert_eq!(ids, ["pager.desktop", "zed.desktop"]);
+    assert_eq!(apps["items"][0]["domain"], "apps");
+    // The long way round, and text narrows it.
+    let long = w.json(&[
+        "search",
+        "--scope",
+        md,
+        "--relation",
+        "open-with",
+        "ze",
+        "--json",
+    ]);
+    assert_eq!(long["items"][0]["id"], "zed.desktop");
+    assert_eq!(long["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn a_file_leads_to_its_folder_through_related_with_no_frontend() {
     let w = World::new();
     let file = w.p("home/Documents/notes/todo.md");

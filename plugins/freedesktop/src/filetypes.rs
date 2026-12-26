@@ -6,19 +6,19 @@
 //! from what the item is (a file or folder with a `path`), so a file another
 //! provider made is described the same way.
 
-use crate::mime::Mimes;
-use manifold_core::{Described, Describer, Item};
+use crate::desktop::Desktop;
+use manifold_core::{Described, Describer, Item, Relation};
 use manifold_domains::files::{self, prop};
 use std::path::Path;
 use std::sync::Arc;
 
 pub struct FileTypes {
-    mimes: Arc<Mimes>,
+    desktop: Arc<Desktop>,
 }
 
 impl FileTypes {
-    pub fn new(mimes: Arc<Mimes>) -> Self {
-        FileTypes { mimes }
+    pub fn new(desktop: Arc<Desktop>) -> Self {
+        FileTypes { desktop }
     }
 }
 
@@ -29,7 +29,7 @@ impl Describer for FileTypes {
 
     fn diagnose(&self) -> Vec<manifold_core::protocol::Check> {
         use manifold_core::protocol::Check;
-        let db = self.mimes.get();
+        let db = self.desktop.mimes.get();
         vec![if db.read.is_empty() {
             Check::missing(
                 "file types",
@@ -66,13 +66,23 @@ impl Describer for FileTypes {
         let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
             return said;
         };
-        let db = self.mimes.get();
+        let db = self.desktop.mimes.get();
         if let Some(mime) = db.guess(name) {
             if !item.properties.contains_key(prop::MIME) {
                 said = said.property(prop::MIME, mime);
             }
             if !own_icon {
                 said.icon = Some(crate::mime::MimeDb::icon_for(mime));
+            }
+            // Offered only where there is something to choose from.
+            if !item
+                .relations
+                .iter()
+                .any(|r| r.name == files::RELATION_OPEN_WITH)
+                && !self.desktop.state().handlers(&db, mime).is_empty()
+            {
+                said.relations
+                    .push(Relation::queried(files::RELATION_OPEN_WITH));
             }
         }
         said
@@ -82,15 +92,53 @@ impl Describer for FileTypes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mime::MimeDb;
+    use crate::env::Env;
 
-    fn types() -> FileTypes {
+    /// A private desktop: one `.rs` glob, two apps that open Rust and plain
+    /// text, a `mimeapps.list` choosing the second for Rust.
+    struct Rig {
+        _dir: tempfile::TempDir,
+        types: FileTypes,
+    }
+
+    fn rig() -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("mime")).unwrap();
-        std::fs::write(dir.path().join("mime/globs2"), "50:text/x-rust:*.rs\n").unwrap();
-        FileTypes::new(Arc::new(Mimes::new(MimeDb::load(&[dir
-            .path()
-            .to_path_buf()]))))
+        let (data, config) = (dir.path().join("data"), dir.path().join("config"));
+        std::fs::create_dir_all(data.join("mime")).unwrap();
+        std::fs::create_dir_all(data.join("applications")).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            data.join("mime/globs2"),
+            "50:text/x-rust:*.rs\n50:text/plain:*.txt\n50:image/png:*.png\n",
+        )
+        .unwrap();
+        std::fs::write(data.join("mime/subclasses"), "text/x-rust text/plain\n").unwrap();
+        for (id, name, mime) in [
+            ("edit.desktop", "Edit", "text/plain;"),
+            ("rusty.desktop", "Rusty", "text/x-rust;"),
+        ] {
+            std::fs::write(
+                data.join("applications").join(id),
+                format!("[Desktop Entry]\nType=Application\nName={name}\nExec={id} %f\nMimeType={mime}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            config.join("mimeapps.list"),
+            "[Default Applications]\ntext/x-rust=edit.desktop;\n",
+        )
+        .unwrap();
+        let env = Env {
+            xdg_data_home: Some(data.display().to_string()),
+            xdg_data_dirs: Some("/nonexistent".into()),
+            xdg_config_home: Some(config.display().to_string()),
+            xdg_config_dirs: Some("/nonexistent".into()),
+            ..Env::default()
+        };
+        Rig {
+            types: FileTypes::new(Desktop::new(env)),
+            _dir: dir,
+        }
     }
 
     fn file(path: &str) -> Item {
@@ -99,24 +147,36 @@ mod tests {
 
     #[test]
     fn a_file_says_its_type_and_icon_from_its_name() {
-        let said = types().listed(&file("/home/u/main.rs"));
+        let said = rig().types.listed(&file("/home/u/main.rs"));
         assert_eq!(said.properties["mime"].as_str(), Some("text/x-rust"));
         assert_eq!(said.icon.as_deref(), Some("text-x-rust"));
     }
 
     #[test]
+    fn a_file_with_apps_that_open_it_has_the_open_with_relation_and_one_without_does_not() {
+        let r = rig();
+        let said = r.types.listed(&file("/home/u/main.rs"));
+        assert_eq!(said.relations, [Relation::queried("open-with")]);
+        // A type no app opens (png): typed, but nothing to choose from.
+        let png = r.types.listed(&file("/home/u/a.png"));
+        assert_eq!(png.properties["mime"].as_str(), Some("image/png"));
+        assert!(png.relations.is_empty());
+    }
+
+    #[test]
     fn a_folder_has_a_folder_icon_and_no_type() {
         let folder = files::item("/home/u/src", "/home/u/src", None, "src", None, true);
-        let said = types().listed(&folder);
+        let said = rig().types.listed(&folder);
         assert_eq!(said.icon.as_deref(), Some("folder"));
-        assert!(said.properties.is_empty());
+        assert!(said.properties.is_empty() && said.relations.is_empty());
     }
 
     #[test]
     fn a_name_that_says_nothing_and_a_non_file_are_left_alone() {
-        assert!(types().listed(&file("/home/u/README")).is_empty());
+        let r = rig();
+        assert!(r.types.listed(&file("/home/u/README")).is_empty());
         assert!(
-            types()
+            r.types
                 .listed(&Item::new("a", "apps", "app", "A"))
                 .is_empty()
         );
@@ -126,11 +186,9 @@ mod tests {
     fn what_the_provider_set_is_not_claimed_again() {
         let mut item = file("/home/u/main.rs");
         item.icon = Some("mine".into());
-        item.properties.insert(
-            "mime".into(),
-            manifold_core::Item::new("a", "b", "c", "d").label.into(),
-        );
-        let said = types().listed(&item);
+        item.properties.insert("mime".into(), "x/y".into());
+        item.relations.push(Relation::queried("open-with"));
+        let said = rig().types.listed(&item);
         assert!(said.is_empty(), "{said:?}");
     }
 }

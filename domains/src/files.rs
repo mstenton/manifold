@@ -25,6 +25,10 @@ pub const ACTION_ENTER: &str = "enter";
 /// The relation from a file or folder to the folder containing it.
 pub const RELATION_FOLDER: &str = "folder";
 
+/// The relation from a file to the apps that can open it (queried: the apps
+/// provider answers it, a describer puts it on files that have any).
+pub const RELATION_OPEN_WITH: &str = "open-with";
+
 /// The properties of a file or folder item. `path` comes from whoever made
 /// the item; the rest are described on (listed tier) by whoever knows them.
 pub mod prop {

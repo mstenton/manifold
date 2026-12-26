@@ -9,6 +9,8 @@ pub struct Env {
     pub home: Option<PathBuf>,
     pub xdg_data_home: Option<String>,
     pub xdg_data_dirs: Option<String>,
+    pub xdg_config_home: Option<String>,
+    pub xdg_config_dirs: Option<String>,
     pub xdg_current_desktop: Option<String>,
     pub path: Option<String>,
     pub terminal: Option<String>,
@@ -25,6 +27,8 @@ impl Env {
             home: var("HOME").map(PathBuf::from),
             xdg_data_home: var("XDG_DATA_HOME"),
             xdg_data_dirs: var("XDG_DATA_DIRS"),
+            xdg_config_home: var("XDG_CONFIG_HOME"),
+            xdg_config_dirs: var("XDG_CONFIG_DIRS"),
             xdg_current_desktop: var("XDG_CURRENT_DESKTOP"),
             path: var("PATH"),
             terminal: var("TERMINAL"),
@@ -48,6 +52,22 @@ impl Env {
             .xdg_data_dirs
             .as_deref()
             .unwrap_or("/usr/local/share:/usr/share");
+        home_dir
+            .into_iter()
+            .chain(others.split(':').map(PathBuf::from))
+            .filter(|p| p.is_absolute())
+            .collect()
+    }
+
+    /// `$XDG_CONFIG_HOME` (default `~/.config`) then `$XDG_CONFIG_DIRS`
+    /// (default `/etc/xdg`); relative entries are ignored.
+    pub fn config_dirs(&self) -> Vec<PathBuf> {
+        let home_dir = self
+            .xdg_config_home
+            .as_ref()
+            .map(PathBuf::from)
+            .or_else(|| self.home.as_ref().map(|h| h.join(".config")));
+        let others = self.xdg_config_dirs.as_deref().unwrap_or("/etc/xdg");
         home_dir
             .into_iter()
             .chain(others.split(':').map(PathBuf::from))

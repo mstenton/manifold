@@ -29,6 +29,11 @@ pub struct Query {
     /// provider that declared it answers (`Answer::Provider`) is asked such a
     /// query; `scope` is then the item the relation starts from.
     pub relation: Option<String>,
+    /// With `relation`: the item it starts from, as a client sees it
+    /// (described: it carries what describers added, such as a file's
+    /// `mime`). A provider that answers a relation reads it here and never
+    /// has to find the item itself, which it may know nothing of.
+    pub origin: Option<std::sync::Arc<Item>>,
 }
 
 /// A relation a provider gives or answers, or a describer declares.

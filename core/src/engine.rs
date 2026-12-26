@@ -640,6 +640,7 @@ impl Engine {
             _ => (text, scope),
         };
         let mut followed: Option<(RelationSpec, Relation)> = None;
+        let mut origin: Option<Arc<Item>> = None;
         if relation.is_some() && scope.is_none() {
             return QueryOutcome {
                 error: Some("a relation starts from an item: give the scope".into()),
@@ -680,7 +681,10 @@ impl Engine {
             };
             if let Some(name) = relation {
                 match self.find_relation(&item, name) {
-                    Ok(found) => followed = Some(found),
+                    Ok(found) => {
+                        followed = Some(found);
+                        origin = Some(Arc::new(item.clone()));
+                    }
                     Err(e) => {
                         return QueryOutcome {
                             error: Some(e),
@@ -730,6 +734,7 @@ impl Engine {
             domain: domain.clone(),
             scope: scope.map(Into::into),
             relation: relation.map(Into::into),
+            origin,
         };
         let mut partial = false;
         let mut failure: Option<String> = None;
@@ -929,6 +934,7 @@ impl Engine {
             domain,
             scope,
             relation: q.relation.clone(),
+            origin: None,
         }
     }
 

@@ -18,6 +18,8 @@ pub struct Indexed {
     pub item: Item,
     /// Texts the fuzzy matcher tries (localised name, generic name, English name).
     pub names: Vec<String>,
+    /// The types the entry says it opens (`MimeType=`), as written.
+    pub mimes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -47,9 +49,11 @@ pub fn scan(env: &Env) -> Index {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let Some(app) = build_app(&id, &path, &desktop_entry::parse(&text), env) else {
+            let file = desktop_entry::parse(&text);
+            let Some(app) = build_app(&id, &path, &file, env) else {
                 continue;
             };
+            let mimes = file.entry.list("MimeType");
             let mut names = vec![app.name.clone()];
             if let Some(d) = &app.subtitle {
                 names.push(d.clone());
@@ -57,6 +61,7 @@ pub fn scan(env: &Env) -> Index {
             index.terminal_apps += usize::from(app.terminal);
             index.apps.push(Indexed {
                 names,
+                mimes,
                 item: app.into_item(),
             });
         }
