@@ -3,7 +3,7 @@
 //! them did, and the store holds them).
 
 use crate::capture::Lines;
-use crate::store::{Run, Store, now};
+use crate::store::{Run, Store};
 use manifold_core::protocol::Check;
 use manifold_core::{Bell, Cancel, Candidate, Item, Live, Prefix, Provider, Query, Sink, Watching};
 use manifold_domains::commands::{self as cmd, prop, state};
@@ -72,16 +72,6 @@ pub fn invocation_item(run: &Run) -> Item {
     item
 }
 
-/// "3 min ago", for how long ago something happened.
-fn ago(secs: u64) -> String {
-    match secs {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", secs / 60),
-        3600..=86_399 => format!("{} h ago", secs / 3600),
-        _ => format!("{} d ago", secs / 86_400),
-    }
-}
-
 fn prompt_item() -> Item {
     let mut item = Item::new(
         cmd::PROMPT_ID,
@@ -104,14 +94,16 @@ fn row(run: &Run, suffix: &str, label: String, detail: Option<String>) -> Item {
     item
 }
 
-/// The status of a run in a few words: `exited (0) after 3 s`.
+/// The status of a run in a few words: `exited (0) after 3 s`. A run that is
+/// still going says only "running": how long is the row's `started`, which a
+/// client turns into "running for 12 s" (an item holds no clock).
 fn status_text(run: &Run) -> String {
     let took = run
         .ended
         .map(|e| format!(" after {} s", e.saturating_sub(run.started)))
         .unwrap_or_default();
     match (run.state, run.exit_code) {
-        (state::RUNNING, _) => format!("running for {} s", now().saturating_sub(run.started)),
+        (state::RUNNING, _) => "running".to_string(),
         (s, Some(code)) if s != state::STOPPED => format!("{s} ({code}){took}"),
         (s, _) => format!("{s}{took}"),
     }
@@ -124,15 +116,22 @@ impl Commands {
     /// of the page whatever is typed (pinned); the output lines match.
     fn page(&self, run: &Run) -> Vec<Candidate> {
         let pinned = |item: Item, group: u32| Candidate::new(item).pinned().group(group);
-        let mut rows = vec![pinned(
-            row(
-                run,
-                "status",
-                status_text(run),
-                Some(format!("$ {}", run.line)),
-            ),
-            STATUS_GROUP,
-        )];
+        let mut status = row(
+            run,
+            "status",
+            status_text(run),
+            Some(format!("$ {}", run.line)),
+        );
+        status
+            .properties
+            .insert(prop::STATE.into(), run.state.into());
+        status
+            .properties
+            .insert(prop::STARTED.into(), run.started.into());
+        if let Some(ended) = run.ended {
+            status.properties.insert(prop::ENDED.into(), ended.into());
+        }
+        let mut rows = vec![pinned(status, STATUS_GROUP)];
         let Some(capture) = self.store.capture(&run.id) else {
             rows.push(pinned(
                 row(
@@ -267,7 +266,8 @@ impl Provider for Commands {
                 continue;
             }
             let mut item = cmd::command_item(&entry.line);
-            item.detail = Some(format!("run {}", ago(now().saturating_sub(entry.last))));
+            // When it ran is a number; the client says "3 min ago".
+            item.properties.insert(prop::LAST.into(), entry.last.into());
             rows.push(
                 Candidate::new(item)
                     .name(entry.line.clone())

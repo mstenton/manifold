@@ -26,7 +26,10 @@ impl Drop for World {
 
 impl World {
     fn new() -> Self {
-        let store = Arc::new(Store::default());
+        Self::with_store(Arc::new(Store::default()))
+    }
+
+    fn with_store(store: Arc<Store>) -> Self {
         let registry = register(
             Registry::new(),
             Settings {
@@ -179,4 +182,83 @@ fn a_run_that_lets_go_of_its_output_pipe_is_reported_when_it_does() {
         last.changed[0].item.properties
     );
     assert_eq!(prop(&last, "state").unwrap(), "exited");
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// An item's value must not change with time alone (the 0.4 rule: text that
+/// holds a clock is stale the moment it is sent, and every ring after the
+/// minute ticks over would report every history row as changed).
+#[test]
+fn remembered_commands_do_not_change_when_the_minute_ticks_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("commands.json");
+    // One command last run 58 seconds ago: "just now" now, "1 min ago" in 2 s.
+    let last = unix_now() - 58;
+    std::fs::write(
+        &file,
+        format!(r#"{{"commands":[{{"line":"echo old","last":{last}}}]}}"#),
+    )
+    .unwrap();
+    let w = World::with_store(Arc::new(Store::persistent(file)));
+    let (_h, rx) = w.watch(Target::Query(WatchQuery {
+        text: String::new(),
+        domain: Some("commands".into()),
+        scope: None,
+        order: Order::Stable,
+        literal: false,
+    }));
+    let first = next(&rx, 2).unwrap();
+    let old = first
+        .changed
+        .iter()
+        .find(|c| c.item.label == "echo old")
+        .expect("the remembered command is listed");
+    assert_eq!(old.item.properties["last"], last, "when, as a number");
+    // Let the minute tick over, then ring: a run starting and ending.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(unix_now() - last >= 60, "the minute did tick over");
+    w.start("sleep 0.2", "run");
+    let mut seen = 0;
+    while let Some(u) = next(&rx, 2) {
+        seen += 1;
+        assert!(
+            u.changed.iter().all(|c| c.item.label != "echo old"),
+            "the minute ticking over changed a remembered command: {u:?}"
+        );
+    }
+    assert!(seen >= 1, "the run was reported, so the daemon did look");
+}
+
+#[test]
+fn a_running_pages_status_row_does_not_change_while_it_runs() {
+    let w = World::new();
+    // Output arrives after a second (a ring), the run ends after two.
+    let outcome = w
+        .engine
+        .act(
+            "command:echo a; sleep 1.2; echo b; sleep 1.2",
+            Some("show"),
+            &Context::default(),
+        )
+        .unwrap();
+    let Outcome::Browse(run) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let (_h, rx) = w.watch(Target::Items(vec![format!("{run}#status")]));
+    let first = next(&rx, 2).unwrap();
+    assert_eq!(first.changed[0].item.label, "running");
+    assert_eq!(prop(&first, "state").unwrap(), "running");
+    assert!(prop(&first, "started").unwrap().is_u64());
+    let second = next(&rx, 6).expect("the end is reported");
+    assert_eq!(
+        prop(&second, "state").unwrap(),
+        "exited",
+        "the next change to the row is the run ending, not a second ticking: {second:?}"
+    );
 }

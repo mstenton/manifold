@@ -169,7 +169,7 @@ fn a_run_started_with_run_keeps_no_output_and_says_so_at_once() {
         start.elapsed() < Duration::from_secs(1),
         "must not wait for a run that keeps no output"
     );
-    assert!(labels(&items)[0].starts_with("running for"));
+    assert_eq!(labels(&items)[0], "running", "no clock in the text");
     assert!(labels(&items)[1].starts_with("No output was kept"));
     w.act_on(&run, "stop").unwrap();
 }

@@ -39,16 +39,16 @@ received one; before that, any other request is refused.
 
 #+name: request-hello
 #+begin_src json
-{"type":"hello","version":"0.4.0","protocol":"0-unstable.5","build":"3f2a9c01d4e5b678"}
+{"type":"hello","version":"0.4.0","protocol":"0-unstable.6","build":"3f2a9c01d4e5b678"}
 #+end_src
 
 #+name: response-hello
 #+begin_src json
-{"type":"hello","version":"0.4.0","protocol":"0-unstable.5","build":"3f2a9c01d4e5b678","pid":4242}
+{"type":"hello","version":"0.4.0","protocol":"0-unstable.6","build":"3f2a9c01d4e5b678","pid":4242}
 #+end_src
 
 - =version= is the package version; =protocol= is the string at the top of this
-  page (=0-unstable.5=); =build= identifies the exact executable (two builds of
+  page (=0-unstable.6=); =build= identifies the exact executable (two builds of
   one version differ), so a reinstall is noticed.
 - *The version rule.* The daemon and a client are the same only if version,
   protocol and build all match. The =manifold= command replaces a daemon that

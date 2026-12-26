@@ -69,6 +69,9 @@ properties), not because of which provider produced it.
 
 An expired id must never silently designate a different invocation.
 
+No item's text holds a clock. A value that changes with time alone is a number
+the client formats.
+
 ** The friend test                                                :invariant:
 On a common Linux distro, with none of my own tools installed, Manifold builds
 with one command and works with no config. A missing optional piece removes

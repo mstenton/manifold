@@ -93,7 +93,9 @@ fn a_run_is_remembered_in_the_state_file_and_survives_a_restart() {
             ("command".into(), "echo one".into())
         ]
     );
-    assert!(items[0].detail.as_deref().unwrap().starts_with("run "));
+    // When it ran is a number, not text ("3 min ago" is the client's to write).
+    assert!(items[0].detail.is_none());
+    assert!(items[0].properties["last"].as_u64().unwrap() > 1_000_000_000);
     // Each is a command item: it can be run again from here.
     assert_eq!(items[0].actions[0].id, "run");
 }

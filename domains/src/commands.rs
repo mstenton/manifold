@@ -4,7 +4,8 @@
 //! it. Item types:
 //! - `command`: a command line, arguments included, in the `command`
 //!   property. Its id is `command:<line>`, so the same line is always the same
-//!   item (typed once, remembered, rerun).
+//!   item (typed once, remembered, rerun). A remembered one also has `last`
+//!   (seconds since the epoch it last ran).
 //! - `invocation`: one run of a command, brought into being by the action that
 //!   started it (no provider discovered it). Properties: `command`, `state`
 //!   (`running`, `exited`, `failed`, `stopped`), `exit_code`, `pid`, `started`
@@ -13,7 +14,9 @@
 //!   to it means "the text is a command line".
 //!
 //! - `output-line`: a row of an invocation's output page (and its status row).
-//!   Ids are `<invocation id>#status` and `<invocation id>#<n>`.
+//!   Ids are `<invocation id>#status` and `<invocation id>#<n>`. The status row
+//!   has `state`, `started` and `ended` like the invocation, and its label says
+//!   only `running` while the run goes (no item's text holds a clock).
 //!
 //! Actions on a command: `run` (fire and forget, the default), `show` (run it
 //! and show its output when it ends) and `terminal` (run it in a terminal).
@@ -63,9 +66,24 @@ pub mod prop {
     pub const PID: &str = "pid";
     pub const STARTED: &str = "started";
     pub const ENDED: &str = "ended";
+    /// On a remembered command: when it was last run (seconds since the
+    /// epoch). A client works out "3 min ago" from it with [`super::ago`]; an
+    /// item never holds a clock in its text.
+    pub const LAST: &str = "last";
     /// True on an ended run that still holds the pipe its output is read from
     /// (something it started is still running), so it can still be stopped.
     pub const HOLDS_OUTPUT: &str = "holds_output";
+}
+
+/// "3 min ago": how long ago something happened, for a client to show from a
+/// number of seconds (items carry the time, never this text).
+pub fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
 }
 
 /// Whether an ended run still holds its output pipe (see [`prop::HOLDS_OUTPUT`]).

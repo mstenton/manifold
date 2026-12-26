@@ -183,7 +183,9 @@ finishes and leaves the running list, a file appears in a browsed folder) and
   keeps noise out by what it puts in the item: a metric is rounded to 0.1; a
   running run says =running= and carries =started=, because text that holds a
   clock is stale the moment it is sent (the rofi frontend writes "running for
-  12 s" itself, from =started=, when it draws the row). A new offer of an id
+  12 s" itself, from =started=, when it draws the row). The same holds for an
+  output page's status row (=running=, with =state= and =started=) and a
+  remembered command (=last=, a number; rofi writes "run 3 min ago"). A new offer of an id
   *replaces* the row, never adds one, and its actions are worked out again when
   its value changed.
 - *Who says when to look:* the provider declares, per watched id or query,
@@ -681,9 +683,11 @@ ordinary client and has no idea what an app or a file is.
   row's =data= is the item's id (=item:<id>=); rofi echoes it back, so a click acts
   on the item the user saw even if the list moved a moment later, and an id no
   longer listed does nothing. There are no headings.
-  A run that is still going is drawn "running for 12 s": the daemon's item says
-  only =running=, and the frontend works the seconds out from the run's =started=
-  when it draws the row (as the page was drawn, it does not tick).
+  A run that is still going is drawn "running for 12 s", on the list and on an
+  output page's status row: the daemon's item says only =running=, and the
+  frontend works the seconds out from the run's =started= when it draws the row
+  (as the page was drawn, it does not tick). A remembered command is drawn
+  "run 3 min ago" from its =last= the same way.
 - Return runs the default action. Done: the process exits, which closes rofi.
   Failed: the error shows as the page's message. A =browse= outcome shows that
   folder (prompt = its path, entry box cleared, typing filters inside); the last

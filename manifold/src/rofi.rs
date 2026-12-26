@@ -426,7 +426,7 @@ impl Frontend {
                         View::Search => tagged(item, detail.as_deref()),
                         _ => detail.unwrap_or_default(),
                     };
-                    lines.push(line(&item.label, Some(&tag), &key));
+                    lines.push(line(&shown_label(item, (self.clock)()), Some(&tag), &key));
                     self.rows.push((key, Row::Item(n)));
                 }
                 // The way up is only known when the query has finished.
@@ -474,19 +474,52 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// How long a run that is still going has been running, from its `started`
+/// property: the daemon's items hold no clock, so this frontend works the
+/// number out (an invocation says "running", and so does a page's status row).
+fn running_for(item: &Item, now: u64) -> Option<String> {
+    use manifold_domains::commands::{DOMAIN, TYPE_INVOCATION, TYPE_OUTPUT_LINE, prop, state};
+    let a_run =
+        item.domain == DOMAIN && [TYPE_INVOCATION, TYPE_OUTPUT_LINE].contains(&item.kind.as_str());
+    let running = item.properties.get(prop::STATE).and_then(|v| v.as_str()) == Some(state::RUNNING);
+    let started = item
+        .properties
+        .get(prop::STARTED)
+        .and_then(|v| v.as_u64())?;
+    (a_run && running).then(|| format!("running for {} s", now.saturating_sub(started)))
+}
+
 /// The text after an item's label as this frontend draws it. A run that is
-/// still going is "running for 12 s", worked out here from the run's `started`
-/// property: the daemon's item says only "running", so that it stays true until
-/// the run's state changes. Anything else shows the item's own detail.
+/// still going is "running for 12 s" (see [`running_for`]) and a remembered
+/// command says when it last ran ("run 3 min ago") from its `last` property.
+/// Anything else shows the item's own detail.
 fn shown_detail(item: &Item, now: u64) -> Option<String> {
-    use manifold_domains::commands::{DOMAIN, TYPE_INVOCATION, prop, state};
-    let running = item.domain == DOMAIN
-        && item.kind == TYPE_INVOCATION
-        && item.properties.get(prop::STATE).and_then(|v| v.as_str()) == Some(state::RUNNING);
-    if running && let Some(started) = item.properties.get(prop::STARTED).and_then(|v| v.as_u64()) {
-        return Some(format!("running for {} s", now.saturating_sub(started)));
+    use manifold_domains::commands::{DOMAIN, TYPE_COMMAND, TYPE_INVOCATION, ago, prop};
+    if item.kind == TYPE_INVOCATION
+        && let Some(text) = running_for(item, now)
+    {
+        return Some(text);
+    }
+    if item.domain == DOMAIN
+        && item.kind == TYPE_COMMAND
+        && let Some(last) = item.properties.get(prop::LAST).and_then(|v| v.as_u64())
+    {
+        return Some(format!("run {}", ago(now.saturating_sub(last))));
     }
     item.detail.clone()
+}
+
+/// An item's label as this frontend draws it: a page's status row reads
+/// "running for 12 s" while the run goes, from the clock here and the row's
+/// `started`. Any other label is the item's own.
+fn shown_label(item: &Item, now: u64) -> String {
+    use manifold_domains::commands::TYPE_OUTPUT_LINE;
+    if item.kind == TYPE_OUTPUT_LINE
+        && let Some(text) = running_for(item, now)
+    {
+        return text;
+    }
+    item.label.clone()
 }
 
 /// One row. `key` is what events echo back to us (see [`Event`]).
@@ -819,6 +852,50 @@ mod tests {
             shown_detail(&run("running", 1_000_000, "running"), 1_000_012).as_deref(),
             Some("running for 12 s")
         );
+    }
+
+    #[test]
+    fn a_pages_status_row_and_a_remembered_command_read_as_they_did_before_the_clock_left_the_items()
+     {
+        use manifold_domains::commands::{DOMAIN, TYPE_COMMAND, TYPE_OUTPUT_LINE, prop};
+        // The daemon's items say "running" and carry numbers; this frontend
+        // writes "running for 12 s" and "run 3 min ago" from them.
+        let mut status = Item::new("run:x#status", DOMAIN, TYPE_OUTPUT_LINE, "running");
+        status.detail = Some("$ sleep 30".into());
+        status
+            .properties
+            .insert(prop::STATE.into(), "running".into());
+        status
+            .properties
+            .insert(prop::STARTED.into(), 1_000_000.into());
+        let mut ended = Item::new(
+            "run:x#status",
+            DOMAIN,
+            TYPE_OUTPUT_LINE,
+            "exited (0) after 3 s",
+        );
+        ended.properties.insert(prop::STATE.into(), "exited".into());
+        ended
+            .properties
+            .insert(prop::STARTED.into(), 1_000_000.into());
+        let mut old = Item::new("command:ls", DOMAIN, TYPE_COMMAND, "ls");
+        old.properties
+            .insert(prop::LAST.into(), (1_000_012u64 - 190).into());
+        assert_eq!(shown_label(&status, 1_000_012), "running for 12 s");
+        assert_eq!(shown_label(&ended, 1_000_012), "exited (0) after 3 s");
+        assert_eq!(shown_label(&old, 1_000_012), "ls");
+        assert_eq!(
+            shown_detail(&old, 1_000_012).as_deref(),
+            Some("run 3 min ago")
+        );
+        let mut f = Frontend::new();
+        f.clock = || 1_000_012;
+        f.start();
+        let outs = f.daemon(results(1, vec![status, ended, old], true, None));
+        let p = page(&outs);
+        assert_eq!(texts(p)[0], "running for 12 s");
+        assert_eq!(texts(p)[1], "exited (0) after 3 s");
+        assert_eq!(tag(p, 2), "command · run 3 min ago");
     }
 
     #[test]
