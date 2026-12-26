@@ -564,3 +564,16 @@ What would bring it back, if you want that: stat only for the visible page
 =symlink= detail-tier (rows would then carry =ext=, =hidden=, =size= and =mime=,
 but =size= is a stat too, so this saves little). I did not do either.
 
+
+* Checks at the end
+Run on the final tree (all of 0.5.0-dev's steps committed):
+- =cargo fmt=, =cargo clippy --workspace --all-targets -- -D warnings=, and
+  rustdoc with =-D warnings=: clean.
+- =cargo test --workspace=, three runs in a row with nothing of mine left
+  running: 557 passed, 0 failed, each time.
+- =scripts/friend-test local= before each of the twelve commits: passed.
+- =scripts/friend-test= (Arch Linux latest, Debian 13 trixie, in containers):
+  both passed.
+- =scripts/bench=: see above; it does *not* meet "keystroke times no worse than
+  0.4.1", and the reason is written there.
+- Installed with =cargo install --path manifold --root ~/.local= (0.5.0-dev).
