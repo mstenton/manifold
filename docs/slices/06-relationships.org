@@ -1,0 +1,413 @@
+#+title: Slice 06: relationships and described items (0.5.0)
+#+date: [2026-12-26 Sat]
+
+Status: *plan, not built.* Nothing below exists yet. Waiting for Marcus's yes.
+
+Items today are made by one provider and know nothing about each other. 0.5
+adds one role, the *describer*, which adds properties and relations to an item
+from what it is; and *relations*, named links between items that a client can
+follow from the CLI as well as from rofi. Three relations prove it end to end:
+file → folder, file → apps that open it, app → files it opens.
+
+Read for this plan: =docs/reviews/relationships.org= (Marcus's decisions in it),
+=docs/reviews/item-detail.org= (brought onto main by this plan; the probe code
+stays on =research/item-detail=), =docs/reviews/0.4-code-review.org= (M2, M3,
+M5, D1, D3, D4, D7), and the code they point at.
+
+* What I found that differs from the design note
+Four places where measuring or reading changed the answer. Each is argued
+below; this is the list.
+1. *Relation targets do not go on the row.* Sending the folder's id on every
+   listed row costs 90 B an item (14%). Rows carry relation /names/ (about
+   20 B for two); =related= gives the targets. From outside, stored and queried
+   look the same, as the note wants, and it costs less than the note feared.
+2. *"opens" is neither "enumerate into the core" nor a count index.* The
+   core hands the files provider a /predicate over names/ and the provider
+   applies it inside its own search, before ranking. That is the enumeration
+   (no new provider call), it keeps the two plugins independent, and it holds
+   no state that can go stale. The mime-count index saves about 20 ms at the
+   size of =$HOME= and 0.1 ms in the folders that matter; section "Opens".
+3. *Describers must run before adapters*, on the rows a query keeps. The note
+   says "listed describers run on the rows a query keeps"; it does not say
+   that open-with is offered by an adapter that reads =mime=, so they have to.
+   =Merged::merge= already has the right spot (after ranking, before
+   =Engine::decorate=).
+4. *The file row's =detail= (the =~/…= folder) goes*, not only =properties.parent=.
+   It is the fourth copy of the path and costs 110 B. Clients show the
+   location from =path=. This is a visible change to rofi and the CLI's text
+   output, so it is a decision for you (last section).
+
+Two smaller ones. The filesystem provider needs no describer to add =size=,
+=mtime=, =mode=: it already builds items only for the 200 kept hits, so it adds
+them itself (cost measured: 0.5 ms for 199). The describers are freedesktop's
+(mime, icon, open-with, opens) and a file-detail one (content, tags, image
+size). That is two users for the role, which meets the rule. And the
+"indexed tier" in the note has no user in 0.5 (see Tiers).
+
+* Contracts
+** The describer (answers M2)
+#+begin_src rust
+pub trait Describer: Send + Sync {
+    fn name(&self) -> &str;
+    /// The query relations it may declare, with their labels and who answers.
+    fn relations(&self) -> Vec<RelationSpec>;
+    /// Listed tier: cheap, no I/O beyond what the item holds. Runs on rows a
+    /// query keeps, after ranking, before adapters.
+    fn listed(&self, item: &Item) -> Described { Described::default() }
+    /// Detail tier: may read files. Never on the request path; has a Cancel.
+    fn detail(&self, item: &Item, cancel: &Cancel) -> Described { Described::default() }
+    /// For a query relation answered by a filter (see Opens): the test.
+    fn filter(&self, item: &Item, relation: &str) -> Option<Filter> { None }
+}
+/// What a describer adds: properties, the =icon= if the item has none, relations.
+pub struct Described { properties, icon, relations: Vec<Relation> }
+#+end_src
+- It sees *only the provider's item* (domain, type, properties), never what
+  another describer added. Kept as =:hypothesis:= in FOUNDATION (the note's).
+- *One author.* Two describers setting one property (or the icon), or declaring
+  one relation name on an item, or a describer setting a property the provider
+  set, is a named error that skips the describer's contribution for that item
+  and says why in =doctor=. Not a panic, not first-wins. Replacement is
+  out of scope.
+- Registered by the binary like the others (=Registry::describer=). A plugin
+  that has none pays nothing.
+- *Tiers.* Listed and detail exist in 0.5. The note's "indexed tier" (things
+  decided when an index is built) has no user: mime-from-name is cheap enough
+  to run on kept rows (0.06 µs) and in a filter (below). I leave it out and
+  say so in the doc comment rather than build an empty hook.
+
+** Relations (answers M3, Q1, Q2)
+- =Item.relations: Vec<Relation>=, =Relation { name, target: Option<String> }=.
+  =target= is set for a *stored* relation, absent for a *queried* one. On the
+  wire a relation is its *name* (=["folder","open-with"]=); the =target= and
+  the human label live in core and come out of =related=. Measured (table
+  below): names cost about 20 B an item, full objects with the target 110 B.
+- Who gives them: the provider that made the item (the filesystem provider
+  gives =folder=; it knows) or a describer. Core keeps a table
+  =name → label, kind= from =RelationSpec= and from the providers' declarations.
+- *Following.* =Query= gains =relation: Option<String>= beside =scope=.
+  - stored: core resolves the target id through =Engine::item= and returns that
+    one item;
+  - query, answered by a provider: core sends =Query{scope: item, relation}=
+    only to providers that declared they answer that name
+    (=Provider::relations() -> &[&str]=, default none), so the other
+    providers are not asked and cannot misread it;
+  - query, answered by a filter: see Opens.
+  Result ranking, cap (=MAX_RESULTS=), order, =--json=, and watches work as for
+  any search; =WatchQuery= gains =relation= (the filter is rebuilt on each
+  evaluation, never stored).
+- *Q2: =scope= alone stays as it is.* It does not become a =contents= relation.
+  Scope is also what a prefix uses (=> df -h= is the query =df -h= scoped to the shell provider's item),
+  and those are not "contents" of anything; a relation name there would be a
+  fiction, and every folder row would carry an extra name. =scope= without
+  =relation= means "inside this item", as today; documented as such in
+  PROTOCOL.org.
+- CLI: =manifold related <id>= lists the item's relations (name, label, kind
+  stored/queried); =manifold related <id> <name>= follows one, taking =search='s
+  output options. =search --scope <id> --relation <name>= is the same request.
+- =properties.parent= is removed; =Provider::parent= stays for rofi's "up" row
+  this release (it asks for the folder of a scope, not of an item) and is a
+  candidate to retire once rofi's up row uses =related folder=. No new work for
+  it in 0.5.
+
+** Acting on a pair (answers Q3 and Q4)
+- *Q3.* =Action= gains =with: Option<String>=: the relation its second item
+  comes from. A first-class field, not a reserved param, because core must
+  read it to check the pair, and clients read it to know "this action needs a
+  pick". The adapter that offers =open-with= sets =with: "open-with"=.
+- Wire: =act= gains =with: <id>=. Core: refuse when the action has =with= and
+  none is given (the error names the relation and says =manifold related <id>
+  <relation>= lists the choices); refuse =with= for an action without one; then
+  run the relation (capped at =MAX_RESULTS=) and refuse a =with= that is not
+  among its answers (an action may not be pointed at an arbitrary item).
+  Only a relation answered by a provider can be named by an action: the check
+  would otherwise run a filter over a whole index. Core refuses to register
+  an action naming another kind.
+- *No "natural default" in 0.5.* Plain =open= keeps today's meaning (the
+  system's default handler through the open integrator, which already honours
+  mimeapps.list). =open-with= without =--with= is an error. A second way to
+  spell "open" would be a second thing to keep in step. Revisit if a client
+  wants "the default app, by id".
+- =Integrator::run= gains the related item: =run(item, action, with:
+  Option<&Item>, context)=. Mechanical in the shipped integrators; the ones
+  that ignore it say so in a one-line comment.
+- *Q4: the Exec template does not go on the wire.* The app item stays as thin
+  as it is. The freedesktop integrator looks the app up *by id in its own
+  index* (D3 makes that a hash lookup, not the linear scan it is now) and takes
+  the template from there (=exec::Template::expand(files)= exists since
+  0.4.1). An app item that is not one of its entries (a Lua provider's, say)
+  is not runnable with =open-with=: =can_run= says false, as for any action the
+  integrator does not know. The cost: apps from outside the freedesktop plugin
+  cannot be an open-with target until someone wants it, then =properties.argv=
+  is the fallback. Not built now.
+
+** Opens: the hard case (answers Q5)
+The question: "files this app opens" when the files index is in the filesystem
+plugin, the mime and handler knowledge is in freedesktop, and neither may
+depend on the other.
+
+*Measured* (this machine; release; medians; =~/Projects= has 1,005 files, the
+Dwarf Fortress folder 2,900, =$HOME= 416,471). Mime by name uses my own
+globs2 reader (aliases and the subclass walk, with =text/*= → =text/plain=);
+the apps' handled sets are expanded once per query, over the 167 distinct
+mimes. All through the real =Filesystem::search=, with a predicate in the
+loop. Text shown is what the user typed after choosing the app.
+
+| Where | chromium, text "" | emacs, "re" | mpv, text "" | no predicate, "re" |
+|-------+-------------------+-------------+--------------+---------------------|
+| ~/Projects | 0.21 ms (6) | 0.95 ms (200) | 0.10 ms (0) | 0.99 ms |
+| Dwarf Fortress | 0.88 ms (200) | 0.87 ms (200) | 0.80 ms (200) | 1.64 ms |
+| $HOME | 52 ms (200) | 120 ms (200) | 42 ms (200) | 382 ms |
+
+Counts in brackets are the rows kept. The two real folders are under a
+millisecond. At the size of the whole home the filter costs about 40 ms for
+the pass (13 ms of that is touching every name, which any search does); the
+query is dominated by ranking the text, which an index does not help.
+
+Isolated pieces (home): enumerate every name 13.4 ms; plus mime and the
+membership test 34 ms; plus building an id for each match 41–47 ms. A
+mime→positions index: build 36 ms, 2.1 MiB, lookup 0.002 ms; it is rebuilt
+with every walk promotion and the 60 s refresh, and the provider would have
+to hand the core positions into chunks it owns.
+
+*Choice: the predicate, not the index.* The index would make the pass about
+20 ms cheaper at =$HOME= scale, where the 40–150 ms is mostly ranking the text
+it still must do; it adds state that goes stale (the walk refreshes; the mime
+tables and mimeapps.list change), a provider API that exposes positions, and a
+generation key to invalidate it. The cost is that every "opens" query is a
+pass, which is 1 ms where the user has files. If a future query over a million
+files wants better, the index is the escape hatch and the measurements are
+here.
+
+*Shape.*
+- =Filter= is a type in core: a named, cheaply cloned =Arc<dyn Fn(&Sketch) ->
+  bool + Send + Sync>= with =Debug=. =Sketch= is what a provider can say about
+  an entry without building the item: =name: &str, kind: &str= (file/folder).
+- =Query= gains =filter: Option<Filter>=. A provider that can apply it from a
+  sketch does so inside its own loop, *before ranking*, so the cap and order
+  are of the matches (the filesystem provider: =name_of(rel)=, =is_dir=). A
+  provider that cannot ignores =filter= and core applies it to the built
+  items after (slower, correct). So "enumerating the files index" is not a new
+  call; it is =search= with a predicate.
+- A describer declares =RelationSpec { name: "opens", answer: Filter{domain:
+  "files"} }= and =filter(app, "opens")= returns the test: the app's handled
+  mime set, expanded down the subclass tree and aliases, built from the same
+  mime→apps index that answers open-with. Core, asked for =related <app>
+  opens=, builds =Query{domain: files, filter, text}= and ranks and caps as for
+  any search. The filesystem plugin never sees mimes; freedesktop never sees
+  the walk.
+- With empty text a plain file search keeps 10 recent ones; with a filter and
+  empty text it must give the best 200 matches, in the engine's existing total
+  order (shallower first, then name). Decide the rule at build; the cap says
+  =partial=, as any capped answer does.
+
+** Detail, and whether it can arrive live (answers Q6 and D4)
+- *Yes, for a watched item; not for every row of a list.* Detail is a cache
+  keyed by =(id, mtime, size)=, filled by a background worker, and ringing the
+  =Bell= when a value lands; the next evaluation of the watch sends it as
+  =changed=. No new message. Cold cost per file is 64–118 µs for a content
+  read and 283–795 µs for tags; 200 rows could be 24–160 ms of I/O, so lists
+  do not ask.
+- The request carries the tier: =item= (and =lookup=) return detail
+  properties when the describers are quick or run off-thread with the cancel
+  from 0.4.1 (the item is returned listed, and a second, richer answer
+  follows when it lands: for =manifold item <id> --watch= and for a client that
+  asks for =detail=). =watch --item <id> --detail= is the live form. A list
+  watch (=Target::Query=) never asks for detail. Ceiling: at most 4 detail
+  jobs running, 8 queued; a request that names an item cancels when its
+  connection does.
+- What detail gives files: content mime (=infer=, only when the name says
+  nothing: 35% of home), audio tags and duration (=lofty=), image size
+  (=imagesize=), and a run check for executables (exec bit, then ELF magic or
+  =#!= read from the first bytes; no crate). Where the cache lives: the file
+  describer's own, in the filesystem plugin, since it is file knowledge. It
+  holds a few thousand entries (about 100–200 B each) and drops the oldest.
+
+** Names (answers Q7)
+=Item.detail= → =subtitle= (JSON =subtitle=), =Provider::describe= → =rescue=
+(M5). "Detail" is the tier. The review's two names are the best I found; I
+looked for a better one for =rescue= (=readd=, =recall=) and none says "bring
+back a used item the query no longer finds" more directly. =Described=
+(the describer's return) does not collide.
+
+* Wire
+Measured with real =Item=/=Response= types and =serde_json=, files taken from
+this machine's home (every 2,000th file for 200 items; 20,010 for the browse),
+with local copies of the proposed fields. The "today" row carries one action
+(=open=) as a lower bound; rows after decoration carry more (see G).
+
+| Item shape (per row, 200 spread files) | B/item | message | build | parse |
+|----------------------------------------+--------+---------+-------+-------|
+| 0.4.1: id, path, parent, detail, 1 action | 635 | 127,066 | 0.05 ms | 0.26 ms |
+| A: add listed props (ext, hidden, size, mtime, mode, symlink, mime, icon) | 806 | 161,257 | 0.07 | 0.28 |
+| B: A, parent gone, folder as full relation objects (target on row) | 896 | 179,257 | 0.08 | 0.38 |
+| C: A, parent gone, relations as names | 722 | 144,478 | 0.07 | 0.28 |
+| D: C, display folder (detail) gone | 613 | 122,499 | 0.06 | 0.27 |
+| E: D, default action only, count of the rest (*proposed*) | 547 | 109,299 | 0.05 | 0.23 |
+| G: 3 actions and today's props (what two more actions alone cost) | 720 | 144,066 | 0.06 | 0.20 |
+
+Same, =~/Projects= (shorter paths): 0.4.1 410 → E 433 B/item (+6%).
+20,010-file browse: 0.4.1 12.77 MB, build 5.6 ms, parse 27.3 ms → E 10.94 MB,
+build 8.5 ms, parse 22.8 ms; B would be 17.96 MB and parse 80 ms.
+
+Read: with listed properties, two relation names, folder and display path
+gone, and default-action-only rows, a row is *smaller than today on deep
+paths* (547 vs 635) and 6% larger on short ones, while carrying nine more
+fields. Relation names cost about 20 B; carrying the target would cost 90
+more. (The note's 672→757 estimate matches A.) The 20,000-row browse is 14%
+smaller; serialising it is 3 ms slower, parsing 4 ms faster.
+
+Other wire changes:
+- =Item=: =relations: [name]=, =more_actions: n= (rows only; =item= returns the
+  whole list), =subtitle= for =detail=; =properties.parent= gone.
+- =Action=: =with=. =query=/=watch=: =relation=. =act=: =with=. New request
+  =related= (list relations of an item); new response for it.
+- Protocol string =0-unstable.6= → =0-unstable.7=, bumped once at the first
+  wire-changing step; later steps amend =.7= and PROTOCOL.org while 0.5 is
+  unreleased. CHANGELOG names each field and says plainly: =detail= is now
+  =subtitle=, =properties.parent= is gone, listed rows carry one action.
+
+* Clients
+** rofi (no regression)
+- A listed row: unchanged look. The location shown under a file is built
+  from =path= (with =~=) by rofi, and the CLI's human output does the same
+  (one shared function in =domains=). Rows with relations or more actions show
+  nothing new in the list.
+- The actions page (key 1) now asks =item <id>= for the full actions first
+  (listed rows hold only the default): one local round trip (under 1 ms), the
+  page opens when it answers; if it fails, the row's one action is shown.
+- On the actions page, after the actions, one row per relation: "→ Folder",
+  "→ Open with…". An action with =with= set (open-with) *is* that row: choosing
+  it opens a page of the relation's items (a =Query{scope, relation}=; a back
+  row, the usual text box filters it); picking an app sends =act= with =with=.
+  A relation with no action (=folder=, =opens=) opens a page of its items;
+  choosing one acts on it with its default action. State: =View::Related {
+  item, relation, action }=, beside =Inside= and =Actions=.
+- Tests drive the =Frontend= state machine as today; none of the existing ones
+  should change except those that read =detail= and =parent=.
+** CLI without rofi
+Every step's "try by hand" below is a CLI line. =related=, =act --with=,
+=search --scope --relation= are the whole open-with flow.
+** Human output of =list= and =watch= (rides along)
+Run times (=started=, =ended=, =last=) are formatted in the human (non-JSON)
+text the way rofi does (=running 4m=, =2h ago=), through the same =domains::ago=
+and =running_for=; =--json= stays raw numbers. Small, tested against a fixed
+clock.
+
+* Apps live and by id (D3)
+=DesktopEntries= gets an =id → entry= map beside the vector (=resolve= and the
+integrator's lookup become O(1)), reports =Live::Pushed= so a changed
+application shows up in a watch without a re-query, and its watcher also
+covers =mimeapps.list= (all the config dirs) and the =mime/= data dirs
+(=globs2=, =aliases=, =subclasses=, =mimeinfo.cache=). Any of them changing
+rebuilds the mime tables and the handler index and rings the bell. The mime
+→ apps index: for each mime, handlers in order: =mimeapps.list= default, then
+added associations, then =mimeinfo.cache=; minus removed associations.
+
+* Crates
+| Crate | For | Clean build | Stripped binary | New crates |
+|-------+-----+-------------+-----------------+------------|
+| none (own 40-line globs2 reader) | mime from name | 0 | ~ +10 KB | 0 |
+| =imagesize= | image size | +0.1 s | +43 KB | 1 |
+| =infer= | content mime when the name says none | +0.1 s | +88 KB | 5 |
+| =lofty= | audio tags and duration | +4.1 s | +976 KB | 18 |
+
+Numbers from =docs/reviews/item-detail.org= (a tiny binary beside Manifold's
+existing deps; baseline 4.5 s, 1.84 MB; Manifold itself is 7.4 MB unstripped).
+All together: +4.3 s to a clean build and about +1.1 MB on the binary
+(about 15%). Not added: =magic= (links =libmagic.so=, a new runtime dependency
+for the friend-test machines), =xdg-mime=, =mime_guess= (wrong names),
+=freedesktop-desktop-entry= (Manifold's own parser is faster), =procfs=,
+=image=. *=lofty= is the one expensive crate for the least-used feature*: see
+the decisions below. They enter in step 10 only.
+
+* FOUNDATION lines (added by me in step 2, once you say yes)
+Reworded from the note, with two changes: the one-author line also covers the
+icon and a describer against the provider, and the describers' blind spot is
+a hypothesis, not an invariant.
+- Concepts: "*Describer*: adds properties and relations to an item from what
+  it is (its domain, type and properties), never from which provider made it.
+  Adapters add actions; describers run before them and see only what the
+  provider made."
+- Concepts: "*Relation*: a named link from an item to other items. Stored
+  when the item itself knows the answer and it is one item or a small fixed
+  set; queried when the answer is derived, unbounded or ranked. From a
+  client's side the two are the same: list an item's relations, follow one,
+  get items."
+- Invariant, under "Items keep their meaning": "A property, an icon, and a
+  relation name each have one author per item. Two describers (or a describer
+  and the provider) claiming one is an error, never first-wins."
+- Invariant: "An action on two items takes its second item from a relation
+  that a provider answers; the core checks it is one the relation would give.
+  A client can always list the choices."
+- Hypothesis: "Describers see only the item as the provider made it. The first
+  describer that needs another's property forces a decision on ordering."
+
+* Order of work
+One commit each, =scripts/friend-test local= before each. "By hand" is what
+you can try after the step. Step 1 is a measurement; nothing is committed
+but numbers.
+1. *Baseline.* =scripts/bench= on 0.4.1 (the tag), numbers into this doc.
+   By hand: read them.
+2. *Names and FOUNDATION.* =Item.detail= → =subtitle=, =Provider::describe= →
+   =rescue=; FOUNDATION lines; protocol =.7=. By hand: =manifold search x
+   --json= shows =subtitle=.
+3. *Relations, stored.* =Item.relations=, the relation table, =Query.relation=,
+   =related= (request, CLI), the filesystem provider's =folder= (no more
+   =properties.parent=). rofi: relation rows on the actions page.
+   By hand: =manifold related ~/Projects/manifold/README.org folder=; the same
+   in rofi.
+4. *Wire diet.* Drop the file =subtitle= (clients build it from =path=);
+   listed rows carry the default action and =more_actions=; =item= returns all;
+   rofi fetches on key 1. Before/after rows from the table go in the doc,
+   measured on the real daemon too. By hand: =manifold search readme --json=
+   is smaller; the rofi list looks the same.
+5. *Listed properties.* The filesystem provider adds kind (=file=/=folder=
+   already), =ext=, =hidden=, =size=, =mtime=, =mode=, =symlink= on kept hits.
+   By hand: =manifold search readme --json=.
+6. *The describer.* Trait, registry, run in =merge= before decoration, the
+   clash rule with a test for each clash, =doctor= lists describers. The
+   freedesktop describer adds =mime= and =icon= (own globs2 reader, mime dirs).
+   By hand: =manifold item <file>= shows =mime=.
+7. *Apps by id, live, mime→apps index; =open-with= relation.* D3. The apps
+   provider answers =open-with= (defaults first). By hand:
+   =manifold related <file> open-with=, and installing a =.desktop= file shows
+   it in a running =watch=.
+8. *Acting on a pair.* =Action.with=, =act --with=, the core check,
+   =Integrator::run(with)=, the freedesktop open-with integrator, rofi's pick
+   page. By hand: =manifold act <file> open-with --with <app id>=; the wrong
+   app is refused with the reason.
+9. *Opens.* =Query.filter=, the filesystem predicate, =Describer::filter=. By
+   hand: =manifold related <app> opens=, with the Dwarf Fortress folder and
+   =$HOME= timings re-measured and entered in the doc.
+10. *Detail.* The file-detail describer, =item=/=lookup= with the tier, the
+    cache, =watch --item --detail=; =imagesize=, =infer=, =lofty=. By hand:
+    =manifold item <ogg file> --detail=; =watch --item --detail= shows tags
+    arrive as a =changed=.
+11. *Human output.* =list= and =watch= format run times.
+12. *Docs and release prep.* OVERVIEW rewritten, PROTOCOL.org, CHANGELOG 0.5.0
+    draft, =scripts/bench= after (keystroke times no worse than 0.4.1, or the
+    difference and the reason are written here), Arch and Debian containers.
+
+* Out of scope
+Ordered or dependent describers; replacing another describer's property;
+thumbnails; rename, move, trash; music; prompted input; the mime-count index;
+a =contents= relation; =properties.argv= app targets; a =limit= on queries
+(D1's other half; the cap still applies).
+
+* Done means
+fmt, clippy =-D warnings=, rustdoc clean; tests pass three runs with nothing
+left running; =friend-test local= before each commit and both containers at
+the end; =scripts/bench= before and after; OVERVIEW rewritten; PROTOCOL.org
+updated with the protocol string bumped; CHANGELOG 0.5.0 draft. You bump the
+version and tag.
+
+* Decisions I need from you
+1. *Drop the file row's =subtitle= (the =~/folder= text)?* It saves 110 B a row;
+   rofi and the CLI would build it from =path=. If you want the server to keep
+   sending it, rows are 657 B (still above today's 635 on deep paths).
+2. *=lofty=* (+976 KB, +4.1 s, 18 crates) for audio tags: yes, or leave tags
+   out of 0.5 (=infer= and =imagesize= alone are +131 KB, +0.2 s)?
+3. *=open-with= requires =--with=* and plain =open= stays the default-handler
+   path; no "natural default". Agreed?
+4. *Detail live for one watched item only*, not for list watches. Agreed?
