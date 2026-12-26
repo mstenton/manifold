@@ -74,7 +74,12 @@ impl Filesystem {
             .into_iter()
             .map(|root| {
                 let (ignores, bad) = rules::build(root, &settings.extra_ignore);
-                bad_patterns = bad;
+                // Every root's, once each (the same pattern is bad for all).
+                for pattern in bad {
+                    if !bad_patterns.contains(&pattern) {
+                        bad_patterns.push(pattern);
+                    }
+                }
                 RootIndex::start(
                     root.clone(),
                     ignores,

@@ -68,7 +68,7 @@ impl Usage {
     /// of plain counts).
     pub fn persistent(path: PathBuf) -> Self {
         let mut problem = None;
-        let entries = match std::fs::read_to_string(&path) {
+        let entries = match crate::persist::read_private(&path) {
             Ok(text) => match serde_json::from_str::<Stored>(&text) {
                 Ok(stored) => stored.into_entries(|| modified(&path)),
                 Err(e) => {

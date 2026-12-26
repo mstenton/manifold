@@ -60,7 +60,7 @@ impl History {
     /// History stored at `path`, loading what is there.
     pub fn persistent(path: PathBuf) -> Self {
         let mut problem = None;
-        let mut entries = match std::fs::read_to_string(&path) {
+        let mut entries = match manifold_core::persist::read_private(&path) {
             Ok(text) => match serde_json::from_str::<Stored>(&text) {
                 Ok(stored) => stored.commands,
                 Err(e) => {

@@ -787,6 +787,12 @@ mod tests {
         Unlock(locked)
     }
 
+    /// Whether this process reads a `chmod 000` folder (root does, and so does
+    /// anyone with CAP_DAC_OVERRIDE): then nothing is unreadable to count.
+    fn running_as_root(root: &Path) -> bool {
+        std::fs::read_dir(root.join("lock1")).is_ok()
+    }
+
     #[test]
     fn every_worker_count_indexes_what_the_0_3_3_walk_did() {
         let dir = tempfile::tempdir().unwrap();
@@ -818,7 +824,9 @@ mod tests {
             // The one deliberate difference: a folder that cannot be read,
             // exactly where the first pass stops, is counted now. 0.3.3 took
             // the error for one the first pass had already counted.
-            assert_eq!(unreadable, old_unreadable + 1, "{workers} workers");
+            if !running_as_root(&root) {
+                assert_eq!(unreadable, old_unreadable + 1, "{workers} workers");
+            }
         }
     }
 

@@ -17,6 +17,25 @@ use std::process::ExitCode;
 /// One shared meaning for the things on your desktop.
 ///
 /// The wire protocol and every --json output are UNSTABLE until 1.0.
+/// The shapes of `watch --json`, for `watch --help`: one JSON object per line.
+const WATCH_JSON: &str = r#"JSON events (with --json, one object per line on stdout):
+  {"event":"changed","seq":N,"id":"...","item":{...}}   an item is new, or its
+        value changed; "rank" is added for a ranked query's items
+  {"event":"removed","seq":N,"id":"..."}                an item is gone
+  {"event":"order","seq":N,"ids":["...",...]}           a query watch: the list's
+        order, best first, when it changed
+  {"event":"partial","seq":N,"partial":true|false}      the answer is (no longer)
+        a shortlist of what matched
+  {"event":"disconnected","reason":"..."}               the daemon was lost;
+        a new connection is being made
+  {"event":"reconnected"}                               connected again; what
+        was watched is sent afresh (changed/removed lines) before more changes
+  {"event":"error","message":"..."}                     the watch cannot go on;
+        the command then exits with status 1
+
+"seq" counts the watch's updates, from 1, and starts again after a reconnect.
+Without --json, connection events go to stderr and stdout holds the items only."#;
+
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -91,6 +110,7 @@ enum Command {
     /// The first lines are everything there is now; after that only what
     /// changes (a value, an item appearing or going away). Ctrl-C ends it. If
     /// the daemon restarts or hangs, it says so, reconnects and goes on.
+    #[command(after_long_help = WATCH_JSON)]
     Watch {
         /// Item ids to watch (from `list` or `search`).
         #[arg(conflicts_with_all = ["query", "domain", "scope"])]

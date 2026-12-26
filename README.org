@@ -19,7 +19,11 @@ from this directory:
 scripts/install        # manifold and manifold-rofi into ~/.local/bin
 scripts/install /usr/local   # or another prefix (may need sudo)
 #+end_src
-Make sure =~/.local/bin= is on your =PATH=. Run it again after pulling changes;
+Make sure =~/.local/bin= is on your =PATH=. Programs started from a desktop
+launcher, a panel or another GUI app often do not get your shell's =PATH=, so
+they will not find =manifold= there: give them the full path
+(=~/.local/bin/manifold=) or install under a prefix that is on the system
+=PATH= (=scripts/install /usr/local=). Run it again after pulling changes;
 the next =manifold= call replaces the running service by itself. The rofi
 frontend also needs rofi and the rofi-blocks plugin; =manifold doctor= says
 whether they are found. =scripts/friend-test= checks the install on clean Arch

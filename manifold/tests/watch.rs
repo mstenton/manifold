@@ -186,7 +186,14 @@ fn plain_output_is_readable_and_events_about_the_connection_stay_off_stdout() {
 #[test]
 fn a_runs_state_changing_is_reported_through_the_cli() {
     let w = World::new();
-    let act = w.manifold(&["act", "command:sleep 1; exit 3", "run"]);
+    // A run the test ends itself (not one that ends after a second, which a
+    // slow start of the watch can miss): it waits for a file, then fails.
+    let gate = w.p("gate");
+    let line = format!(
+        "command:while [ ! -f {} ]; do sleep 0.05; done; exit 3",
+        gate.display()
+    );
+    let act = w.manifold(&["act", &line, "run"]);
     assert!(
         act.status.success(),
         "{}",
@@ -206,6 +213,7 @@ fn a_runs_state_changing_is_reported_through_the_cli() {
     let watch = w.watch(&["--json", "--interval", "100ms", &run]);
     let first = watch.json(10);
     assert_eq!(first["item"]["properties"]["state"], "running");
+    std::fs::write(&gate, "").unwrap();
     let ended = watch.json(10);
     assert_eq!(ended["id"], run.as_str());
     assert_eq!(ended["item"]["properties"]["state"], "failed");

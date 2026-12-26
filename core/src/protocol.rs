@@ -116,7 +116,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         literal: bool,
     },
-    /// `action` defaults to the item's first action.
+    /// `action` defaults to the item's default action (the one it declares as
+    /// default; an item with none needs `action` named).
     Act {
         id: u64,
         item: String,

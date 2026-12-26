@@ -6,8 +6,8 @@ This describes the system as it is *now*. When the code changes in a way that
 makes a line here false, the same change fixes the line. Words like "item",
 "provider" and "integrator" are defined in [[file:docs/FOUNDATION.org][FOUNDATION.org]].
 
-Status: the code is 0.4.0-dev (slice 05: live items) pending release; the last
-tagged release is 0.3.4. Manifold finds apps and files and runs shell commands,
+Status: the code is 0.4.1-dev, a patch on 0.4.0 (slice 05: live items), which
+is the last tagged release. Manifold finds apps and files and runs shell commands,
 and lets you launch, open, browse and run them from the command line or from
 rofi, in one list ranked by how well each result matches what you typed (see
 Ranking). Type =>= and a command line to run it (see Commands). It also knows a
@@ -248,7 +248,7 @@ including subdirectories (=kde/x.desktop= becomes id =kde-x.desktop=).
 
 =launch= runs the app's =argv= through the process integrator: its own session,
 stdio on =/dev/null=, working directory =$HOME=, reaped by a small thread, the
-*daemon's* environment. Closing a frontend never kills a launched app. Apps with
+*client's* environment when the act sent one (see Context), else the daemon's. Closing a frontend never kills a launched app. Apps with
 =Terminal=true= run in a terminal chosen from: =settings.terminal=, =$TERMINAL=,
 =xdg-terminal-exec=, then =x-terminal-emulator, kitty, alacritty, foot,
 wezterm, gnome-terminal, konsole, xfce4-terminal, xterm=, each with its own

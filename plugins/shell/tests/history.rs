@@ -223,3 +223,18 @@ fn showing_a_command_is_a_use_of_it_but_an_invocations_own_actions_are_not() {
     assert_eq!(usage.entries(), used, "no entry was added for the run");
     assert_eq!(usage.frecency(&run_id), 0.0);
 }
+
+#[test]
+fn the_history_file_is_private_and_an_old_readable_one_is_tightened_on_load() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("commands.json");
+    // An older version left it readable by everyone.
+    std::fs::write(&file, r#"{"commands":[{"line":"echo old","last":1}]}"#).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (e, store) = engine(&file, Arc::new(Usage::in_memory()));
+    assert_eq!(mode(&file), 0o600, "tightened as it was loaded");
+    run(&e, &store, "echo new");
+    assert_eq!(mode(&file), 0o600, "and written back private");
+}
