@@ -39,16 +39,16 @@ received one; before that, any other request is refused.
 
 #+name: request-hello
 #+begin_src json
-{"type":"hello","version":"0.4.0","protocol":"0-unstable.6","build":"3f2a9c01d4e5b678"}
+{"type":"hello","version":"0.4.0","protocol":"0-unstable.7","build":"3f2a9c01d4e5b678"}
 #+end_src
 
 #+name: response-hello
 #+begin_src json
-{"type":"hello","version":"0.4.0","protocol":"0-unstable.6","build":"3f2a9c01d4e5b678","pid":4242}
+{"type":"hello","version":"0.4.0","protocol":"0-unstable.7","build":"3f2a9c01d4e5b678","pid":4242}
 #+end_src
 
 - =version= is the package version; =protocol= is the string at the top of this
-  page (=0-unstable.6=); =build= identifies the exact executable (two builds of
+  page (=0-unstable.7=); =build= identifies the exact executable (two builds of
   one version differ), so a reinstall is noticed.
 - *The version rule.* The daemon and a client are the same only if version,
   protocol and build all match. The =manifold= command replaces a daemon that
@@ -373,7 +373,7 @@ CPU sensor.
 #+end_src
 
 - =changed= holds each item that is new *or whose value changed* (its label,
-  detail, properties or actions differ from what you were last told), whole,
+  subtitle, properties or actions differ from what you were last told), whole,
   with its actions. With a =ranked= query it carries the item's =rank= too.
 - =removed= lists ids that were there and are not any more (a run left the
   list, a file was deleted, a sensor went away). An id that comes back is
@@ -390,7 +390,7 @@ while the list is cut short, as for =results=. Show the order as sent.
 
 #+name: response-update-query
 #+begin_src json
-{"type":"update","watch":2,"seq":1,"changed":[{"item":{"id":"run:ab12-1","domain":"commands","type":"invocation","label":"sleep 30","detail":"running","properties":{"command":"sleep 30","pid":4300,"started":1766138000,"state":"running"},"actions":[{"id":"show","label":"Show output","default":true},{"id":"stop","label":"Stop","counts_as_use":false}]}}],"order":["run:ab12-1"]}
+{"type":"update","watch":2,"seq":1,"changed":[{"item":{"id":"run:ab12-1","domain":"commands","type":"invocation","label":"sleep 30","subtitle":"running","properties":{"command":"sleep 30","pid":4300,"started":1766138000,"state":"running"},"actions":[{"id":"show","label":"Show output","default":true},{"id":"stop","label":"Stop","counts_as_use":false}]}}],"order":["run:ab12-1"]}
 #+end_src
 
 *Ending a watch.* =unwatch= answers with an =act_result=; an unknown number is

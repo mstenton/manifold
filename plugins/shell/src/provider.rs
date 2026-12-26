@@ -50,7 +50,7 @@ pub fn invocation_item(run: &Run) -> Item {
     // No clock in a running run's text: an item says the same thing until it
     // changes (a watcher would hold a stale number otherwise). How long it has
     // run is `started`; a frontend that wants "running for 12 s" works it out.
-    item.detail = Some(match (run.state, run.exit_code) {
+    item.subtitle = Some(match (run.state, run.exit_code) {
         (state::RUNNING, _) => "running".to_string(),
         (s, Some(code)) if s != state::STOPPED => format!("{s} ({code})"),
         (s, _) => s.to_string(),
@@ -79,7 +79,7 @@ fn prompt_item() -> Item {
         cmd::TYPE_PROMPT,
         "Run a command",
     );
-    item.detail = Some("type a command line".into());
+    item.subtitle = Some("type a command line".into());
     item
 }
 
@@ -90,7 +90,7 @@ fn row(run: &Run, suffix: &str, label: String, detail: Option<String>) -> Item {
         cmd::TYPE_OUTPUT_LINE,
         if label.is_empty() { " ".into() } else { label },
     );
-    item.detail = detail;
+    item.subtitle = detail;
     item
 }
 
@@ -240,7 +240,7 @@ impl Provider for Commands {
             && cmd::line_of_id(&cmd::command_id(&query.text)).is_some()
         {
             let mut typed = cmd::command_item(&query.text);
-            typed.detail = Some("run".into());
+            typed.subtitle = Some("run".into());
             rows.push(Candidate::new(typed).name(query.text.trim()).group(TYPED));
         }
         let searching = !query.text.trim().is_empty();

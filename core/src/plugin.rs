@@ -256,7 +256,7 @@ pub trait Provider: Send + Sync {
     /// that returns everything it has (apps) needs no rescue, and one whose
     /// plain search offers nothing (the commands prompt) must not have its
     /// items appear in it.
-    fn describe(&self, _id: &str) -> Option<Candidate> {
+    fn rescue(&self, _id: &str) -> Option<Candidate> {
         None
     }
     /// Places this provider offers as standing scopes (a query's `scope` can

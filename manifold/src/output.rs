@@ -124,8 +124,8 @@ pub fn item(id: &str, item: Option<&manifold_core::Item>, json: bool) {
         (Some(item), false) => {
             println!("{}  ({} {})", item.label, item.domain, item.kind);
             println!("id: {}", item.id);
-            if let Some(detail) = &item.detail {
-                println!("detail: {detail}");
+            if let Some(subtitle) = &item.subtitle {
+                println!("subtitle: {subtitle}");
             }
             for a in &item.actions {
                 println!("action: {}  {}", a.id, a.label);

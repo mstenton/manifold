@@ -167,7 +167,7 @@ fn names_are_localised_and_extra_actions_are_offered() {
     env.lang = Some("de_DE.UTF-8".into());
     let items = list(&w.engine(env), "");
     assert_eq!(items[0].label, "Dateien");
-    assert_eq!(items[0].detail.as_deref(), Some("Browse"));
+    assert_eq!(items[0].subtitle.as_deref(), Some("Browse"));
     let actions: Vec<_> = items[0].actions.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(actions, ["launch", "action:win"]);
     // The English name still matches when the locale is German.

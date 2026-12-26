@@ -51,7 +51,7 @@ pub fn scan(env: &Env) -> Index {
                 continue;
             };
             let mut names = vec![app.name.clone()];
-            if let Some(d) = &app.detail {
+            if let Some(d) = &app.subtitle {
                 names.push(d.clone());
             }
             index.terminal_apps += usize::from(app.terminal);
@@ -146,7 +146,7 @@ pub fn build_app(id: &str, path: &Path, file: &DesktopFile, env: &Env) -> Option
     Some(App {
         id: id.to_string(),
         name,
-        detail: e
+        subtitle: e
             .localized("Comment", &locales)
             .or_else(|| e.localized("GenericName", &locales))
             .map(String::from),

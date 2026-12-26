@@ -321,7 +321,7 @@ impl Provider for Filesystem {
         }
     }
 
-    fn describe(&self, id: &str) -> Option<Candidate> {
+    fn rescue(&self, id: &str) -> Option<Candidate> {
         let path = Path::new(id);
         if !path.is_absolute() {
             return None;

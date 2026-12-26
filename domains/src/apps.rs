@@ -32,7 +32,7 @@ pub mod prop {
 pub struct App {
     pub id: String,
     pub name: String,
-    pub detail: Option<String>,
+    pub subtitle: Option<String>,
     pub icon: Option<String>,
     pub argv: Vec<String>,
     pub terminal: bool,
@@ -50,7 +50,7 @@ impl App {
     /// The item a client sees. The only place the property layout is written.
     pub fn into_item(self) -> Item {
         let mut item = Item::new(self.id, DOMAIN, TYPE_APP, self.name);
-        item.detail = self.detail;
+        item.subtitle = self.subtitle;
         item.icon = self.icon;
         item.properties.insert(prop::ARGV.into(), json!(self.argv));
         item.properties
@@ -162,7 +162,7 @@ mod tests {
         App {
             id: "demo.desktop".into(),
             name: "Demo".into(),
-            detail: None,
+            subtitle: None,
             icon: Some("demo".into()),
             argv: vec!["demo".into(), "--fast".into()],
             terminal: true,

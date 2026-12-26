@@ -82,7 +82,7 @@ fn the_four_metrics_say_what_they_are_and_nothing_about_how_to_draw_them() {
         assert_eq!(i.domain, metrics::DOMAIN);
         assert_eq!(i.kind, metrics::TYPE_METRIC);
         assert!(
-            i.detail.is_none() && i.icon.is_none() && i.actions.is_empty(),
+            i.subtitle.is_none() && i.icon.is_none() && i.actions.is_empty(),
             "{i:?}"
         );
     }

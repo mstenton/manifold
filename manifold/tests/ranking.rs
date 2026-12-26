@@ -150,7 +150,7 @@ impl World {
                     .map(|i| Item {
                         kind: i["type"].as_str().unwrap().into(),
                         label: i["label"].as_str().unwrap().into(),
-                        detail: i["detail"].as_str().unwrap_or("").into(),
+                        detail: i["subtitle"].as_str().unwrap_or("").into(),
                     })
                     .collect();
             }

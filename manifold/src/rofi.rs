@@ -506,7 +506,7 @@ fn shown_detail(item: &Item, now: u64) -> Option<String> {
     {
         return Some(format!("run {}", ago(now.saturating_sub(last))));
     }
-    item.detail.clone()
+    item.subtitle.clone()
 }
 
 /// An item's label as this frontend draws it: a page's status row reads
@@ -807,7 +807,7 @@ mod tests {
         let mut f = Frontend::new();
         f.start();
         let mut tricky = item("t", "R&D <b> \"x\"");
-        tricky.detail = Some("~/a&b".into());
+        tricky.subtitle = Some("~/a&b".into());
         let outs = f.daemon(results(1, vec![tricky, item("b", "Beta")], true, None));
         let p = page(&outs);
         assert_eq!(texts(p)[0], "R&amp;D &lt;b&gt; &quot;x&quot;");
@@ -823,7 +823,7 @@ mod tests {
         use manifold_domains::commands::{DOMAIN, TYPE_INVOCATION, prop};
         let run = |state: &str, started: u64, detail: &str| {
             let mut i = Item::new("run:x", DOMAIN, TYPE_INVOCATION, "sleep 30");
-            i.detail = Some(detail.into());
+            i.subtitle = Some(detail.into());
             i.properties.insert(prop::STATE.into(), state.into());
             i.properties.insert(prop::STARTED.into(), started.into());
             i
@@ -861,7 +861,7 @@ mod tests {
         // The daemon's items say "running" and carry numbers; this frontend
         // writes "running for 12 s" and "run 3 min ago" from them.
         let mut status = Item::new("run:x#status", DOMAIN, TYPE_OUTPUT_LINE, "running");
-        status.detail = Some("$ sleep 30".into());
+        status.subtitle = Some("$ sleep 30".into());
         status
             .properties
             .insert(prop::STATE.into(), "running".into());

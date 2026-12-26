@@ -47,12 +47,12 @@ pub fn item(
     path: &str,
     parent: Option<&str>,
     label: &str,
-    detail: Option<String>,
+    subtitle: Option<String>,
     folder: bool,
 ) -> Item {
     let kind = if folder { TYPE_FOLDER } else { TYPE_FILE };
     let mut item = Item::new(id, DOMAIN, kind, label);
-    item.detail = detail;
+    item.subtitle = subtitle;
     item.properties
         .insert(prop::PATH.into(), Value::String(path.into()));
     if let Some(parent) = parent {

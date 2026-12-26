@@ -31,6 +31,13 @@ show that a role is wrong; propose the change in its slice doc.  :hypothesis:
   walk, a Lua script).
 - *Adapter*: contributes actions, offered because of what an item is, never
   because of which provider made it.
+- *Describer*: adds properties and relations to an item from what it is (its
+  domain, type and properties), never from which provider made it. Adapters
+  add actions; describers run before them and see only what the provider made.
+- *Relation*: a named link from an item to other items. Stored when the item
+  itself knows the answer and it is one item or a small fixed set; queried when
+  the answer is derived, unbounded or ranked. From a client's side the two are
+  the same: list an item's relations, follow one, get items.
 - *Integrator*: connects Manifold to something outside it to carry an action
   out (xdg-open, a terminal emulator, MPD). "Backend" means an integrator.
 - *Core*: coordinates providers, adapters and integrators. See the
@@ -72,6 +79,17 @@ An expired id must never silently designate a different invocation.
 No item's text holds a clock. A value that changes with time alone is a number
 the client formats.
 
+A property, an icon and a relation name each have one author per item. Two
+describers (or a describer and the provider) claiming one is an error, never
+first-wins. So is a relation name answered by two providers.
+
+An action on two items takes its second item from a relation that a provider
+answers; the core checks it is one the relation would give. A client can always
+list the choices.
+
+Every path by which an item leaves the core (query rows, =item=, =related=,
+watch updates, a rescued used item) gives it the same described properties.
+
 ** The friend test                                                :invariant:
 On a common Linux distro, with none of my own tools installed, Manifold builds
 with one command and works with no config. A missing optional piece removes
@@ -91,6 +109,11 @@ state and lifecycle. The first CLI call starts it if it isn't running.
 ** Extensions are equals                                         :hypothesis:
 Lua and external process plugins are the extension paths. First-party
 features get no privileged access that an extension couldn't also have.
+
+** Describers see only the provider's item                    :hypothesis:
+A describer sees the item as the provider made it, not what another describer
+added. The first describer that needs another's property forces a decision on
+ordering.
 
 * Ideas
 

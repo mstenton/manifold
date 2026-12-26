@@ -219,7 +219,7 @@ impl Out {
 /// The words after the id: the label, its detail, and its value if it has one.
 pub fn describe(item: &Item) -> String {
     let mut text = item.label.clone();
-    if let Some(detail) = item.detail.as_deref().filter(|d| !d.is_empty()) {
+    if let Some(detail) = item.subtitle.as_deref().filter(|d| !d.is_empty()) {
         text.push_str(&format!("  ({detail})"));
     }
     if let Some(value) = item.properties.get("value") {
@@ -474,7 +474,7 @@ mod tests {
         item.properties.insert("unit".into(), "bytes".into());
         assert_eq!(describe(&item), "Thing  4096 bytes");
         item.properties.remove("value");
-        item.detail = Some("running".into());
+        item.subtitle = Some("running".into());
         assert_eq!(describe(&item), "Thing  (running)");
     }
 }

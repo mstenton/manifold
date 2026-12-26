@@ -128,7 +128,7 @@ fn the_top_level_lists_folders_first_and_hides_dotfiles_and_broken_links() {
     assert_eq!(items[1].kind, "folder");
     assert_eq!(items[3].kind, "file");
     assert_eq!(items[3].id, h.p("zeta.txt").to_str().unwrap());
-    assert_eq!(items[3].detail.as_deref(), Some("~"));
+    assert_eq!(items[3].subtitle.as_deref(), Some("~"));
     let projects = &items[2];
     assert_eq!(
         projects.properties["path"],
@@ -166,7 +166,7 @@ fn browsing_inside_a_folder_filters_children_and_shows_dotfiles_only_when_asked(
     assert_eq!(labels(&items), ["manifold", "web"]);
     assert_eq!(outcome.parent.as_deref(), Some(home));
     // The detail says where we are, with ~.
-    assert_eq!(items[0].detail.as_deref(), Some("~/Projects"));
+    assert_eq!(items[0].subtitle.as_deref(), Some("~/Projects"));
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn search_finds_nested_files_fuzzily_including_dotfiles() {
     assert!(r.search("zzzzqq").is_empty());
     // The folder's own path is shown, relative to home.
     let (items, _) = r.query(None, "todo.md");
-    assert_eq!(items[0].detail.as_deref(), Some("~/Documents/notes"));
+    assert_eq!(items[0].subtitle.as_deref(), Some("~/Documents/notes"));
 }
 
 #[test]
@@ -695,10 +695,10 @@ fn a_used_id_that_is_gone_outside_every_root_or_ignored_is_skipped() {
     // And describe says so directly.
     use manifold_core::Provider;
     for p in &used {
-        assert!(r.fs.describe(p.to_str().unwrap()).is_none(), "{p:?}");
+        assert!(r.fs.rescue(p.to_str().unwrap()).is_none(), "{p:?}");
     }
     assert!(
-        r.fs.describe(h.p("bulk/item-live.txt").to_str().unwrap())
+        r.fs.rescue(h.p("bulk/item-live.txt").to_str().unwrap())
             .is_some()
     );
 }

@@ -18,7 +18,7 @@ pub struct Item {
     pub kind: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
+    pub subtitle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(default)]
@@ -39,7 +39,7 @@ impl Item {
             domain: domain.into(),
             kind: kind.into(),
             label: label.into(),
-            detail: None,
+            subtitle: None,
             icon: None,
             properties: Map::new(),
             actions: Vec::new(),
@@ -47,7 +47,7 @@ impl Item {
     }
 
     /// Whether `other` says the same thing as this item: everything a provider
-    /// supplies (id, domain, type, label, detail, icon, properties). Actions are
+    /// supplies (id, domain, type, label, subtitle, icon, properties). Actions are
     /// not compared: the core adds them, so they follow from the rest. The core
     /// uses this to tell that an item's value changed while its id stayed.
     pub fn same_value(&self, other: &Item) -> bool {
@@ -55,7 +55,7 @@ impl Item {
             && self.domain == other.domain
             && self.kind == other.kind
             && self.label == other.label
-            && self.detail == other.detail
+            && self.subtitle == other.subtitle
             && self.icon == other.icon
             && self.properties == other.properties
     }

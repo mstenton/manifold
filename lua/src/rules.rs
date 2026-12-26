@@ -95,7 +95,7 @@ fn value_of(item: &Item, terminal: Option<&str>, name: &str) -> Option<String> {
         "terminal" => return terminal.map(String::from),
         "id" => return Some(item.id.clone()),
         "label" => return Some(item.label.clone()),
-        "detail" => return item.detail.clone(),
+        "subtitle" | "detail" => return item.subtitle.clone(),
         _ => {}
     }
     match item.properties.get(name)? {

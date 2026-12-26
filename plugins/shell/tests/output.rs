@@ -108,7 +108,7 @@ fn show_returns_the_run_and_its_page_has_status_then_output_in_order_stderr_incl
     assert_eq!(&l[1..], ["one", "two", "three"], "{l:?}");
     assert!(items.iter().all(|i| i.kind == "output-line"));
     assert_eq!(
-        items[0].detail.as_deref(),
+        items[0].subtitle.as_deref(),
         Some("$ echo one; echo two 1>&2; echo three")
     );
     assert_eq!(

@@ -10,7 +10,7 @@ use crate::model::{Context, Item};
 use serde::{Deserialize, Serialize};
 
 /// Protocol name and stability marker, exchanged in every hello.
-pub const PROTOCOL: &str = "0-unstable.6";
+pub const PROTOCOL: &str = "0-unstable.7";
 
 /// The longest request line the daemon reads, in bytes (without the newline).
 /// A longer one is answered with an `error` and the connection is closed: a cut

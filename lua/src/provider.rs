@@ -53,7 +53,7 @@ impl Provider for LuaProvider {
             .filter(|i| query.domain.as_deref().is_none_or(|d| d == i.domain))
             .map(|item| {
                 let mut candidate = Candidate::new(item.clone());
-                if let Some(detail) = &item.detail {
+                if let Some(detail) = &item.subtitle {
                     candidate = candidate.alias(detail.clone());
                 }
                 candidate
@@ -99,7 +99,7 @@ mod tests {
 
     fn provider() -> LuaProvider {
         let mut a = Item::new("x:alpha", "files", "folder", "Alpha project");
-        a.detail = Some("~/work".into());
+        a.subtitle = Some("~/work".into());
         let b = Item::new("x:beta", "notes", "note", "Beta");
         LuaProvider::new(vec![a, b], 0, Source::None)
     }

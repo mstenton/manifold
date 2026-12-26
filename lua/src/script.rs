@@ -94,6 +94,8 @@ struct ItemSpec {
     domain: String,
     #[serde(rename = "type")]
     kind: String,
+    subtitle: Option<String>,
+    /// The name before 0.5; still accepted in scripts.
     detail: Option<String>,
     icon: Option<String>,
     #[serde(default)]
@@ -358,7 +360,7 @@ fn build_item(spec: ItemSpec, home: Option<&Path>) -> Result<Item, String> {
         }
     }
     let mut item = Item::new(&spec.id, &spec.domain, &spec.kind, &spec.label);
-    item.detail = spec.detail;
+    item.subtitle = spec.subtitle.or(spec.detail);
     item.icon = spec.icon;
     item.properties = spec.properties;
     // A path means the same thing in any item, so `~` works in all of them.

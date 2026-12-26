@@ -70,7 +70,7 @@ depends on something its role doesn't allow.
 
 * Items, actions and ids
 An item is what a client sees: =id=, =domain=, =type=, =label=, optional
-=detail= and =icon=, free-form =properties=, and =actions=. The core never
+=subtitle= and =icon=, free-form =properties=, and =actions=. The core never
 reads =properties=.
 
 Actions are not stored on items. When an item goes out, the core asks every
@@ -178,7 +178,7 @@ finishes and leaves the running list, a file appears in a browsed folder) and
   One machinery serves both (=Engine::read=, then a comparison in
   =core/src/watch.rs=).
 - *How the core tells a value changed:* it keeps the last item it sent for each
-  id and compares the whole item (label, detail, properties) and its actions with
+  id and compares the whole item (label, subtitle, properties) and its actions with
   the new one. There is no revision number for a provider to forget. A provider
   keeps noise out by what it puts in the item: a metric is rounded to 0.1; a
   running run says =running= and carries =started=, because text that holds a
@@ -447,7 +447,7 @@ A stable query on files is still the provider's best 200 by match, marked
 =partial= when more matched: stable means a deterministic order, *not a complete
 list*. A *ranked* query also brings in files you use a lot that the shortlist
 cut: the core takes the 200 most-used ids, asks the providers the query targets
-to =describe= each (only the filesystem provider does; it describes a file only
+to =rescue= each (only the filesystem provider does; it describes a file only
 if a search of its finished walk would offer it, so a deleted, ignored or
 out-of-root file is skipped), rates them with the query's own rules and adds
 the ones that match and are not already listed. It happens only for a search
@@ -605,7 +605,7 @@ manifold.default{                    -- which action is the default for a kind
 
 manifold.item{                       -- anything, in any domain
   id = "proj:manifold", label = "Manifold", domain = "files", type = "folder",
-  detail = "my project",             -- optional; so is icon
+  subtitle = "my project",             -- optional; so is icon
   properties = { path = "~/Projects/manifold" },
 }
 
@@ -635,11 +635,11 @@ manifold.action{                     -- a rule: offered on every matching item
   item must be a =file= or =folder= with an absolute =path= (=~/= works); an
   =apps= item must be an =app= with a non-empty =argv= list. Its =id= must not be
   known to any other provider (use a prefix such as =proj:=). Declared items are
-  listed first and matched by label and detail, but never appear inside a folder
+  listed first and matched by label and subtitle, but never appear inside a folder
   listing. Entering a declared folder browses its real path.
 - =action=: a rule. =applies_to.domain= is required; =type= and =has= (property
   names that must exist) narrow it. =run= is one string per argument, no shell.
-  ={name}= is replaced by the item's =id=, =label=, =detail= or a string, number
+  ={name}= is replaced by the item's =id=, =label=, =subtitle= or a string, number
   or boolean property; if an item has no such value the action isn't offered on
   it. ={{= and =}}= are literal braces. ={terminal}= is the =terminal= setting
   (split into words when it is a word of its own; the rule isn't offered if no
@@ -682,8 +682,8 @@ ordinary client and has no idea what an app or a file is.
   first report of exactly the text we just cleared is treated as that echo (no
   query; the empty input is sent again), and any other typing is a normal
   search. So "> df -h" does not filter the output of =df -h=.
-- Rows show the label, then the item's type and detail dimmed ("folder . ~/Projects",
-  "app"; inside a folder or an output page only the detail), markup-escaped. Each
+- Rows show the label, then the item's type and subtitle dimmed ("folder . ~/Projects",
+  "app"; inside a folder or an output page only the subtitle), markup-escaped. Each
   row's =data= is the item's id (=item:<id>=); rofi echoes it back, so a click acts
   on the item the user saw even if the list moved a moment later, and an id no
   longer listed does nothing. There are no headings.

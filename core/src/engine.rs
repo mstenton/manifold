@@ -810,7 +810,7 @@ impl Engine {
                 .providers
                 .iter()
                 .filter(|p| query.domain.as_deref().is_none_or(|d| p.serves(d)))
-                .find_map(|p| p.describe(&id));
+                .find_map(|p| p.rescue(&id));
             if let Some(c) = described
                 && c.item.id == id
                 && query.domain.as_deref().is_none_or(|d| c.item.domain == d)

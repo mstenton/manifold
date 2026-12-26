@@ -100,7 +100,7 @@ fn watching_a_run_reports_it_running_then_ended_with_its_exit_status() {
     let first = next(&rx, 2).unwrap();
     assert_eq!(first.seq, 1);
     assert_eq!(prop(&first, "state").unwrap(), "running");
-    assert_eq!(first.changed[0].item.detail.as_deref(), Some("running"));
+    assert_eq!(first.changed[0].item.subtitle.as_deref(), Some("running"));
     assert!(actions(&first).contains(&"stop"), "{:?}", actions(&first));
     assert!(prop(&first, "exit_code").is_none());
 
