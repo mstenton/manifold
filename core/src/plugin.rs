@@ -338,6 +338,55 @@ pub trait Provider: Send + Sync {
     fn attach(&self, _bell: Bell) {}
 }
 
+/// What a describer adds to an item.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Described {
+    /// Properties to add. A name the provider (or another describer) already
+    /// set is a clash, not an overwrite.
+    pub properties: serde_json::Map<String, serde_json::Value>,
+    /// An icon name, for an item that has none.
+    pub icon: Option<String>,
+    /// Relations to add: stored (with a target) or queried (a name that a
+    /// provider answers; see [`RelationSpec`]).
+    pub relations: Vec<crate::model::Relation>,
+}
+
+impl Described {
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty() && self.icon.is_none() && self.relations.is_empty()
+    }
+
+    pub fn property(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
+        self.properties.insert(name.into(), value.into());
+        self
+    }
+}
+
+/// Adds properties and relations to an item from what it is (its domain,
+/// type and properties), never from which provider made it, as an adapter
+/// does for actions. Describers run before adapters, on every item that goes
+/// to a client, and each sees only the item as the provider made it: not what
+/// another describer added. Two describers claiming one property, the icon or
+/// a relation name, or one claiming what the provider set, is an error for that
+/// item (it is left as the provider made it, with no actions) and `doctor`
+/// says so.
+pub trait Describer: Send + Sync {
+    fn name(&self) -> &str;
+    /// The listed tier: cheap, no content reads (a stat is fine, a file read
+    /// is not). Runs on the rows a query keeps, after ranking, and wherever
+    /// else an item leaves the core (`item`, `related`, a watch, `act`).
+    fn listed(&self, _item: &Item) -> Described {
+        Described::default()
+    }
+    fn diagnose(&self) -> Vec<Check> {
+        Vec::new()
+    }
+}
+
 pub trait Adapter: Send + Sync {
     fn name(&self) -> &str;
     fn actions(&self, item: &Item) -> Vec<Action>;
@@ -366,6 +415,7 @@ pub trait Integrator: Send + Sync {
 #[derive(Default)]
 pub struct Registry {
     pub(crate) providers: Vec<Arc<dyn Provider>>,
+    pub(crate) describers: Vec<Arc<dyn Describer>>,
     pub(crate) adapters: Vec<Arc<dyn Adapter>>,
     pub(crate) integrators: Vec<Arc<dyn Integrator>>,
     pub(crate) usage: Arc<crate::usage::Usage>,
@@ -554,6 +604,13 @@ impl Registry {
             }
         }
         Ok(self)
+    }
+
+    /// Add a describer. Registration order is the order its additions are
+    /// listed in; nothing else depends on it.
+    pub fn describer(mut self, d: Arc<dyn Describer>) -> Self {
+        self.describers.push(d);
+        self
     }
 
     pub fn adapter(mut self, a: Arc<dyn Adapter>) -> Self {

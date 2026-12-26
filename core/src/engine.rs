@@ -314,6 +314,7 @@ impl Engine {
     /// On an error the item is left with no actions.
     pub fn decorate(&self, item: &mut Item) -> Result<(), String> {
         item.actions = Vec::new();
+        self.describe(item)?;
         let mut offered: Vec<(&str, Action)> = Vec::new();
         for adapter in &self.registry.adapters {
             for action in adapter.actions(item) {
@@ -428,6 +429,77 @@ impl Engine {
             }
         }
         item.actions = actions.into_iter().map(|(_, a)| a).collect();
+        Ok(())
+    }
+
+    /// Add what describers say about `item` (the listed tier), before adapters
+    /// look at it. This is the one place it happens: every path by which an
+    /// item leaves the core goes through [`decorate`](Self::decorate), so a
+    /// row, `item`, `related`, a watch update and a rescued used item all
+    /// carry the same properties.
+    ///
+    /// Each describer is shown the item as the provider made it. Two of them
+    /// (or one and the provider) claiming a property, the icon or a relation
+    /// name is an error naming both, and then nothing is added.
+    fn describe(&self, item: &mut Item) -> Result<(), String> {
+        if self.registry.describers.is_empty() {
+            return Ok(());
+        }
+        let mut added: Vec<(&str, crate::plugin::Described)> = Vec::new();
+        for d in &self.registry.describers {
+            let said = d.listed(item);
+            if !said.is_empty() {
+                added.push((d.name(), said));
+            }
+        }
+        let mut props: std::collections::HashMap<&str, &str> = Default::default();
+        let mut icon: Option<&str> = item.icon.as_ref().map(|_| "the provider");
+        let mut rels: std::collections::HashMap<&str, &str> = item
+            .relations
+            .iter()
+            .map(|r| (r.name.as_str(), "the provider"))
+            .collect();
+        let clash = |what: &str, name: &str, first: &str, second: &str| {
+            Err(format!(
+                "item {}: {what} '{name}' is claimed by both {first} and {second}; a {what} has one author",
+                item.id
+            ))
+        };
+        let label = |who: &str| {
+            if who == "the provider" {
+                who.to_string()
+            } else {
+                format!("describer '{who}'")
+            }
+        };
+        for (who, said) in &added {
+            for key in said.properties.keys() {
+                if item.properties.contains_key(key) {
+                    return clash("property", key, "the provider", &label(who));
+                }
+                if let Some(first) = props.insert(key, who) {
+                    return clash("property", key, &label(first), &label(who));
+                }
+            }
+            if said.icon.is_some() {
+                if let Some(first) = icon {
+                    return clash("icon", "icon", &label(first), &label(who));
+                }
+                icon = Some(who);
+            }
+            for r in &said.relations {
+                if let Some(first) = rels.insert(&r.name, who) {
+                    return clash("relation", &r.name, &label(first), &label(who));
+                }
+            }
+        }
+        for (_, said) in added {
+            item.properties.extend(said.properties);
+            if said.icon.is_some() {
+                item.icon = said.icon;
+            }
+            item.relations.extend(said.relations);
+        }
         Ok(())
     }
 
@@ -1189,6 +1261,7 @@ impl Engine {
         };
         let mut out = Vec::new();
         out.extend(r.providers.iter().map(|p| part("provider", p.name())));
+        out.extend(r.describers.iter().map(|d| part("describer", d.name())));
         out.extend(r.adapters.iter().map(|a| part("adapter", a.name())));
         out.extend(r.integrators.iter().map(|i| part("integrator", i.name())));
         out
@@ -1275,6 +1348,9 @@ impl Engine {
         }
         for p in &r.providers {
             checks.extend(p.diagnose());
+        }
+        for d in &r.describers {
+            checks.extend(d.diagnose());
         }
         for a in &r.adapters {
             checks.extend(a.diagnose());
